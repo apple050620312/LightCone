@@ -40,17 +40,11 @@ public final class LightConeConfig {
      * @param skipFailedTasks 核心排定的工作碰到別的區域時只放棄那一件
      * @param earlyChunkTasks 外掛在等區塊載入時，在 tick 之間就執行那個區域的區塊工作
      * @param waitForChunks 動作範圍超出目前的區域時，先載入整個範圍再執行
-     * @param tasksBetweenTicks 玩家的操作與區域的工作不等下一個 tick；{@code null} 是由排程方式決定
+     * @param tasksBetweenTicks 玩家的操作與區域的工作不等下一個 tick
      */
     public record Regions(boolean compact, int sectionExponent, int bufferSections, int mergeRadius, int releaseDelayTicks,
                           boolean preciseBorders, boolean earlySplit, boolean skipFailedTasks, boolean earlyChunkTasks, boolean waitForChunks,
-                          @Nullable Boolean tasksBetweenTicks) {
-
-        /** @param affinity {@code paper-global.yml} 選的是 CanvasMC 的 {@code AFFINITY}，它本來就會這樣做 */
-        public boolean runsTasksBetweenTicks(final boolean affinity) {
-            return this.tasksBetweenTicks == null ? affinity : this.tasksBetweenTicks;
-        }
-    }
+                          boolean tasksBetweenTicks) {}
 
     /**
      * 外掛相容層。
@@ -80,11 +74,13 @@ public final class LightConeConfig {
      * @param regionTurns 停住所有區域之後，先讓每個區域各走完一個 tick，才開始下一個全域 tick
      * @param canvasApi 提供 Canvas 的外掛 API，並承認 {@code canvas-supported} 標示
      * @param blockStateSnapshots {@code Block.getState()} 給方塊實體的副本，不是本體
+     * @param mergeRecipeUpdates 外掛連續加入或移除配方時，整理與重送合併成一次，同時別的區域照樣可以查詢
      */
     public record Plugins(boolean allowUnsupported, Set<String> nativePlugins, Set<String> queuedPlugins, boolean queueKnown, int slowWarningMillis, boolean partialSearches,
                           boolean sharedMainThread, boolean legacyScheduler, boolean directCalls, boolean suggestQueued, boolean borrowRegions, boolean paperTeleports, boolean paperOwnership, boolean stoppingAccess,
                           boolean asyncAccess, boolean adaptiveQueue,
-                          boolean foliaBrand, boolean worldMetadata, boolean defaultPermissions, boolean blockEntityCount, boolean ownedChunkCallbacks, int syncTaskLimitMillis, boolean regionTurns, boolean canvasApi, boolean blockStateSnapshots) {}
+                          boolean foliaBrand, boolean worldMetadata, boolean defaultPermissions, boolean blockEntityCount, boolean ownedChunkCallbacks, int syncTaskLimitMillis, boolean regionTurns, boolean canvasApi, boolean blockStateSnapshots,
+                          boolean mergeRecipeUpdates) {}
 
     /**
      * 單一區域內的平行計算。
@@ -306,7 +302,7 @@ public final class LightConeConfig {
             bool(yaml, "regions.skip-failed-tasks", true, "伺服器排定的工作碰到別的區域時，記錄後只放棄那一件；登入與傳送做到一半時會收拾好，必要時請玩家重新連線。關閉時和 Folia 相同，整台伺服器會停止。"),
             bool(yaml, "regions.early-chunk-tasks", true, "外掛等待區塊載入時，在兩個 tick 之間就處理那個區塊，和 Paper 相同。沒有外掛在等的時候不影響排程。關閉時與 Folia 相同，每個區塊要等大約三個 tick。只在伺服器啟動時讀取。"),
             bool(yaml, "regions.wait-for-chunks", true, "結構方塊與拼圖方塊的範圍超出目前的區域時，先載入整個範圍再執行，會晚幾個 tick。關閉時和 Folia 相同，立刻執行，範圍太遠時會失敗。"),
-            optional(yaml, "regions.tasks-between-ticks", "玩家的操作（移動、點擊、攻擊等）與區域的工作一到就處理，不等下一個 tick。true 和 Paper、CanvasMC 相同；false 與 Folia 相同，每個操作平均多等 25 毫秒，傳送與載入區塊要多等幾個 tick。auto 看 paper-global.yml 的 threaded-regions.scheduler：從 CanvasMC 帶過來的 AFFINITY 是 true，EDF 是 false；WORK_STEALING 本來就會這樣做，不受影響。只在伺服器啟動時讀取。")
+            boolOrAuto(yaml, "regions.tasks-between-ticks", true, "玩家的操作（移動、點擊、攻擊等）與區域的工作一到就處理，不等下一個 tick，和 Paper、CanvasMC 相同。關閉時與 Folia 預設的 EDF 相同，每個操作平均多等 25 毫秒，傳送與載入區塊要多等幾個 tick。paper-global.yml 的 threaded-regions.scheduler 是 WORK_STEALING 時本來就會這樣做，這一項沒有作用。只在伺服器啟動時讀取。先前版本寫的 auto 和 true 相同。")
         );
         this.plugins = new Plugins(
             bool(yaml, "plugins.allow-unsupported", true, "允許載入沒有標示支援區域執行緒的外掛。這些外掛會排隊執行，同一時間只有一個在跑。"),
@@ -333,7 +329,8 @@ public final class LightConeConfig {
             integer(yaml, "plugins.sync-task-limit-millis", 250, 0, 60_000, "所有外掛在同一個 tick 裡的同步工作（BukkitScheduler）合計最多做幾毫秒。超過時，這個 tick 有 100 件以上的外掛開始落後：剩下的延後到之後的 tick，用剩餘的時間分批做，好幾個外掛落後時輪流，並在主控台記錄。不到 100 件的外掛照樣當場做完，所以只有幾件很久的工作時仍會超過。做的時候其他區域仍要停住。落後的外掛做完一個 tick 才前進，它的延遲工作也跟著晚，計時器在每個時間用滿的 tick 最多少輪到一次；自己的工作順序不變，一般工作的件數也不變；不同外掛之間的先後可能改變。每個 tick 新增的工作長期比這個時間多時追不上，延後的件數會一直增加，沒有上限，要調高這個數字或設成 0。停止伺服器時會先做完，最多 30 秒。0 代表不限制，和 Paper 一樣當場做完，工作太多時所有玩家都會停住。"),
             bool(yaml, "plugins.region-turns", true, "外掛的同步工作停住所有區域之後，先讓每個區域各走完一個 tick，再開始下一個全域 tick。讓出的時間不會比停住的久，最多 1 秒。平常停住的時間很短，不會多等。關閉時全域 tick 照自己的時間表開始，外掛很重時區域可能一直走不完一個 tick，玩家會一直停住。"),
             bool(yaml, "plugins.canvas-api", true, "提供 CanvasMC 的外掛 API，plugin.yml 或 paper-plugin.yml 寫了 canvas-supported: true 的外掛也算標示支援區域執行緒。排隊執行的外掛看不到這些類別。關閉時和 Folia 相同，標示不算數，所有外掛都找不到這些類別。"),
-            blockStateSnapshots(yaml, canvas, announce)
+            blockStateSnapshots(yaml, canvas, announce),
+            bool(yaml, "plugins.merge-recipe-updates", true, "外掛加入或移除配方時只記下改過了，下一次有人用到時才整理一次，重新送給玩家也合併成一次；其他區域同時在合成或燒東西時，查到的一定是完整的配方表。關閉時與 Folia 相同，每加一個就整份重算並重送給所有玩家：一次加幾百個會停住好幾秒，這段期間別的區域查配方可能出錯。")
         );
         this.parallel = new Parallel(
             bool(yaml, "parallel.enabled", true, "把單一區域內的唯讀計算分給閒置的執行緒。"),
@@ -632,10 +629,10 @@ public final class LightConeConfig {
         return null;
     }
 
-    /** @return 沒有自己選時是 {@code null}，由用到的地方決定 */
-    private static @Nullable Boolean optional(final YamlConfiguration yaml, final String path, final String comment) {
-        final Choice chosen = chosen(yaml, path, comment);
-        return chosen == null ? null : chosen.value();
+    /** 和 {@link #bool} 相同，也接受先前版本寫進檔案的 auto。 */
+    private static boolean boolOrAuto(final YamlConfiguration yaml, final String path, final boolean fallback, final String comment) {
+        final Choice chosen = chosen(value(yaml, path, fallback, comment), path);
+        return chosen == null ? fallback : chosen.value();
     }
 
     private static boolean bool(final YamlConfiguration yaml, final String path, final boolean fallback, final String comment) {

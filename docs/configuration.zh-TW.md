@@ -23,7 +23,7 @@
 | `early-split` | `true` | 兩邊遠到不會再合併時就分開。關閉時和 Folia 一樣，要多離開一段緩衝的距離才分開。 |
 | `skip-failed-tasks` | `true` | 伺服器排定的工作碰到別的區域時，記錄後只放棄那一件；登入與傳送做到一半時會收拾好，必要時請玩家重新連線。關閉時與 Folia 相同，整台伺服器會停止。 |
 | `early-chunk-tasks` | `true` | 外掛等待區塊載入時，在兩個 tick 之間就處理那個區塊，和 Paper 相同。沒有外掛在等的時候不影響排程。關閉時與 Folia 相同，每個區塊要等大約三個 tick。只在伺服器啟動時讀取。 |
-| `tasks-between-ticks` | `auto` | 玩家的操作與交給區域的工作，在兩個 tick 之間就處理，不必等到下一個 tick（最久 50 毫秒）。關閉時與 Folia 預設的 `EDF` 排程相同。`auto` 看 `paper-global.yml` 的 `threaded-regions.scheduler`：`AFFINITY`（CanvasMC 才有）時是 `true`，`EDF` 時是 `false`；`WORK_STEALING` 本來就這樣做，這一項沒有作用。只在伺服器啟動時讀取。 |
+| `tasks-between-ticks` | `true` | 玩家的操作與交給區域的工作，在兩個 tick 之間就處理，不必等到下一個 tick（最久 50 毫秒）。關閉時與 Folia 預設的 `EDF` 排程相同。`threaded-regions.scheduler` 是 `WORK_STEALING` 時本來就這樣做，這一項沒有作用。舊設定檔裡的 `auto` 等於 `true`。只在伺服器啟動時讀取。 |
 | `wait-for-chunks` | `true` | 結構方塊與拼圖方塊的範圍超出目前的區域時，先載入整個範圍再執行，會晚幾個 tick。關閉時與 Folia 相同，立刻執行，範圍太遠時會失敗。 |
 
 ## 執行緒
@@ -77,6 +77,7 @@
 | `owned-chunk-callbacks` | `true` | 外掛在別的執行緒用 `getChunkAtAsync` 要區塊時，接在後面的動作（`thenAccept`、`thenApply`、`whenComplete` 等）在擁有那個區塊的執行緒執行。關閉時與 Folia 相同：區塊剛好先載入完成時，動作會在外掛自己的執行緒執行，讀取方塊會失敗。 |
 | `sync-task-limit-millis` | `250` | 所有外掛的同步工作（`BukkitScheduler`）在一個 tick 裡合計最多做幾毫秒。超過時，這個 tick 做了 100 件以上的外掛開始落後：剩下的延後到之後的 tick 分批做，好幾個外掛落後時輪流，並在主控台記錄。自己的工作順序不變，不同外掛之間的先後可能改變。新增的工作長期做不完時，延後的件數會一直增加，要調高這個數字。停止伺服器時會先做完，最多 30 秒。0 代表不限制，和 Paper 一樣當場全部做完。範圍 0 到 60000。 |
 | `region-turns` | `true` | 外掛的同步工作停住所有區域之後，先讓每個區域各走完一個 tick，再開始下一個全域 tick。讓出的時間不會比停住的久，最多 1 秒。關閉時和 Folia 相同，全域 tick 照自己的時間表開始，外掛很重時玩家可能一直停住。 |
+| `merge-recipe-updates` | `true` | 外掛連續加入或移除很多配方時，有人要用才整理，做完再一次送給玩家；同一時間其他區域照樣可以查詢配方。外掛自己寫的配方有問題時，加入的當下收到例外，其他配方不受影響。關閉時與 Folia 相同，每改一個配方就全部重算、重送一次，正在查詢配方的區域可能出錯。 |
 
 ## 舊外掛使用的事件
 
@@ -102,7 +103,7 @@
 | `block-and-proxied-senders` | `true` | 所有外掛都可以用指令方塊或代理的身分執行指令。關閉時只有排隊執行的外掛可以，其他外掛和在 Folia 上一樣收到例外。 |
 | `command-blocks` | `auto` | `server.properties` 的 `enable-command-block` 開啟時，指令方塊與指令方塊礦車會執行指令。關閉時與 Folia 相同，指令方塊沒有作用。`auto` 平常是 `true`；從 CanvasMC 換過來時是 `false`，和原本相同。 |
 | `functions` | `auto` | 資料包可以自己執行函式，包括啟動時、每個 tick、進度獎勵、附魔效果與排定的函式。關閉時與 Folia 相同，都不執行；管理員仍可以用 `/function` 執行。`auto` 平常是 `true`；從 CanvasMC 換過來時是 `false`，和原本相同。 |
-| `wait-for-targets` | `auto` | 指令的對象在別的區域時，`true` 是停住所有區域、當場做完，結果和 Paper 相同。`false` 和 CanvasMC 相同，`give`、`effect`、`tp`、`setblock`、`time`、`tag` 這類指令交給對象所在的區域執行，`scoreboard`、`team` 直接修改，前面加上 `execute as`、`execute at`、`execute if entity`、`execute if score` 時也一樣；其他區域不會停下來，但指令結束時對方可能還沒收到。`item`、`data`、`function` 這類指令仍要停住所有區域，有區域正在忙時先讓其他區域繼續執行，過一會再試；這時從 RCON 下的指令會先收到空的回應。`auto` 平常是 `true`；從 CanvasMC 換過來時是 `false`，和原本相同。 |
+| `wait-for-targets` | `auto` | 指令的對象在別的區域時，`true` 是停住所有區域、當場做完，結果和 Paper 相同。`false` 和 CanvasMC 相同，`give`、`effect`、`tp`、`setblock`、`time`、`tag` 這類指令交給對象所在的區域執行，`scoreboard`、`team` 直接修改，前面加上 `execute as`、`execute at`、`execute if entity`、`execute if score` 時也一樣；其他區域不會停下來，但指令結束時對方可能還沒收到。同一個來源連續下的指令，動到同一個地方或同一個對象時仍照輸入順序生效；`@e` 這類選擇器在輸入當下就決定對象，前一個指令剛用 `summon` 召喚的實體可能還選不到，剛用 `tp` 移動的也還在原本的位置，CanvasMC 也是這樣；要保證選得到就用 `true`。`item`、`data`、`function` 這類指令仍要停住所有區域，有區域正在忙時先讓其他區域繼續執行，過一會再試；這時從 RCON 下的指令會先收到空的回應。`auto` 平常是 `true`；從 CanvasMC 換過來時是 `false`，和原本相同。 |
 
 ## 跨區移動
 

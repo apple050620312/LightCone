@@ -25,8 +25,9 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * 判斷原版指令能不能在目前區域直接執行。目標全在目前區域時直接執行，否則先停住其他區域；兩種情況都在回傳之前做完，
- * 所以同一個來源的指令一律依輸入順序生效。
+ * 判斷原版指令能不能在目前區域直接執行。目標全在目前區域時直接執行，否則先停住其他區域；兩種情況都在回傳之前做完。
+ * 設定成不等對象時，{@link #isScheduled} 的指令交給對象所在的區域就回傳，後面要停住其他區域的指令會先做完它們
+ * （{@link SentWork}），所以同一個來源的指令仍然依輸入順序生效。
  */
 public final class CommandTargets {
 

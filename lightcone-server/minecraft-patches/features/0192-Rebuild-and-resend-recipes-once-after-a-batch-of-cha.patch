@@ -1,0 +1,340 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:55:24 +0800
+Subject: [PATCH] Rebuild and resend recipes once after a batch of changes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛加入或移除配方時只記下改過了，下一次有人用到配方手冊、熔爐欄位等資料時才整理一次，重新送給玩家也合併成一次。先前每加一個就
+整份重算並重送，一次加一千個會停住一秒以上。
+
+配方表改成走訪時看到完整的副本，全域加入或移除配方的同時，其他區域照樣可以合成與燒製。先前會丟出
+ConcurrentModificationException。
+
+外掛自己寫的配方可能在說明自己時丟出例外。加入後先整理新加入的，外掛和以前一樣當場收到例外；之後整理全部的配方時跳過它並
+記錄，不會影響其他配方，也不會在全域區域丟出例外而關閉伺服器。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index df1d13f69d860c29db5a0c922c98e38449658976..70e13b88f36da12111229348aea1cc3dfededa75 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -1416,6 +1416,28 @@ public abstract class PlayerList {
+         return false;
+     }
+ 
++    // LightCone start - 配方改過之後，有人要用才整理一次
++    private final java.util.concurrent.atomic.AtomicBoolean lightcone$reloading = new java.util.concurrent.atomic.AtomicBoolean();
++
++    /** 和 {@link #reloadResources} 相同，但外掛連續加入很多配方時，等它做完才把最後的結果送給玩家。 */
++    public void lightcone$reloadResourcesSoon() {
++        if (this.lightcone$reloading.compareAndSet(false, true)) {
++            io.papermc.paper.threadedregions.RegionizedServer.getInstance().addTask(() -> {
++                this.lightcone$reloading.set(false);
++                if (this.players.isEmpty()) {
++                    return;
++                }
++                try {
++                    this.reloadResources();
++                } catch (final Throwable ex) { // 這裡是全域區域，讓例外繼續往上會關閉伺服器；以前由改配方的外掛收到
++                    lightcone.world.WorldUnloadedException.rethrow(ex);
++                    LOGGER.error("Failed to send the changed recipes to the players", ex);
++                }
++            });
++        }
++    }
++    // LightCone end - 配方改過之後，有人要用才整理一次
++
+     public void reloadResources() {
+         // Paper start - API for updating recipes on clients
+         this.reloadAdvancementData();
+diff --git a/net/minecraft/world/item/crafting/RecipeManager.java b/net/minecraft/world/item/crafting/RecipeManager.java
+index d9ac0c84285c96df934d8649ea659ab11925cb9a..c567d3dfc86162fe68a1d52f579943394abb5c93 100644
+--- a/net/minecraft/world/item/crafting/RecipeManager.java
++++ b/net/minecraft/world/item/crafting/RecipeManager.java
+@@ -46,17 +46,62 @@ public class RecipeManager implements RecipeAccess {
+         RecipePropertySet.BREWING_REAGENTS,
+         recipe -> recipe instanceof BrewingRecipe brewingRecipe ? Optional.of(brewingRecipe.getReagent().ingredient()) : Optional.empty()
+     );
+-    public RecipeMap recipes;
+-    private Map<ResourceKey<RecipePropertySet>, RecipePropertySet> propertySets = Map.of();
+-    private SelectableRecipe.SingleInputSet<StonecutterRecipe> stonecutterRecipes = SelectableRecipe.SingleInputSet.empty();
+-    private List<RecipeManager.ServerDisplayInfo> allDisplays = List.of();
+-    private Map<ResourceKey<Recipe<?>>, List<RecipeManager.ServerDisplayInfo>> recipeToDisplay = Map.of();
+-    private Collection<RecipeHolder<?>> learnableRecipes;
++    // LightCone start - 配方改過之後，有人要用才整理一次
++    public volatile RecipeMap recipes;
++    private final java.util.concurrent.atomic.AtomicInteger lightcone$changes = new java.util.concurrent.atomic.AtomicInteger();
++    private volatile lightcone.recipe.RecipeIndex lightcone$index = new lightcone.recipe.RecipeIndex(0, List.of());
++
++    /** 整理時出錯的配方。只在整理時存取，每個只記錄一次。 */
++    private java.util.Set<ResourceKey<Recipe<?>>> lightcone$broken = java.util.Set.of();
++
++    private lightcone.recipe.RecipeIndex lightcone$index() {
++        final lightcone.recipe.RecipeIndex index = this.lightcone$index;
++        if (index.version() == this.lightcone$changes.get()) {
++            return index;
++        }
++        try {
++            return this.lightcone$rebuild();
++        } catch (final Throwable ex) { // 出錯的是改配方的外掛，正在查詢的人不受影響
++            lightcone.world.WorldUnloadedException.rethrow(ex);
++            LOGGER.error("Failed to index the recipes, keeping the previous ones", ex);
++            return this.lightcone$index;
++        }
++    }
++
++    private synchronized lightcone.recipe.RecipeIndex lightcone$rebuild() {
++        final int version = this.lightcone$changes.get(); // 先記下再讀配方，整理途中又改過的話，下一個要用的人會再整理
++        if (this.lightcone$index.version() != version) {
++            this.lightcone$finalize(this.enabledFlags, version);
++        }
++        return this.lightcone$index;
++    }
++
++    private synchronized void lightcone$finalize(final @org.jspecify.annotations.Nullable FeatureFlagSet enabledFlags, final int version) {
++        try {
++            if (enabledFlags != null) {
++                this.lightcone$build(enabledFlags, version);
++            } else {
++                this.lightcone$index = this.lightcone$index.withLearnable(version, this.lightcone$learnable(this.lightcone$broken));
++            }
++        } catch (final Throwable ex) {
++            this.lightcone$index = this.lightcone$index.withVersion(version); // 配方再改之前不重試，否則每個查詢的人都會碰到同一個錯誤
++            throw ex;
++        }
++    }
++
++    private static void lightcone$fail(final RecipeHolder<?> recipe, final Throwable ex) {
++        ca.spottedleaf.common.util.ThrowUtil.throwUnchecked(ex);
++    }
++
++    private List<RecipeHolder<?>> lightcone$learnable(final java.util.Set<ResourceKey<Recipe<?>>> broken) {
++        return this.recipes.values().stream().filter(r -> !broken.contains(r.id()) && !r.value().isSpecial()).collect(Collectors.toUnmodifiableList());
++    }
++    // LightCone end - 配方改過之後，有人要用才整理一次
+ 
+     public RecipeManager(final HolderLookup.Provider registries) {
+         HolderLookup.RegistryLookup<Recipe<?>> recipeRegistries = registries.lookupOrThrow(Registries.RECIPE);
+         this.recipes = RecipeMap.create(recipeRegistries);
+-        this.learnableRecipes = this.recipes.values().stream().filter(r -> !r.value().isSpecial()).collect(Collectors.toUnmodifiableList());
++        this.lightcone$index = new lightcone.recipe.RecipeIndex(0, this.lightcone$learnable(this.lightcone$broken)); // LightCone - 配方改過之後，有人要用才整理一次
+     }
+ 
+     // CraftBukkit start
+@@ -66,20 +111,46 @@ public class RecipeManager implements RecipeAccess {
+         this.finalizeRecipeLoading();
+     }
+ 
+-    private FeatureFlagSet enabledFlags;
++    private volatile FeatureFlagSet enabledFlags; // LightCone - 配方改過之後，有人要用才整理一次
+ 
+     public void finalizeRecipeLoading() {
+-        this.learnableRecipes = this.recipes.values().stream().filter(r -> !r.value().isSpecial()).toList(); // Paper - refresh learnable recipes after runtime recipe changes
+-        if (this.enabledFlags != null) {
+-            this.finalizeRecipeLoading(this.enabledFlags);
+-
+-            net.minecraft.server.MinecraftServer.getServer().getPlayerList().reloadResources();
++        // LightCone start - 配方改過之後，有人要用才整理一次
++        this.lightcone$changes.incrementAndGet();
++        final boolean merge = this.recipes.lightcone$isShared();
++        if (!merge) {
++            this.lightcone$rebuild();
+         }
++        final FeatureFlagSet enabledFlags = this.enabledFlags;
++        if (enabledFlags != null) {
++            final net.minecraft.server.players.PlayerList players = net.minecraft.server.MinecraftServer.getServer().getPlayerList();
++            if (merge) {
++                players.lightcone$reloadResourcesSoon();
++                // 全部的配方之後才整理，所以先看新加入的，有問題時和以前一樣由外掛當場收到例外
++                unpackRecipeInfo(this.recipes.lightcone$takeAdded(), enabledFlags, RecipeManager::lightcone$fail);
++            } else {
++                players.reloadResources();
++            }
++        }
++        // LightCone end - 配方改過之後，有人要用才整理一次
+     }
+ 
+     public void finalizeRecipeLoading(final FeatureFlagSet enabledFlags) {
+         this.enabledFlags = enabledFlags;
+         // CraftBukkit end
++        // LightCone start - 配方改過之後，有人要用才整理一次
++        this.recipes.lightcone$takeAdded(); // 有問題的接著會跳過並記錄，之後加入配方的外掛才不會收到別人的例外
++        this.lightcone$finalize(enabledFlags, this.lightcone$changes.incrementAndGet()); // 外掛可能剛換掉整份配方
++    }
++
++    private void lightcone$build(final FeatureFlagSet enabledFlags, final int version) {
++        final java.util.Set<ResourceKey<Recipe<?>>> broken = new java.util.HashSet<>();
++        final java.util.function.BiConsumer<RecipeHolder<?>, Throwable> failed = !this.recipes.lightcone$isShared() ? RecipeManager::lightcone$fail : (recipe, ex) -> {
++            lightcone.world.WorldUnloadedException.rethrow(ex);
++            if (broken.add(recipe.id()) && !this.lightcone$broken.contains(recipe.id())) {
++                LOGGER.error("Skipping recipe {} because it cannot describe itself", recipe.id().identifier(), ex);
++            }
++        };
++        // LightCone end - 配方改過之後，有人要用才整理一次
+         List<SelectableRecipe.SingleInputEntry<StonecutterRecipe>> stonecutterRecipes = new ArrayList<>();
+         List<RecipeManager.IngredientCollector> propertySetCollectors = RECIPE_PROPERTY_SETS.entrySet()
+             .stream()
+@@ -89,6 +160,7 @@ public class RecipeManager implements RecipeAccess {
+             .values()
+             .forEach(
+                 recipeHolder -> {
++                    try { // LightCone - 配方改過之後，有人要用才整理一次 - 有問題的配方不影響其他配方
+                     Recipe<?> recipe = recipeHolder.value();
+                     if (!recipe.isSpecial() && recipe.placementInfo().isImpossibleToPlace()) {
+                         LOGGER.warn("Recipe {} can't be placed due to empty ingredients and will be ignored", recipeHolder.id().identifier());
+@@ -105,12 +177,21 @@ public class RecipeManager implements RecipeAccess {
+                             }
+                         }
+                     }
++                    } catch (final Throwable ex) { failed.accept(recipeHolder, ex); } // LightCone - 配方改過之後，有人要用才整理一次 - 有問題的配方不影響其他配方
+                 }
+             );
+-        this.propertySets = propertySetCollectors.stream().collect(Collectors.toUnmodifiableMap(c -> c.key, c -> c.asPropertySet(enabledFlags)));
+-        this.stonecutterRecipes = new SelectableRecipe.SingleInputSet<>(stonecutterRecipes);
+-        this.allDisplays = unpackRecipeInfo(this.recipes.values(), enabledFlags);
+-        this.recipeToDisplay = this.allDisplays.stream().collect(Collectors.groupingBy(r -> r.parent.id(), IdentityHashMap::new, Collectors.toList()));
++        // LightCone start - 配方改過之後，有人要用才整理一次
++        List<RecipeManager.ServerDisplayInfo> allDisplays = unpackRecipeInfo(this.recipes.values(), enabledFlags, failed);
++        this.lightcone$index = new lightcone.recipe.RecipeIndex(
++            version,
++            this.lightcone$learnable(broken),
++            propertySetCollectors.stream().collect(Collectors.toUnmodifiableMap(c -> c.key, c -> c.asPropertySet(enabledFlags))),
++            new SelectableRecipe.SingleInputSet<>(stonecutterRecipes),
++            allDisplays,
++            allDisplays.stream().collect(Collectors.groupingBy(r -> r.parent.id(), IdentityHashMap::new, Collectors.toList()))
++        );
++        this.lightcone$broken = broken;
++        // LightCone end - 配方改過之後，有人要用才整理一次
+     }
+ 
+     private static List<Ingredient> filterDisabled(final FeatureFlagSet enabledFlags, final List<Ingredient> ingredients) {
+@@ -149,21 +230,21 @@ public class RecipeManager implements RecipeAccess {
+     }
+ 
+     public Map<ResourceKey<RecipePropertySet>, RecipePropertySet> getSynchronizedItemProperties() {
+-        return this.propertySets;
++        return this.lightcone$index().propertySets(); // LightCone
+     }
+ 
+     public SelectableRecipe.SingleInputSet<StonecutterRecipe> getSynchronizedStonecutterRecipes() {
+-        return this.stonecutterRecipes;
++        return this.lightcone$index().stonecutter(); // LightCone
+     }
+ 
+     @Override
+     public RecipePropertySet propertySet(final ResourceKey<RecipePropertySet> id) {
+-        return this.propertySets.getOrDefault(id, RecipePropertySet.EMPTY);
++        return this.lightcone$index().propertySets().getOrDefault(id, RecipePropertySet.EMPTY); // LightCone
+     }
+ 
+     @Override
+     public SelectableRecipe.SingleInputSet<StonecutterRecipe> stonecutterRecipes() {
+-        return this.stonecutterRecipes;
++        return this.lightcone$index().stonecutter(); // LightCone
+     }
+ 
+     public Collection<RecipeHolder<?>> getRecipes() {
+@@ -171,16 +252,17 @@ public class RecipeManager implements RecipeAccess {
+     }
+ 
+     public Collection<RecipeHolder<?>> getLearnableRecipes() {
+-        return this.learnableRecipes;
++        return this.lightcone$index().learnable(); // LightCone
+     }
+ 
+     public RecipeManager.@Nullable ServerDisplayInfo getRecipeFromDisplay(final RecipeDisplayId id) {
+         int index = id.index();
+-        return index >= 0 && index < this.allDisplays.size() ? this.allDisplays.get(index) : null;
++        List<RecipeManager.ServerDisplayInfo> allDisplays = this.lightcone$index().displays(); // LightCone
++        return index >= 0 && index < allDisplays.size() ? allDisplays.get(index) : null; // LightCone
+     }
+ 
+     public void listDisplaysForRecipe(final ResourceKey<Recipe<?>> id, final Consumer<RecipeDisplayEntry> output) {
+-        List<RecipeManager.ServerDisplayInfo> recipes = this.recipeToDisplay.get(id);
++        List<RecipeManager.ServerDisplayInfo> recipes = this.lightcone$index().displaysByRecipe().get(id); // LightCone
+         if (recipes != null) {
+             recipes.forEach(e -> output.accept(e.display));
+         }
+@@ -221,11 +303,12 @@ public class RecipeManager implements RecipeAccess {
+         };
+     }
+ 
+-    private static List<RecipeManager.ServerDisplayInfo> unpackRecipeInfo(final Iterable<RecipeHolder<?>> recipes, final FeatureFlagSet enabledFeatures) {
++    private static List<RecipeManager.ServerDisplayInfo> unpackRecipeInfo(final Iterable<RecipeHolder<?>> recipes, final FeatureFlagSet enabledFeatures, final java.util.function.BiConsumer<RecipeHolder<?>, Throwable> lightcone$failed) { // LightCone - 配方改過之後，有人要用才整理一次
+         List<RecipeManager.ServerDisplayInfo> result = new ArrayList<>();
+         Object2IntMap<String> recipeGroups = new Object2IntOpenHashMap<>();
+ 
+         for (RecipeHolder<?> recipeHolder : recipes) {
++            final int lightcone$size = result.size(); try { // LightCone - 配方改過之後，有人要用才整理一次 - 有問題的配方不影響其他配方
+             Recipe<?> recipe = recipeHolder.value();
+             OptionalInt groupId;
+             if (recipe.group().isEmpty()) {
+@@ -249,6 +332,7 @@ public class RecipeManager implements RecipeAccess {
+                     result.add(new RecipeManager.ServerDisplayInfo(entry, recipeHolder));
+                 }
+             }
++            } catch (final Throwable ex) { result.subList(lightcone$size, result.size()).clear(); lightcone$failed.accept(recipeHolder, ex); } // LightCone - 配方改過之後，有人要用才整理一次 - 有問題的配方不影響其他配方
+         }
+ 
+         return result;
+diff --git a/net/minecraft/world/item/crafting/RecipeMap.java b/net/minecraft/world/item/crafting/RecipeMap.java
+index b6142dc1f3b8b358965c16dcacf5a5979470b239..b03e11407519e794150123be8a2a89f7b6118192 100644
+--- a/net/minecraft/world/item/crafting/RecipeMap.java
++++ b/net/minecraft/world/item/crafting/RecipeMap.java
+@@ -18,8 +18,27 @@ public class RecipeMap {
+     public final Map<ResourceKey<Recipe<?>>, RecipeHolder<?>> byKey;
+ 
+     private RecipeMap(final Multimap<RecipeType<?>, RecipeHolder<?>> byType, final Map<ResourceKey<Recipe<?>>, RecipeHolder<?>> byKey) {
+-        this.byType = byType;
+-        this.byKey = byKey;
++        // LightCone start - 加入或移除配方時，別的區域照樣可以查詢 - 外掛自己建立、改好再換上去的也一樣
++        final boolean share = !(byType instanceof ImmutableMultimap) && lightcone.config.LightConeConfig.get().plugins.mergeRecipeUpdates();
++        this.byType = share ? new lightcone.recipe.SnapshotMultimap<>(byType) : byType;
++        this.byKey = share ? new lightcone.recipe.SnapshotMap<>(byKey) : byKey;
++    }
++
++    /** 走訪時看到的是完整的內容，而且可以在走訪途中修改。 */
++    public boolean lightcone$isShared() {
++        return this.byKey instanceof lightcone.recipe.SnapshotMap;
++    }
++
++    /** 加入之後，外掛還沒有要求整理的。 */
++    private final Map<ResourceKey<Recipe<?>>, RecipeHolder<?>> lightcone$added = new java.util.LinkedHashMap<>();
++
++    /** @return 上一次呼叫之後加入，而且還在的 */
++    public synchronized java.util.List<RecipeHolder<?>> lightcone$takeAdded() {
++        final java.util.List<RecipeHolder<?>> added = new java.util.ArrayList<>(this.lightcone$added.values());
++        added.removeIf(holder -> this.byKey.get(holder.id()) != holder);
++        this.lightcone$added.clear();
++        return added;
++        // LightCone end - 加入或移除配方時，別的區域照樣可以查詢
+     }
+ 
+     public static RecipeMap create(final HolderLookup<Recipe<?>> recipes) {
+@@ -38,7 +57,7 @@ public class RecipeMap {
+         return new RecipeMap(com.google.common.collect.LinkedHashMultimap.create(), com.google.common.collect.Maps.newLinkedHashMap());
+     }
+ 
+-    public void addRecipe(RecipeHolder<?> holder) {
++    public synchronized void addRecipe(RecipeHolder<?> holder) { // LightCone - 加入或移除配方時，別的區域照樣可以查詢
+         holder = holder.asRuntimeAddedRecipe(); // Mark recipes holder as added during runtime
+         Collection<RecipeHolder<?>> recipes = this.byType.get(holder.value().getType());
+ 
+@@ -47,12 +66,13 @@ public class RecipeMap {
+         } else {
+             recipes.add(holder);
+             this.byKey.put(holder.id(), holder);
++            if (this.lightcone$isShared()) this.lightcone$added.put(holder.id(), holder); // LightCone - 加入或移除配方時，別的區域照樣可以查詢
+         }
+     }
+     // CraftBukkit end
+ 
+     // Paper start - replace removeRecipe implementation
+-    public boolean removeRecipe(ResourceKey<Recipe<?>> id) {
++    public synchronized boolean removeRecipe(ResourceKey<Recipe<?>> id) { // LightCone - 加入或移除配方時，別的區域照樣可以查詢
+         final RecipeHolder<?> remove = this.byKey.remove(id);
+         if (remove == null) {
+             return false;

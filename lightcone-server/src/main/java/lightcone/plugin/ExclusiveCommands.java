@@ -3,6 +3,7 @@ package lightcone.plugin;
 import com.mojang.brigadier.context.CommandContext;
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import lightcone.command.CommandTargets;
+import lightcone.command.CommandTasks;
 import lightcone.command.Functions;
 import lightcone.command.PendingCommands;
 import lightcone.config.LightConeConfig;
@@ -66,7 +67,11 @@ public final class ExclusiveCommands {
         if (root == null) {
             return DIRECT;
         }
-        if (isHeld() || !PENDING.mustWait(source.source)) {
+        final boolean held = isHeld();
+        if (held) {
+            CommandTasks.finishSent(source);
+        }
+        if (held || !PENDING.mustWait(CommandTasks.issuer(source))) {
             if (typed) {
                 // 只在目前區域執行的指令也會通知外掛；等待期間對象可能搬走，所以要在判斷目標之前
                 ActionHold.beforeAction(ActionHold.ANY);
@@ -81,6 +86,12 @@ public final class ExclusiveCommands {
                         PluginCalls.exit(scope);
                         return LATER;
                     }
+                    try {
+                        CommandTasks.finishSent(source);
+                    } catch (final Throwable ex) {
+                        PluginCalls.exit(scope);
+                        throw ex;
+                    }
                     Commands.lightcone$holdChain();
                     return new Turn(scope, false);
                 }
@@ -92,7 +103,7 @@ public final class ExclusiveCommands {
         }
         // 留在這個操作結束時做完：玩家還不會離線，同一次點擊的前後兩行也不會只做一半。
         // 來源由指令自己檢查，不交給 defer，否則略過時不會算成做完，這個來源之後的指令會一直等下去
-        PENDING.add(source.source, run -> Functions.defer(null, run), () -> {
+        PENDING.add(CommandTasks.issuer(source), run -> Functions.defer(null, run), () -> {
             if (!Functions.hasLeft(source.getEntity())) {
                 PluginCalls.markTyped();
                 again.run();

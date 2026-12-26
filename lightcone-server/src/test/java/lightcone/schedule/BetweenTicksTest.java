@@ -109,21 +109,23 @@ class BetweenTicksTest {
     }
 
     @Test
-    void 換過來的伺服器不等下一個tick() throws Exception {
-        this.load("auto");
+    void 預設不等下一個tick() throws Exception {
+        LightConeConfig.load(this.dir.resolve("defaults.yml"));
+        assertEquals(0, this.run(this.start(SchedulerType.EDF, FIRST_TICK_NANOS)));
+        this.stop();
         assertEquals(0, this.run(this.start(SchedulerType.AFFINITY, FIRST_TICK_NANOS)));
     }
 
     @Test
-    void 平常等到下一個tick() throws Exception {
+    void 先前的檔案寫auto時和預設相同() throws Exception {
         this.load("auto");
-        assertEquals(1, this.run(this.start(SchedulerType.EDF, TimeUnit.MILLISECONDS.toNanos(500L))));
+        assertEquals(0, this.run(this.start(SchedulerType.EDF, FIRST_TICK_NANOS)));
     }
 
     @Test
-    void 兩邊都可以自己決定() throws Exception {
-        this.load("true");
-        assertEquals(0, this.run(this.start(SchedulerType.EDF, FIRST_TICK_NANOS)));
+    void 關閉時等到下一個tick() throws Exception {
+        this.load("false");
+        assertEquals(1, this.run(this.start(SchedulerType.EDF, TimeUnit.MILLISECONDS.toNanos(500L))));
         this.stop();
         this.load("false");
         assertEquals(1, this.run(this.start(SchedulerType.AFFINITY, TimeUnit.MILLISECONDS.toNanos(500L))));

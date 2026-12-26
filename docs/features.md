@@ -11,6 +11,7 @@ This page lists what is finished and usable today. For the differences from Pape
 - Inside one region, several threads work out which players can see which entities. The order of events and the packets sent stay the same.
 - When many mobs are close together, repeated sensing, target search and block search are skipped, and idle threads compute some of the paths in advance. In a test with a flat world and one player, each tick took about 30% less time with 2,000 mobs. Mobs behave the same, with [one exception](design.md#62-large-numbers-of-mobs).
 - Fast-moving entities such as projectiles and falling blocks can cross region borders. Folia stops them at the border.
+- Player input and work handed to a region are processed as soon as they arrive instead of waiting for the next tick. In a test with 8 players, the average wait for player input dropped from 27 ms to 0.14 ms, and teleporting to a distant place that had been visited before went from 209 ms to 46 ms.
 - Merging and splitting regions does not disturb the order or timing of contraptions. All [190 vanilla mechanics tests](../compat/mechanics/README.md) pass.
 
 ## Vanilla features
@@ -25,6 +26,7 @@ This page lists what is finished and usable today. For the differences from Pape
 - Respawn, world change, teleport and portal events, which Folia does not fire, are fired again. So are the synchronous login, spawn location and chat events. Plugins can cancel or change them.
 - Plugins can use the scoreboard API, and the locator bar shows players in other regions.
 - Plugins can add advancements while the server is running, and the progress of online players does not go backwards.
+- When a plugin adds many recipes at once, they are indexed only once and the server does not stop. In a test, adding 1,000 recipes went from 1.5 seconds to 0.02 seconds.
 - Plugins can create, load and unload worlds while the server is running, for example multi-world, skyblock and minigame plugins. A plugin that declares support for region threads can create worlds during startup and from the global scheduler; to do it anywhere else, add it to `plugins.queued` first.
 - [CanvasMC's plugin API](compatibility.md#canvasmcs-plugin-api) is provided: events for teleports, portals, respawns and saving, changing the tick rate of a single region, and unloading worlds asynchronously.
 - When you come from CanvasMC, behaviour that differs from it is off by default, such as smaller regions, the events that Folia does not fire, command blocks and data pack functions. See [Compatibility](compatibility.md#coming-from-canvasmc).

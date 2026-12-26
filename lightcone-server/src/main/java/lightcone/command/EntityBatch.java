@@ -42,13 +42,7 @@ public final class EntityBatch {
     public static <R> int run(
         final CommandSourceStack source, final Collection<? extends Entity> targets, final Function<Entity, R> work, final Report<R> report
     ) {
-        run(List.copyOf(targets), (target, run, retired) -> {
-            if (!CommandTasks.sync(target)) {
-                return target.getBukkitEntity().taskScheduler.schedule(run, retired, 1L);
-            }
-            run.accept(target);
-            return true;
-        }, work, done -> {
+        run(List.copyOf(targets), (target, run, retired) -> CommandTasks.entity(source, target, run, retired), work, done -> {
             try {
                 report.send(done);
             } catch (final CommandSyntaxException ex) {

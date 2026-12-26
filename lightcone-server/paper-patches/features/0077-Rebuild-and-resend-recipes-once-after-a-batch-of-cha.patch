@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:55:25 +0800
+Subject: [PATCH] Rebuild and resend recipes once after a batch of changes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛加入或移除配方時只記下改過了，下一次有人用到配方手冊、熔爐欄位等資料時才整理一次，重新送給玩家也合併成一次。先前每加一個就
+整份重算並重送，一次加一千個會停住一秒以上。
+
+配方表改成走訪時看到完整的副本，全域加入或移除配方的同時，其他區域照樣可以合成與燒製。先前會丟出
+ConcurrentModificationException。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/inventory/RecipeIterator.java b/src/main/java/org/bukkit/craftbukkit/inventory/RecipeIterator.java
+index b7b342f77eb3b296e459dafd72f5f0214e244174..a02f5ba043bc843b392cf6d75ccf89dc5efa6741 100644
+--- a/src/main/java/org/bukkit/craftbukkit/inventory/RecipeIterator.java
++++ b/src/main/java/org/bukkit/craftbukkit/inventory/RecipeIterator.java
+@@ -31,6 +31,12 @@ public class RecipeIterator implements Iterator<Recipe> {
+         MinecraftServer.getServer().getRecipeManager().recipes.byKey.remove(this.currentRecipe.id());
+         this.recipes.remove();
+         MinecraftServer.getServer().getRecipeManager().finalizeRecipeLoading();
++        // LightCone start - 配方改過之後，有人要用才整理一次
++        if (MinecraftServer.getServer().getRecipeManager().recipes.lightcone$isShared()) {
++            MinecraftServer.getServer().getPlayerList().lightcone$reloadResourcesSoon();
++            return;
++        }
++        // LightCone end - 配方改過之後，有人要用才整理一次
+         MinecraftServer.getServer().getPlayerList().reloadRecipes();
+     }
+ }

@@ -49,6 +49,7 @@ Differences from CanvasMC that a plugin may run into:
 - When a plugin changes the respawn position of a player who uses a respawn anchor, the anchor gets its charge back.
 - All regions stop for a moment while a world is unloaded. Do not wait on a region thread for the global thread to create or unload a world, because the two wait for each other. LightCone usually gives up after about a second and explains why. If a plugin that takes turns keeps accessing other regions at the same time, the wait lasts until the plugin's own time limit, and other regions stop during that time as well.
 - The lowest tick rate of a region is 1. CanvasMC goes down to 0.01.
+- Commands that the same source sends one after another take effect in that order when they change the same place or the same target. The console and senders created with `Bukkit.createCommandSender` count as one source. On CanvasMC, a `setblock` or `clone` that follows a `fill` may run first.
 
 ## Coming from CanvasMC
 

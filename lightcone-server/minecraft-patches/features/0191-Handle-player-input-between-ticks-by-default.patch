@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:38:11 +0800
+Subject: [PATCH] Handle player input between ticks by default
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+regions.tasks-between-ticks 預設開啟，不再看排程方式：EDF 的伺服器上，玩家的操作與交給區域的工作也不必等下一個 tick。
+等待卸載的區塊太多時，只有載入區塊改回跟著 tick 進行；先前連玩家的操作也一起等。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/RegionizedTaskQueue.java b/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
+index f9f2f98c60fb109c81fe63c12da679e363c18635..fb87fff19a21dce3585208578d10c9b66b88c876 100644
+--- a/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
++++ b/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
+@@ -320,6 +320,10 @@ public final class RegionizedTaskQueue {
+             return !this.chunkQueue.isEmpty() || this.worldRegionTaskData.hasGlobalChunkTasks();
+         }
+ 
++        boolean lightcone$hasTickTasks() {
++            return !this.tickTaskQueue.isEmpty();
++        }
++
+         /** 只執行區塊工作；封包與其他工作留給 tick，順序才不會改變。 */
+         void lightcone$runChunkTasks(final java.util.function.BooleanSupplier canContinue) {
+             do {
+@@ -686,7 +690,7 @@ public final class RegionizedTaskQueue {
+                     }
+ 
+                     queue.queue.regionData.setHasTasks();
+-                    if (this.isChunkTask && this.world.world.lightcone$chunkWaits.contains(this.chunkX, this.chunkZ)) TickRegions.getScheduler().lightcone$wake(queue.queue.regionData); // LightCone - tick 之間執行區塊工作
++                    if (this.isChunkTask && this.world.world.lightcone$chunkWaits.contains(this.chunkX, this.chunkZ)) queue.queue.regionData.lightcone$wakeIfAwaited(); // LightCone - tick 之間執行區塊工作
+ 
+                     // successfully queued
+                     return true;
+diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+index 97f2ac429f7e22044ffd71712956e2ebb85e9c20..34382bc53c742f908e676d6d3a40b7ecdcd1d4b2 100644
+--- a/io/papermc/paper/threadedregions/TickRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+@@ -76,7 +76,7 @@ public final class TickRegionScheduler {
+             }
+         };
+ 
+-        this.lightcone$anyTask = schedulerType != SchedulerType.WORK_STEALING && lightcone.config.LightConeConfig.get().regions.runsTasksBetweenTicks(schedulerType == SchedulerType.AFFINITY); // LightCone - tick 之間執行工作 - WORK_STEALING 自己就會
++        this.lightcone$anyTask = schedulerType != SchedulerType.WORK_STEALING && lightcone.config.LightConeConfig.get().regions.tasksBetweenTicks(); // LightCone - tick 之間執行工作 - WORK_STEALING 自己就會
+         switch (schedulerType) {
+             case AFFINITY: // LightCone - CanvasMC 的排程方式，用 EDF 安排 tick
+                 LOGGER.info("paper-global.yml 的 threaded-regions.scheduler 是 CanvasMC 的 AFFINITY，設定檔保持原樣。tick 用 EDF 的方式安排{}", this.lightcone$anyTask ? "，玩家的操作與區域的工作和 CanvasMC 一樣，在兩個 tick 之間就處理" : "");
+@@ -125,8 +125,8 @@ public final class TickRegionScheduler {
+     }
+ 
+     /** 有外掛在等這個區域的區塊，或 {@link #lightcone$runsAnyTask} 時有任何工作。 */
+-    public void lightcone$wake(final TickRegions.TickRegionData region) {
+-        if (this.lightcone$early != null && region.world.moonrise$getChunkTaskScheduler().chunkHolderManager.lightcone$mayLoadEarly() && region.lightcone$waking.compareAndSet(false, true)) {
++    void lightcone$wake(final TickRegions.TickRegionData region) {
++        if (this.lightcone$early != null && region.lightcone$waking.compareAndSet(false, true)) {
+             this.lightcone$early.submit(() -> {
+                 region.lightcone$waking.set(false);
+                 region.lightcone$tickHandle().lightcone$runEarly();
+@@ -373,7 +373,7 @@ public final class TickRegionScheduler {
+     public void setHasTasks(final RegionScheduleHandle region) {
+         // LightCone start - tick 之間執行工作
+         if (this.lightcone$anyTask) {
+-            if (region.region == null) this.lightcone$wakeGlobal(region); else this.lightcone$wake(region.region);
++            if (region.region == null) this.lightcone$wakeGlobal(region); else region.region.lightcone$wakeIfAwaited();
+             return;
+         }
+         // LightCone end - tick 之間執行工作
+diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/paper/threadedregions/TickRegions.java
+index 469f3fdaf214e35635f283d3097357a79a03f694..cd22df8286b40d34d7062964d6c38b686621b616 100644
+--- a/io/papermc/paper/threadedregions/TickRegions.java
++++ b/io/papermc/paper/threadedregions/TickRegions.java
+@@ -270,11 +270,17 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+             return this.tickHandle;
+         }
+ 
++        /** 有可以提早執行的工作時就安排。等待卸載的區塊太多時，只有載入區塊跟著 tick 進行。 */
+         void lightcone$wakeIfAwaited() {
+-            if (scheduler.lightcone$runsAnyTask() ? this.tickHandle.hasTasks() : !this.world.lightcone$chunkWaits.isEmpty() && this.taskQueueData.lightcone$hasChunkTasks()) {
++            if (scheduler.lightcone$runsAnyTask() ? this.hasPackets.get() || this.taskQueueData.lightcone$hasTickTasks() || this.taskQueueData.hasTasks() && this.lightcone$mayLoadEarly()
++                : !this.world.lightcone$chunkWaits.isEmpty() && this.taskQueueData.lightcone$hasChunkTasks() && this.lightcone$mayLoadEarly()) {
+                 scheduler.lightcone$wake(this);
+             }
+         }
++
++        boolean lightcone$mayLoadEarly() {
++            return this.world.moonrise$getChunkTaskScheduler().chunkHolderManager.lightcone$mayLoadEarly();
++        }
+         // LightCone end - tick 之間執行區塊工作
+ 
+         public void setHasTasks() {
+@@ -599,7 +605,7 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+             boolean executePacketTask;
+             do {
+                 executeTickTask = queue.executeTickTask();
+-                executeChunkTask = queue.executeChunkTask();
++                executeChunkTask = (!this.lightcone$early || this.region.lightcone$mayLoadEarly()) && queue.executeChunkTask(); // LightCone - tick 之間執行工作
+                 executePacketTask = this.region.drainOnePacket();
+ 
+                 processedChunkTask |= executeChunkTask;

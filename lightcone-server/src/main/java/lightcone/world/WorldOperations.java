@@ -4,6 +4,7 @@ import ca.spottedleaf.moonrise.common.util.CoordinateUtils;
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager;
 import com.mojang.logging.LogUtils;
+import lightcone.command.CommandTasks;
 import lightcone.config.LightConeConfig;
 import lightcone.event.CanvasEvents;
 import lightcone.plugin.ExclusiveCommands;
@@ -259,6 +260,7 @@ public final class WorldOperations {
             write(world, save);
             remove.run();
             RegionizedServer.getInstance().lightcone$removeWorld(world);
+            CommandTasks.forget(world);
         } finally {
             RUNNING.end();
             if (region != null && region.regioniser.world == world) {
