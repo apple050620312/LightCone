@@ -66,7 +66,7 @@ public final class BoundaryUpdates {
     }
 
     /** @param abandoned 一直等不到區域合併而放棄時，在擁有 {@code pos} 的執行緒執行 */
-    static void defer(final Level level, final BlockPos pos, final int reach, final Runnable update, final Runnable abandoned) {
+    public static void defer(final Level level, final BlockPos pos, final int reach, final Runnable update, final Runnable abandoned) {
         if (level instanceof final ServerLevel world && !TickThread.isShutdownThread()) {
             queue(world, pos.immutable(), reach, update, abandoned, 1);
         }

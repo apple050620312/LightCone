@@ -109,7 +109,7 @@ class CanvasOptionsTest {
 
     @Test
     void refusesToStartWithLargerContainers() throws IOException {
-        for (final String yaml : new String[] {"barrel-rows: 4", "barrel-rows: 6", "barrel-rows: \"6\"", "ender-chest-six-rows: true", "ender-chest-six-rows: true\n  ender-chest-permission-rows: true"}) {
+        for (final String yaml : new String[] {"barrel-rows: 4", "barrel-rows: 6", "barrel-rows: \"6\"", "ender-chest-six-rows: true", "ender-chest-six-rows: \"yes\"", "ender-chest-six-rows: 'On'", "ender-chest-six-rows: true\n  ender-chest-permission-rows: true"}) {
             final Path canvas = this.write("canvas-server.yml", "purpur-containers:\n  " + yaml + "\n");
             final byte[] before = Files.readAllBytes(canvas);
             final Path own = this.dir.resolve("own/lightcone.yml");
@@ -152,6 +152,18 @@ class CanvasOptionsTest {
             LightConeConfig.load(this.dir.resolve("own.yml"), canvas);
             assertFalse(CanvasSettings.read(canvas).present(), "這份檔案要真的讀不懂，才測得到：" + yaml);
         }
+    }
+
+    /** 檔案在，但是讀不到內容：不知道會不會掉東西，不可以當成沒有改過。 */
+    @Test
+    void refusesToStartWhenTheFileCannotBeRead() throws IOException {
+        final Path canvas = Files.createDirectory(this.dir.resolve("canvas-server.yml"));
+        final Path own = this.dir.resolve("own/lightcone.yml");
+        final String message = assertThrows(CanvasContainerException.class, () -> LightConeConfig.load(own, canvas)).getMessage();
+        assertTrue(message.contains("讀不到") && message.contains(canvas.toString()), message);
+        assertTrue(message.contains("config/lightcone.yml") && message.contains("canvas-config: false"), message);
+        assertFalse(Files.exists(own.getParent()), "停止啟動時不可以建立任何檔案");
+        LightConeConfig.load(this.write("off.yml", "compat:\n  canvas-config: false\n"), canvas);
     }
 
     /** 不論什麼時候再讀一次設定，停止時都要保留原本的設定，不可以改到一半。 */

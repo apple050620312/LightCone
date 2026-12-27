@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import lightcone.config.LightConeConfig;
 import lightcone.entity.GoalList;
@@ -92,7 +93,18 @@ class GoalHoldTest {
         @Override public EnumSet<GoalType> getTypes() { return EnumSet.of(GoalType.LOOK); }
     }
 
-    public static final class Behaviour implements BehaviorControl<LivingEntity> {
+    public static final class Derived extends Behaviour {}
+
+    public static final class Another implements BehaviorControl<LivingEntity> {
+        @Override public Behavior.Status getStatus() { return Behavior.Status.STOPPED; }
+        @Override public Set<MemoryModuleType<?>> getRequiredMemories() { return Set.of(); }
+        @Override public boolean tryStart(final ServerLevel level, final LivingEntity body, final long time) { return false; }
+        @Override public void tickOrStop(final ServerLevel level, final LivingEntity body, final long time) {}
+        @Override public void doStop(final ServerLevel level, final LivingEntity body, final long time) {}
+        @Override public String debugString() { return ""; }
+    }
+
+    public static class Behaviour implements BehaviorControl<LivingEntity> {
         @Override public Behavior.Status getStatus() { return Behavior.Status.STOPPED; }
         @Override public Set<MemoryModuleType<?>> getRequiredMemories() { return Set.of(); }
         @Override public boolean tryStart(final ServerLevel level, final LivingEntity body, final long time) { return call("begin"); }
@@ -203,17 +215,15 @@ class GoalHoldTest {
     void start() throws Exception {
         this.configure(true);
         field(PluginTiers.class, "active").setBoolean(null, true);
-        field(NativeAccess.class, "mobsBorrow").setBoolean(null, false);
     }
 
     @AfterEach
     void stop() throws Exception {
+        Entrance.clock = System::nanoTime;
         field(PluginTiers.class, "active").setBoolean(null, false);
-        field(NativeAccess.class, "mobsBorrow").setBoolean(null, false);
+        Entrance.forgetAll("Native");
         ((Set<?>)field(PluginTiers.class, "QUEUED").get(null)).clear();
-        for (final String name : new String[] {"BORROWERS", "LISTENERS", "REPORTED", "BRAINS"}) {
-            ((Set<?>)field(NativeAccess.class, name).get(null)).clear();
-        }
+        ((Set<?>)field(NativeAccess.class, "REPORTED").get(null)).clear();
         LightConeConfig.load(this.dir.resolve("defaults.yml"));
     }
 
@@ -343,7 +353,7 @@ class GoalHoldTest {
             assertFalse(holds(another, false)); // 別的外掛裡同名的類別
             assertFalse(holds(mob(), false));
         });
-        assertEquals("Native", first(crossing).lightcone$borrower());
+        assertTrue(first(crossing).lightcone$borrower().borrows());
     }
 
     @Test
@@ -473,7 +483,7 @@ class GoalHoldTest {
         final Goal direct = goal(plugin, Remote.class);
         inUnit(() -> {
             assertTrue(direct.canUse()); // 和工作裡的存取相同，不是核心執行的行為
-            assertTrue(NativeAccess.borrows("Native"));
+            assertFalse(NativeAccess.mobsBorrow());
             assertFalse(holds(mob, false));
         });
     }
@@ -493,11 +503,38 @@ class GoalHoldTest {
     }
 
     @Test
-    void Brain的行為存取過的外掛才先取得() throws Exception {
+    void 行為一陣子沒有再存取就不再先取得() throws Exception {
+        final ClassLoader plugin = loader("Native");
+        final Mob mob = mob(goal(plugin, Remote.class));
+        final AtomicLong time = new AtomicLong(1L);
+        Entrance.clock = time::get;
+        inUnit(() -> {
+            assertTrue(first(mob).canUse());
+            time.addAndGet(Entrance.FORGET_NANOS);
+            assertTrue(holds(mob, false));
+            assertTrue(first(mob).canUse()); // 又用到，重新算起
+            assertTrue(holds(mob, false));
+            time.addAndGet(Entrance.FORGET_NANOS);
+            assertTrue(holds(mob, false));
+            assertFalse(holds(mob, false));
+            assertFalse(NativeAccess.mobsBorrow());
+            assertNull(first(mob).lightcone$borrower());
+            assertTrue(first(mob).canUse());
+            assertTrue(holds(mob, false));
+        });
+    }
+
+    @Test
+    void Brain的行為存取過的那一種才先取得() throws Exception {
         final Mob mob = mob();
         final Mob other = mob();
-        brain(mob).addActivity(Activity.CORE, ImmutableList.of(Pair.of(0, behaviour("Native"))), Set.of(), Set.of());
-        brain(other).addActivity(Activity.CORE, ImmutableList.of(Pair.of(0, behaviour("Other"))), Set.of(), Set.of());
+        final Mob sibling = mob();
+        final Mob inherited = mob();
+        final ClassLoader plugin = loader("Native");
+        brain(sibling).addActivity(Activity.CORE, ImmutableList.of(Pair.of(0, behaviour(plugin, Another.class))), Set.of(), Set.of());
+        brain(inherited).addActivity(Activity.CORE, ImmutableList.of(Pair.of(0, behaviour(plugin, Derived.class))), Set.of(), Set.of());
+        brain(mob).addActivity(Activity.CORE, ImmutableList.of(Pair.of(0, behaviour(plugin, Behaviour.class))), Set.of(), Set.of());
+        brain(other).addActivity(Activity.CORE, ImmutableList.of(Pair.of(0, behaviour(loader("Other"), Behaviour.class))), Set.of(), Set.of());
         final ServerLevel level = (ServerLevel)unsafe.allocateInstance(ServerLevel.class);
         final Goal task = goal(loader("Native"), Remote.class);
         inUnit(() -> {
@@ -515,12 +552,14 @@ class GoalHoldTest {
             assertTrue(holds(mob, false));
             assertTrue(holds(mob, true));
             assertFalse(holds(other, false));
+            assertFalse(holds(sibling, false)); // 同一個外掛的另一種行為
+            assertTrue(holds(inherited, false)); // 存取寫在父類別裡，看不出是哪一個子類別
         });
     }
 
     @SuppressWarnings("unchecked")
-    private static BehaviorControl<LivingEntity> behaviour(final String plugin) throws Exception {
-        return (BehaviorControl<LivingEntity>)(Object)make(loader(plugin), Behaviour.class);
+    private static BehaviorControl<LivingEntity> behaviour(final ClassLoader plugin, final Class<?> type) throws Exception {
+        return (BehaviorControl<LivingEntity>)(Object)make(plugin, type);
     }
 
     @SuppressWarnings("unchecked")

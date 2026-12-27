@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 07:08:45 +0800
+Subject: [PATCH] Spread region ticks over time instead of starting them
+ together
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+區域大多從同一個區域分出來，沿用同一個預定時間，每 50 毫秒就一起執行，互相搶快取與記憶體，
+每一個都變慢。開始時已經有太多區域在執行的，把之後的預定時間往後挪一點，挪到比較空的時段為止；
+落後、衝刺與全域 tick 不挪，間隔與執行的內容都不變。
+
+設定 `regions.spread-ticks` 關閉時照原本的時間執行。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+index 10f6b2efab1c8abe4bf3047037612ec7b72bb17e..7e7dfba271d52f9b572d94c2a759df37ace6833c 100644
+--- a/io/papermc/paper/threadedregions/TickRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+@@ -451,6 +451,7 @@ public final class TickRegionScheduler {
+ 
+         protected final Schedule tickSchedule;
+         private long lightcone$scheduledInterval = lightcone$tickInterval; // LightCone - tick rate
++        private final lightcone.schedule.TickSpacing lightcone$spacing = new lightcone.schedule.TickSpacing(); // LightCone - 錯開各區域的 tick
+ 
+         private volatile lightcone.schedule.GlobalTurns.Turn lightcone$turn; // LightCone - 全域 tick 與區域輪流
+         private TickRegionScheduler scheduler;
+@@ -725,6 +726,10 @@ public final class TickRegionScheduler {
+             final FoliaWatchdogThread.RunningTick runningTick = new FoliaWatchdogThread.RunningTick(tickStart, this, Thread.currentThread()); // Folia - region threading
+             WATCHDOG_THREAD.addTick(runningTick); // Folia - region threading
+             lightcone.schedule.RegionHelpers.regionStart(); // LightCone - 輔助執行緒和區域共用核心
++            // LightCone start - 錯開各區域的 tick
++            final boolean lightcone$spread = this.region != null && lightcone.config.LightConeConfig.get().regions.spreadTicks();
++            if (lightcone$spread) this.lightcone$spacing.begin();
++            // LightCone end - 錯開各區域的 tick
+             try {
+                 // next start isn't updated until the end of this tick
+                 this.tickRegion(tickCount, tickStart, scheduledEnd);
+@@ -749,6 +754,12 @@ public final class TickRegionScheduler {
+                 // LightCone end - Canvas 的外掛 API
+                 this.tickSchedule.advanceBy(tickCount, interval); // LightCone - tick rate
+                 this.lightcone$scheduledInterval = lightcone$tickInterval; // LightCone - tick rate
++                // LightCone start - 錯開各區域的 tick
++                final long lightcone$shift = lightcone$spread ? this.lightcone$spacing.end(tickStart, tickEnd, this.lightcone$scheduledInterval) : 0L;
++                if (lightcone$shift != 0L && !lightcone$sprinting && this.tickSchedule.getDeadline(this.lightcone$scheduledInterval) - tickEnd > 0L) { // 已經落後的不挪
++                    this.tickSchedule.setLastPeriod(this.tickSchedule.getLastPeriod() + lightcone$shift);
++                }
++                // LightCone end - 錯開各區域的 tick
+                 this.setScheduledStart(this.lightcone$pace.isSprinting() ? tickEnd // LightCone - Canvas 的外掛 API
+                     : TimeUtil.getGreatestTime(tickEnd, this.tickSchedule.getDeadline(this.lightcone$scheduledInterval))); // LightCone - tick rate
+ 

@@ -84,7 +84,7 @@ The items listed under "Condition-only items" are not fixed by nature, so the co
 | `shared.scoreboard-score` | Several sites adding one to the same scoreboard score at once | `enough_events` |
 | `shared.config-statistics` | Several sites updating statistics in the same YamlConfiguration at once | `enough_events` |
 
-## Cross-region access (29)
+## Cross-region access (31)
 
 | Id | Description | Condition-only items |
 | --- | --- | --- |
@@ -113,6 +113,8 @@ The items listed under "Condition-only items" are not fixed by nature, so the co
 | `cross.chunk-async-callback` | When getChunkAtAsync completes, it calls back on the main thread with the chunk loaded |  |
 | `cross.chunk-ticket` | A plugin chunk ticket keeps a distant chunk loaded, and it cannot be found after removal |  |
 | `cross.chunk-snapshot-async` | Taking a chunk snapshot synchronously and reading it asynchronously |  |
+| `cross.save-world` | Blocks are changed at every site first; a later synchronous task and an event then only call World.save(true), and when it returns the chunk of every site is new on disk |  |
+| `cross.save-players` | A synchronous task, an event and an asynchronous task call Bukkit.savePlayers(); when it returns, the saved data of every online player is new |  |
 | `cross.off-thread-access` | The exceptions thrown when changing the world, teleporting or running commands on an asynchronous thread |  |
 | `cross.world-frozen-in-task` | While a synchronous task runs, the redstone at every site stands still | `clocks_are_running` |
 | `cross.world-frozen-in-event` | After an event has read another site, that site stands still until the handler ends |  |

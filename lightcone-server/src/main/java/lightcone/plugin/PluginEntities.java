@@ -26,6 +26,7 @@ public final class PluginEntities {
     }
 
     public static void tick(final Entity entity, final boolean riding) {
+        final int claims = PluginCalls.claims(entity);
         final PluginCalls.Scope queued = PluginCalls.enterObject(entity);
         try {
             if (lost(queued, entity)) {
@@ -37,49 +38,54 @@ public final class PluginEntities {
                 entity.tick();
             }
         } finally {
-            PluginCalls.leaveObject(queued, entity);
+            PluginCalls.leaveObject(queued, entity, claims);
         }
     }
 
     public static void push(final Entity entity, final Entity by) {
+        final int claims = PluginCalls.claims(entity);
         final PluginCalls.Scope queued = PluginCalls.enterObject(entity);
         try {
             if (!lost(queued, entity)) {
                 entity.push(by);
             }
         } finally {
-            PluginCalls.leaveObject(queued, entity);
+            PluginCalls.leaveObject(queued, entity, claims);
         }
     }
 
     public static InteractionResult interact(final Entity entity, final Player player, final InteractionHand hand, final Vec3 location) {
+        final int claims = PluginCalls.claims(entity);
         final PluginCalls.Scope queued = PluginCalls.enterObject(entity);
         try {
             return lost(queued, entity) ? InteractionResult.PASS : entity.interact(player, hand, location);
         } finally {
-            PluginCalls.leaveObject(queued, entity);
+            PluginCalls.leaveObject(queued, entity, claims);
         }
     }
 
     public static boolean hurt(final Entity entity, final ServerLevel level, final DamageSource source, final float damage) {
+        final int claims = PluginCalls.claims(entity);
         final PluginCalls.Scope queued = PluginCalls.enterObject(entity);
         try {
             return !lost(queued, entity) && entity.hurtServer(level, source, damage);
         } finally {
-            PluginCalls.leaveObject(queued, entity);
+            PluginCalls.leaveObject(queued, entity, claims);
         }
     }
 
     public static void remove(final Entity entity, final Entity.RemovalReason reason, final EntityRemoveEvent.Cause cause) {
+        final int claims = PluginCalls.claims(entity);
         final PluginCalls.Scope queued = PluginCalls.enterObject(entity);
         try {
             entity.remove(reason, cause);
         } finally {
-            PluginCalls.leaveObject(queued, entity);
+            PluginCalls.leaveObject(queued, entity, claims);
         }
     }
 
     public static void track(final ChunkMap.TrackedEntity tracker, final ServerPlayer player, final boolean update) {
+        final int claims = PluginCalls.claims(tracker.lightcone$pluginObject());
         final PluginCalls.Scope queued = PluginCalls.enterObject(tracker.lightcone$pluginObject());
         try {
             if (update) {
@@ -88,7 +94,7 @@ public final class PluginEntities {
                 tracker.removePlayer(player);
             }
         } finally {
-            PluginCalls.leaveObject(queued, tracker.lightcone$pluginObject());
+            PluginCalls.leaveObject(queued, tracker.lightcone$pluginObject(), claims);
         }
     }
 }

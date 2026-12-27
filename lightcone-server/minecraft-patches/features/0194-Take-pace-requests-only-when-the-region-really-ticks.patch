@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 03:59:29 +0800
+Subject: [PATCH] Take pace requests only when the region really ticks
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+區域輪到它執行時剛好被合併，暫停或繼續的要求已經先取走，接手的區域收不到。改成確認區域還在之後才取走。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+index 34382bc53c742f908e676d6d3a40b7ecdcd1d4b2..10f6b2efab1c8abe4bf3047037612ec7b72bb17e 100644
+--- a/io/papermc/paper/threadedregions/TickRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+@@ -676,8 +676,6 @@ public final class TickRegionScheduler {
+ 
+             // use max(), don't assume that tickStart >= scheduledStart
+             final long interval = this.lightcone$scheduledInterval; // LightCone - tick rate - 用排定這個 tick 時的間隔，變快時才不會把等待的時間算成落後
+-            final boolean lightcone$sprinting = this.lightcone$pace.beginTick(); // LightCone - Canvas 的外掛 API
+-            final long tickCount = lightcone$sprinting ? 1L : lightcone.schedule.CatchUp.ticksToConsume(this.tickSchedule.getPeriodsAhead(interval, tickStart)); // LightCone - misc.catchup-ticks、tick rate
+ 
+             if (!this.tryMarkTicking()) {
+                 if (!this.cancelled.get() && !lightcone.plugin.RegionAccess.isClosing()) { // LightCone - 關閉伺服器時可能還被外掛借用
+@@ -692,6 +690,9 @@ public final class TickRegionScheduler {
+                 return false;
+             }
+ 
++            final boolean lightcone$sprinting = this.lightcone$pace.beginTick(); // LightCone - Canvas 的外掛 API - 剛好被合併時，要求留給接手的區域
++            final long tickCount = lightcone$sprinting ? 1L : lightcone.schedule.CatchUp.ticksToConsume(this.tickSchedule.getPeriodsAhead(interval, tickStart)); // LightCone - misc.catchup-ticks、tick rate
++
+             TickRegionScheduler.setTickTask(this);
+             if (this.region != null) {
+                 TickRegionScheduler.setTickingRegion(this.region.region);

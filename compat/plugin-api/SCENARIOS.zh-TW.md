@@ -84,7 +84,7 @@
 | `shared.scoreboard-score` | 多個地點同時把同一個計分板分數加一 | `enough_events` |
 | `shared.config-statistics` | 多個地點同時更新同一份 YamlConfiguration 的統計值 | `enough_events` |
 
-## 跨區存取（29）
+## 跨區存取（31）
 
 | 代號 | 說明 | 只檢查條件 |
 | --- | --- | --- |
@@ -113,6 +113,8 @@
 | `cross.chunk-async-callback` | getChunkAtAsync 完成後在主執行緒回呼，區塊已載入 |  |
 | `cross.chunk-ticket` | 外掛區塊票券讓遠方區塊保持載入，移除後查不到 |  |
 | `cross.chunk-snapshot-async` | 同步取得區塊快照，非同步讀取 |  |
+| `cross.save-world` | 先改掉每個地點的方塊，之後的同步工作與事件只呼叫 World.save(true)，結束時硬碟上每個地點的區塊都是新的 |  |
+| `cross.save-players` | 同步工作、事件與非同步工作呼叫 Bukkit.savePlayers()，結束時全部線上玩家的存檔都是新的 |  |
 | `cross.off-thread-access` | 在非同步執行緒改世界、傳送、執行指令時丟出的例外 |  |
 | `cross.world-frozen-in-task` | 同步工作執行期間，所有地點的紅石都停住 | `clocks_are_running` |
 | `cross.world-frozen-in-event` | 事件讀過別的地點之後，直到處理函式結束那裡都停住 |  |

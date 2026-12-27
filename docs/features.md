@@ -12,6 +12,7 @@ This page lists what is finished and usable today. For the differences from Pape
 - When many mobs are close together, repeated sensing, target search and block search are skipped, and idle threads compute some of the paths in advance. In a test with a flat world and one player, each tick took about 30% less time with 2,000 mobs. Mobs behave the same, with [one exception](design.md#62-large-numbers-of-mobs).
 - Fast-moving entities such as projectiles and falling blocks can cross region borders. Folia stops them at the border.
 - Player input and work handed to a region are processed as soon as they arrive instead of waiting for the next tick. In a test with 8 players, the average wait for player input dropped from 27 ms to 0.14 ms, and teleporting to a distant place that had been visited before went from 209 ms to 46 ms.
+- The regions spread their ticks over time instead of competing for the processor every 50 ms. In a test with 60 players spread across the world, CPU usage dropped from 2.26 to 1.90 cores.
 - Merging and splitting regions does not disturb the order or timing of contraptions. All [190 vanilla mechanics tests](../compat/mechanics/README.md) pass.
 
 ## Vanilla features
@@ -19,6 +20,7 @@ This page lists what is finished and usable today. For the differences from Pape
 - Vanilla commands, command blocks and data pack functions that Folia disables work again, for example `scoreboard`, `team`, `data`, `function` and `schedule`. Friendly fire, collision and glow colour follow the team settings.
 - The end credits, the bonus chest and pausing an empty server, which Folia disables, work again.
 - Wandering traders, patrols and phantoms are calculated once for the whole world, so players who spread out do not cause more of them to spawn.
+- The mob cap of each player counts mobs within 128 blocks, the same range as in vanilla. Folia only counts those within the simulation distance, so with a short simulation distance there are more mobs than the cap allows.
 
 ## Plugins
 

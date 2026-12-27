@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 04:14:08 +0800
+Subject: [PATCH] Keep end gateways that are still waiting to be placed
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+擊殺終界龍時折躍門落在別的區域，會等那個區域再放。清單先扣掉了，等待期間關閉伺服器就少一個。現在還沒放好的位置跟著存檔，重新開啟後接著放，一直等不到區域合併時也會再試，而且只放一次。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/level/dimension/end/EnderDragonFight.java b/net/minecraft/world/level/dimension/end/EnderDragonFight.java
+index f955624a54a13b778c62a43c9b47c3fb66d1a687..281a5154d58e6d7af0e38f9ac7ed1c2a414c15e1 100644
+--- a/net/minecraft/world/level/dimension/end/EnderDragonFight.java
++++ b/net/minecraft/world/level/dimension/end/EnderDragonFight.java
+@@ -93,6 +93,10 @@ public class EnderDragonFight extends SavedData {
+         .build();
+     private int ticksSinceDragonSeen;
+     private volatile boolean lightcone$finishing; // LightCone - 龍死在別的區域時，回到祭壇所在的區域產生出口與通道 - 已經擊殺，出口與通道還沒產生；會存檔
++    // LightCone start - 龍死在別的區域時，回到祭壇所在的區域產生出口與通道 - 還在等所在區域的折躍門；會存檔，重新開啟後接著放
++    private final java.util.Set<BlockPos> lightcone$gateways = java.util.concurrent.ConcurrentHashMap.newKeySet();
++    private volatile boolean lightcone$resumeGateways;
++    // LightCone end - 龍死在別的區域時，回到祭壇所在的區域產生出口與通道
+     private int aliveCrystals;
+     private int ticksSinceCrystalsScanned;
+     private int ticksSinceLastPlayerScan = 21;
+@@ -117,12 +121,17 @@ public class EnderDragonFight extends SavedData {
+                 BlockPos.CODEC.lenientOptionalFieldOf("exit_portal_location").forGetter(fight -> Optional.ofNullable(fight.exitPortalLocation)),
+                 Codec.list(Codec.INT).lenientOptionalFieldOf("gateways", new ArrayList<>()).forGetter(fight -> fight.gateways),
+                 Codec.list(EntityReference.<EndCrystal>codec()).optionalFieldOf("respawn_crystals", List.of()).forGetter(fight -> fight.respawnCrystals),
+-                Codec.BOOL.optionalFieldOf("lightcone_finishing", false).forGetter(fight -> fight.lightcone$finishing) // LightCone - 龍死在別的區域時，回到祭壇所在的區域產生出口與通道
++                // LightCone start - 龍死在別的區域時，回到祭壇所在的區域產生出口與通道
++                Codec.BOOL.optionalFieldOf("lightcone_finishing", false).forGetter(fight -> fight.lightcone$finishing),
++                BlockPos.CODEC.listOf().optionalFieldOf("lightcone_gateways", List.of()).forGetter(fight -> List.copyOf(fight.lightcone$gateways))
++                // LightCone end - 龍死在別的區域時，回到祭壇所在的區域產生出口與通道
+             )
+             // LightCone start - 龍死在別的區域時，回到祭壇所在的區域產生出口與通道
+-            .apply(i, (scanning, killed, previously, stage, time, dragon, portal, gateways, crystals, finishing) -> {
++            .apply(i, (scanning, killed, previously, stage, time, dragon, portal, gateways, crystals, finishing, pending) -> {
+                 final EnderDragonFight fight = new EnderDragonFight(scanning, killed, previously, stage, time, dragon, portal, gateways, crystals);
+                 fight.lightcone$finishing = finishing;
++                fight.lightcone$gateways.addAll(pending);
++                fight.lightcone$resumeGateways = !pending.isEmpty();
+                 return fight;
+             })
+             // LightCone end - 龍死在別的區域時，回到祭壇所在的區域產生出口與通道
+@@ -207,6 +216,10 @@ public class EnderDragonFight extends SavedData {
+                 if (lightcone.region.BoundaryUpdates.canRun(this.level, this.origin, this.lightcone$finishReach())) this.lightcone$finishKill();
+                 return;
+             }
++            if (this.lightcone$resumeGateways) {
++                this.lightcone$resumeGateways = false;
++                this.lightcone$gateways.forEach(this::lightcone$deferGateway);
++            }
+             // LightCone end - 龍死在別的區域時，回到祭壇所在的區域產生出口與通道
+ 
+             if (this.needsStateScanning) {
+@@ -537,12 +550,24 @@ public class EnderDragonFight extends SavedData {
+     public void spawnNewGateway(final BlockPos pos) {
+         // LightCone start - 龍死在別的區域時，回到祭壇所在的區域產生出口與通道 - 區域能涵蓋的範圍設得比較小時，折躍門會在範圍外
+         if (this.level.lightcone$settings.remoteDragonFight && !lightcone.region.BoundaryUpdates.canRun(this.level, pos, 16)) {
+-            lightcone.region.BoundaryUpdates.defer(this.level, pos, 16, () -> this.lightcone$placeGateway(pos));
++            final BlockPos place = pos.immutable();
++            this.lightcone$gateways.add(place);
++            this.setDirty();
++            this.lightcone$deferGateway(place);
+             return;
+         }
+         this.lightcone$placeGateway(pos);
+     }
+ 
++    private void lightcone$deferGateway(final BlockPos pos) {
++        lightcone.region.BoundaryUpdates.defer(this.level, pos, 16, () -> {
++            if (this.lightcone$gateways.remove(pos)) { // 只放一次，再放會把已經連好的出口清掉
++                this.setDirty();
++                this.lightcone$placeGateway(pos);
++            }
++        }, () -> this.lightcone$resumeGateways = true);
++    }
++
+     private void lightcone$placeGateway(final BlockPos pos) {
+         // LightCone end - 龍死在別的區域時，回到祭壇所在的區域產生出口與通道
+         this.level.levelEvent(LevelEvent.ANIMATION_END_GATEWAY_SPAWN, pos, 0);

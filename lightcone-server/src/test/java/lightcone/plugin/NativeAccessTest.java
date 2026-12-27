@@ -2,6 +2,7 @@ package lightcone.plugin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -149,8 +150,10 @@ class NativeAccessTest {
             field.setAccessible(true);
             ((Set<?>)field.get(null)).clear();
         }
-        for (final String name : new String[] {"BORROWERS", "LISTENERS", "REPORTED"}) {
-            field(name, Set.class).clear();
+        field("REPORTED", Set.class).clear();
+        Entrance.forgetAll("Native");
+        for (final String name : Set.of("Native", "Library", "Caller")) {
+            MidwayWaits.forgetAll(name);
         }
         LightConeConfig.load(this.dir.resolve("defaults.yml"));
     }
@@ -175,6 +178,7 @@ class NativeAccessTest {
         return (Plugin)Proxy.newProxyInstance(NativeAccessTest.class.getClassLoader(), new Class<?>[] {Plugin.class}, (proxy, method, args) -> switch (method.getName()) {
             case "getName" -> name;
             case "getPluginMeta", "getDescription" -> meta;
+            case "isEnabled" -> true;
             default -> throw new UnsupportedOperationException(method.getName());
         });
     }
@@ -321,13 +325,30 @@ class NativeAccessTest {
         });
     }
 
+    /** 核心推擠、傷害實體時不是工作單位的開頭，前面別的入口可能已經借用過。 */
+    @Test
+    void 同一個工作單位裡別人先借用過不算在外掛的實體上() throws Exception {
+        final Supplier<String> plugin = plugin();
+        inUnit(() -> {
+            assertEquals("true", plugin.get()); // 例如同一次操作裡的監聽者
+            final int claims = PluginCalls.claims(plugin);
+            PluginCalls.leaveObject(PluginCalls.enterObject(plugin), plugin, claims);
+            assertNull(Entrance.task(plugin, "Native"));
+            NativeAccess.claim(() -> true); // 它自己也存取了
+            PluginCalls.leaveObject(null, plugin, claims);
+            assertNotNull(Entrance.task(plugin, "Native"));
+        });
+    }
+
     @Test
     void 外掛產生的子類別在開始前先取得權杖() throws Exception {
         final Supplier<String> plugin = plugin(); // 類別由外掛載入，核心直接呼叫它
         inUnit(() -> {
+            final int claims = PluginCalls.claims(plugin);
             assertNull(PluginCalls.enterObject(plugin));
             assertFalse(PluginCalls.GATE.hasToken()); // 還沒試過，不影響寫法正確的外掛
             assertEquals("true", plugin.get());
+            PluginCalls.leaveObject(null, plugin, claims);
             RegionAccess.safepoint();
             assertNull(PluginCalls.enterObject(plugin)); // 沒有等待，不必重新確認
             assertTrue(PluginCalls.GATE.hasToken());
@@ -351,7 +372,7 @@ class NativeAccessTest {
             final PluginCalls.Scope scope = PluginCalls.enterObject(plugin);
             assertTrue(scope != null, "等待過，要重新確認對象還在");
             assertTrue(PluginCalls.GATE.hasToken());
-            PluginCalls.leaveObject(scope, plugin);
+            PluginCalls.leaveObject(scope, plugin, PluginCalls.claims(plugin));
             assertTrue(PluginCalls.GATE.hasToken()); // 保留到工作單位結束
         });
         other.join();
@@ -365,9 +386,10 @@ class NativeAccessTest {
         final Thread other = holder("別區", held, release);
         held.await();
         inUnit(() -> {
-            NativeAccess.beforeTask(owner("Native"));
+            NativeAccess.beforeTask(owner("Native"), plugin);
             assertFalse(PluginCalls.GATE.hasToken()); // 還沒試過，不影響寫法正確的外掛
             assertTrue(millis(() -> assertEquals("false", plugin.get())) < 500L);
+            NativeAccess.afterTask(owner("Native"), plugin, NativeAccess.claims() - 1);
             RegionAccess.safepoint();
             final Thread later = new Thread(() -> {
                 try {
@@ -378,9 +400,9 @@ class NativeAccessTest {
                 release.countDown();
             });
             later.start();
-            NativeAccess.beforeTask(owner("Other"));
+            NativeAccess.beforeTask(owner("Other"), plugin);
             assertFalse(PluginCalls.GATE.hasToken());
-            NativeAccess.beforeTask(owner("Native"));
+            NativeAccess.beforeTask(owner("Native"), plugin);
             assertTrue(PluginCalls.GATE.hasToken());
             assertEquals("true", plugin.get());
             later.join();
@@ -393,28 +415,19 @@ class NativeAccessTest {
         final Supplier<String> plugin = plugin();
         final CountDownLatch held = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
-        inUnit(() -> assertEquals("true", plugin.get()));
+        inUnit(() -> {
+            assertEquals("true", plugin.get());
+            NativeAccess.afterTask(owner("Native"), plugin, NativeAccess.claims() - 1);
+        });
         final Thread other = holder("別區", held, release); // 正在等這個工作做完
         held.await();
         inUnit(() -> {
-            final long waited = millis(() -> NativeAccess.beforeTask(owner("Native")));
+            final long waited = millis(() -> NativeAccess.beforeTask(owner("Native"), plugin));
             assertTrue(waited >= 900L && waited < 3000L, () -> waited + " ms");
             assertFalse(PluginCalls.GATE.hasToken());
             release.countDown();
         });
         other.join();
-    }
-
-    @Test
-    void 每一層事件的監聽者都要記下() throws Exception {
-        final Supplier<String> library = named("Library");
-        final Supplier<String> inner = named("Inner");
-        final Supplier<String> outer = named("Outer");
-        ((Consumer<Supplier<String>>)(Object)inner).accept(library);
-        ((Consumer<Supplier<String>>)(Object)outer).accept(event(inner, "Inner"));
-        inUnit(() -> assertEquals("true", event(outer, "Outer").get()));
-        assertEquals(Set.of("Inner", "Outer"), field("LISTENERS", Set.class));
-        assertEquals(Set.of("Library", "Inner", "Outer"), field("BORROWERS", Set.class));
     }
 
     /** 排隊的外掛已經排隊了，要建議改成排隊的是呼叫它的那一個。 */
@@ -434,12 +447,73 @@ class NativeAccessTest {
         assertEquals(Set.of("Caller"), field("REPORTED", Set.class));
     }
 
+    /** 等待期間仍然算執行中，別人拿不到獨占，所以外掛先前確認過的東西不會變。 */
     @Test
-    void 只在工作裡存取過的外掛不影響它的監聽者() throws Exception {
+    void 做到一半時短暫等到別人歸還權杖() throws Exception {
         final Supplier<String> plugin = plugin();
-        inUnit(() -> assertEquals("true", plugin.get()));
-        assertEquals(Set.of(), field("LISTENERS", Set.class));
-        assertFalse(NativeAccess.waitsInEvents());
+        final CountDownLatch held = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        final Thread other = holder("別區", held, release);
+        held.await();
+        inUnit(() -> {
+            PluginContext.current().midwayWait = 20_000_000_000L; // 測試的電腦可能很忙
+            final int waits = PluginContext.current().waits;
+            new Thread(() -> {
+                try {
+                    Thread.sleep(30L);
+                } catch (final InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+                release.countDown();
+            }).start();
+            assertEquals("true", plugin.get());
+            assertTrue(PluginCalls.GATE.hasToken());
+            assertEquals(waits, PluginContext.current().waits); // 沒有讓別人前進過
+        });
+        other.join();
+    }
+
+    /** 持有的人要所有區域停下時，就是在等這條執行緒：等下去只會一起停住。 */
+    @Test
+    void 做到一半時不等正要停住大家的人() throws Exception {
+        final Supplier<String> plugin = plugin();
+        final CountDownLatch running = new CountDownLatch(1);
+        final CountDownLatch go = new CountDownLatch(1);
+        final Thread other = unit("別區", () -> {
+            running.await();
+            PluginCalls.GATE.enter("別人");
+            go.countDown();
+            PluginCalls.GATE.touchGlobal(); // 等到下面的工作單位結束
+            PluginCalls.GATE.exit();
+        });
+        inUnit(() -> {
+            running.countDown();
+            go.await();
+            Thread.sleep(50L);
+            PluginContext.current().midwayWait = 20_000_000_000L;
+            assertTrue(millis(() -> assertEquals("false", plugin.get())) < 5_000L);
+            assertFalse(MidwayWaits.UNKNOWN.isResting("Native"), "不是等不到，不必停");
+        });
+        other.join();
+    }
+
+    @Test
+    void 做到一半時每個tick合計只等一次() throws Exception {
+        final Supplier<String> plugin = plugin();
+        final CountDownLatch held = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        final Thread other = holder("別區", held, release);
+        held.await();
+        inUnit(() -> {
+            assertEquals("false", plugin.get());
+            assertTrue(PluginContext.current().midwayWait <= 0L);
+            RegionAccess.safepoint(); // 同一個 tick 的下一個工作單位
+            assertEquals("false", plugin.get());
+            assertTrue(PluginContext.current().midwayWait <= 0L);
+            release.countDown();
+        });
+        inUnit(() -> assertEquals(NativeAccess.MIDWAY_WAIT_NANOS, PluginContext.current().midwayWait));
+        other.join();
     }
 
     @Test

@@ -401,6 +401,48 @@ class PluginGateTest {
         other.join();
     }
 
+    /** 權杖原本的持有者卡在我的鎖上，等待途中轉到我這裡；放棄之後要立刻還，不能留到工作單位結束。 */
+    @Test
+    void reservingGivesBackARightMovedByALockWhenItGivesUp() throws Exception {
+        Object mine = new Object();
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch finished = new CountDownLatch(1);
+        Task busy = start("乙", () -> {
+            gate.beginRegion("乙");
+            waiting.countDown();
+            release.await();
+            gate.endRegion();
+        });
+        waiting.await();
+        Task holder = start("持有者", () -> {
+            gate.enter("甲外掛");
+            entered.countDown();
+            locked.await();
+            synchronized (mine) {
+                gate.checkOwned();
+            }
+            gate.exit();
+            finished.countDown();
+        });
+        entered.await();
+        gate.beginRegion("全域");
+        synchronized (mine) {
+            locked.countDown();
+            assertFalse(gate.reserve("指令", (waited, running) -> waited >= 200_000_000L));
+            assertFalse(gate.hasToken());
+        }
+        assertTrue(finished.await(10, TimeUnit.SECONDS), "全域還沒做完，持有者也要能繼續");
+        assertTrue(gate.stats().get("甲外掛").lockHandoffs() > 0);
+        gate.endRegion();
+        release.countDown();
+        holder.join();
+        busy.join();
+        assertFree();
+    }
+
     /** 已經持有權杖，或沒有在執行區域時也一樣；放棄之後不留下任何東西。 */
     @Test
     void reservingGivesUpWithATokenOrWithoutARegion() throws Exception {
@@ -2495,6 +2537,102 @@ class PluginGateTest {
         assertEquals(1, reports.size());
         assertTrue(reports.getFirst().startsWith("乙 帶著鎖"), reports.getFirst());
         assertFree();
+    }
+
+    /** 別人拿著權杖，直到 {@code release}。 */
+    private Task holdToken(CountDownLatch release) {
+        Task holder = start("持有", () -> {
+            gate.beginRegion("持有的區域");
+            gate.keepToken("外掛");
+            release.await();
+            gate.safepoint();
+            gate.endRegion();
+        });
+        until(() -> gate.dump().startsWith("權杖：持有"));
+        return holder;
+    }
+
+    private PluginGate.Awaited awaitMidway() {
+        return gate.awaitToken("原生", 1_000_000_000L, 2_000_000_000L);
+    }
+
+    @Test
+    void awaitingMidwayTellsATimeoutFromSuccess() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        Task holder = holdToken(release);
+        gate.beginRegion("甲");
+        assertEquals(PluginGate.Awaited.TIMED_OUT, gate.awaitToken("原生", 1_000_000_000L, 5_000_000L));
+        release.countDown();
+        holder.join();
+        assertEquals(PluginGate.Awaited.KEPT, awaitMidway());
+        gate.safepoint();
+        gate.endRegion();
+        assertFree();
+    }
+
+    /** 他要等這條執行緒停下來，繼續等只會一起停住。 */
+    @Test
+    void awaitingMidwayGivesUpWhenSomeoneNeedsEveryoneToStop() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        Task holder = holdToken(release);
+        gate.beginRegion("甲");
+        Task stopper = start("停住大家", () -> {
+            gate.beginRegion("乙");
+            gate.enterExclusive("工作");
+            gate.exitExclusive();
+            gate.safepoint();
+            gate.endRegion();
+        });
+        untilState("停住大家", "RESERVING");
+        assertEquals(PluginGate.Awaited.GAVE_UP, awaitMidway());
+        release.countDown();
+        gate.safepoint();
+        gate.endRegion();
+        holder.join();
+        stopper.join();
+        assertFree();
+    }
+
+    @Test
+    void awaitingMidwayGivesUpWhenTheOwnerNeedsMyLock() throws Exception {
+        ReentrantLock lock = new ReentrantLock();
+        lock.lock();
+        gate.beginRegion("甲");
+        Task holder = start("持有", () -> {
+            gate.beginRegion("乙");
+            gate.keepToken("外掛");
+            lock.lock();
+            lock.unlock();
+            gate.safepoint();
+            gate.endRegion();
+        });
+        until(lock::hasQueuedThreads);
+        assertEquals(PluginGate.Awaited.GAVE_UP, awaitMidway());
+        lock.unlock();
+        holder.join();
+        gate.safepoint();
+        gate.endRegion();
+        assertFree();
+    }
+
+    @Test
+    void awaitingMidwayGivesUpWhenClosing() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        Task holder = holdToken(release);
+        CountDownLatch waiting = new CountDownLatch(1);
+        AtomicReference<PluginGate.Awaited> result = new AtomicReference<>();
+        Task waiter = start("等待", () -> {
+            gate.beginRegion("甲");
+            waiting.countDown();
+            result.set(awaitMidway());
+            gate.endRegion();
+        });
+        waiting.await();
+        gate.close();
+        waiter.join();
+        assertEquals(PluginGate.Awaited.GAVE_UP, result.get());
+        release.countDown();
+        holder.join();
     }
 
     @Test

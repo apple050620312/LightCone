@@ -207,6 +207,17 @@ public final class PluginGate<R> {
     private static final int MAX_FOLLOW_ROUNDS = 8;
     /** 單次喚醒最多算這麼久，免得一次停頓就讓估計值跳得太高。 */
     private static final long MAX_WAKE_NANOS = 10_000_000L;
+    /** {@link #awaitToken} 的結果。 */
+    public enum Awaited {
+        KEPT,
+        /** 時間用完了，權杖還在別人手上。 */
+        TIMED_OUT,
+        /** 不該再等：別人正在等這條執行緒，或正在關閉。 */
+        GAVE_UP
+    }
+
+    /** {@link #awaitToken} 每隔多久看一次。 */
+    private static final long AWAIT_STEP_NANOS = 100_000L;
     /** 標示支援的外掛停住別人超過這個時間就提醒一次。 */
     private static final long LONG_BORROW_NANOS = 1_000_000_000L;
 
@@ -520,6 +531,57 @@ public final class PluginGate<R> {
         }
     }
 
+    /**
+     * 和 {@link #tryKeepToken} 相同，但權杖在別人手上時最多等 {@code waitNanos}。同樣用在操作做到一半的時候。
+     *
+     * <p>等待期間一直算執行中，就像這條執行緒剛好比較慢才走到這裡：別人不能取得獨占，所以不會有人存取目前的區域，之前確認過的
+     * 東西都還算數。相對地，有人需要所有區域停住時就是在等這條執行緒，要立刻放棄；持有的人正在等這條執行緒手上的鎖時也一樣。
+     * 協調器看不到的等待，例如持有的人等這個區域做完某件事，只能靠時間上限。
+     */
+    public Awaited awaitToken(String plugin, long limitNanos, long waitNanos) {
+        Slot<R> me = slots.get();
+        if (!me.listed) {
+            return Awaited.GAVE_UP;
+        }
+        long start = threads.nanoTime();
+        long nextProbe = start + config.probeNanos();
+        long now = start;
+        do {
+            if (token == null && tryKeepToken(plugin, limitNanos)) {
+                return Awaited.KEPT;
+            }
+            mutex.lock();
+            try {
+                if (!mayAwait(me, now - nextProbe >= 0)) {
+                    return Awaited.GAVE_UP;
+                }
+            } finally {
+                unlock();
+            }
+            if (now - nextProbe >= 0) {
+                nextProbe = now + config.probeNanos();
+            }
+            long left = waitNanos - (now - start);
+            if (!threads.spin(() -> token == null, Math.min(left, config.spinNanos()))) {
+                threads.park(Math.min(left, AWAIT_STEP_NANOS)); // 沒有排進名單，不會有人喚醒
+            }
+            now = threads.nanoTime();
+        } while (now - start < waitNanos);
+        return tryKeepToken(plugin, limitNanos) ? Awaited.KEPT : Awaited.TIMED_OUT;
+    }
+
+    private boolean mayAwait(Slot<R> me, boolean probe) {
+        if (closed || me.state != State.RUNNING || exclusive != null || token != null && token.state != State.RUNNING) {
+            return false;
+        }
+        for (Slot<R> slot : active) {
+            if (slot.state == State.RESERVING) {
+                return false;
+            }
+        }
+        return !probe || !holderNeedsMyLock(me);
+    }
+
     /** 這個工作單位已經保留了權利。因為自己卡在鎖上而暫時轉給別人時也算。 */
     public boolean isKept() {
         return slots.get().used;
@@ -681,9 +743,13 @@ public final class PluginGate<R> {
                 me.used = true;
                 return true;
             }
-            if (me.region == null && me.call == null) {
-                endUnit(me);
-                unlist(me);
+            if (me.call == null) { // 等待途中可能接手了卡在我的鎖上的人的權利，不還的話他要等到這個工作單位結束
+                if (me.region == null) {
+                    endUnit(me);
+                    unlist(me);
+                } else if (token == me) {
+                    leavePlugin(me);
+                }
                 settle();
             }
             return false;

@@ -71,6 +71,11 @@ public final class CanvasSettings {
         return this.broken == null ? null : this.broken.text();
     }
 
+    /** 檔案存在但讀不到內容時是檔案與原因，否則是 null。 */
+    @Nullable String unreadable() {
+        return this.broken != null && this.broken.text().isEmpty() ? this.broken.file() + "（" + this.broken.reason() + "）" : null;
+    }
+
     /** 檔案存在而且讀得懂。 */
     public boolean present() {
         return this.yaml != null;

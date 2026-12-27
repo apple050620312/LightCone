@@ -27,6 +27,8 @@ class PluginGateSimulationTest {
         int seedsWithHandoff;
         long lateWakes;
         long lent;
+        long awaited;
+        long awaitedKept;
         long quits;
         final long[] counts = new long[14];
 
@@ -42,7 +44,7 @@ class PluginGateSimulationTest {
         @Override
         public String toString() {
             double handlers = Math.max(1, counts[0]) / 1000.0;
-            return seeds + " 個種子，核心失敗 " + failed() + " " + failures + "，外掛狀態被插隊 " + interrupted + "，因為鎖而讓行的種子 "
+            return seeds + " 個種子，核心失敗 " + failed() + " " + failures + "，中途借用 " + lent + "（短暫等過 " + awaited + "，等到 " + awaitedKept + "）" + "，外掛狀態被插隊 " + interrupted + "，因為鎖而讓行的種子 "
                 + seedsWithHandoff + "，呼叫 " + counts[0] + "／臨時獨占 " + counts[1] + "（其中跟著被碰過的對象 " + counts[6]
                 + "，仍有區域不能碰 " + counts[10] + "）／預先獨占 " + counts[2] + "／先取得權杖 " + counts[7] + "／讓醒來的人前進 " + counts[3] + "／鎖循環轉移 "
                 + counts[4] + "（可能改到一半 " + counts[8] + "）／讓對方往下走 " + counts[12] + "／等過鎖後照舊寫回 " + counts[13] + "／例外 " + counts[5] + "／核心放棄的操作 " + counts[11] + "，靠期限醒來 " + lateWakes
@@ -86,6 +88,8 @@ class PluginGateSimulationTest {
             boolean handoff = counts[3] + counts[4] + counts[12] > 0;
             totals.seedsWithHandoff += handoff ? 1 : 0;
             totals.lent += world.lent.get();
+            totals.awaited += world.awaited.get();
+            totals.awaitedKept += world.awaitedKept.get();
             totals.quits += world.quits.get();
             if (threads instanceof SimulatedThreads.Deterministic d) {
                 totals.lateWakes += d.lateWakes;
@@ -122,6 +126,7 @@ class PluginGateSimulationTest {
             Totals totals = simulate(1, seeds, real, locks, 3, 14, 60);
             assertEquals(0, totals.failed(), () -> totals + "\n" + totals.examples);
             assertTrue(totals.lent > seeds, "幾乎沒有測到：" + totals.lent);
+            assertTrue(real || totals.awaitedKept > seeds / 20, "幾乎沒有等到：" + totals.awaitedKept + "／" + totals.awaited);
         } finally {
             NATIVES.remove();
         }
@@ -183,7 +188,7 @@ class PluginGateSimulationTest {
         verify(true, true, 30);
     }
 
-    /** 參數：起始種子 個數 det|real 有無鎖 tick 執行緒數 section 數 tick 數。 */
+    /** 加上 -Dlightcone.simulation.natives=true 時，也有標示支援的外掛在操作中途要求別的區域。參數：起始種子 個數 det|real 有無鎖 tick 執行緒數 section 數 tick 數。 */
     public static void main(String[] args) {
         long start = System.nanoTime();
         Totals totals = simulate(Long.parseLong(args[0]), Integer.parseInt(args[1]), args[2].equals("real"),

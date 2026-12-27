@@ -30,7 +30,8 @@ public final class StoppingServer {
 
     /** 目前是關閉伺服器的執行緒，可以存取所有位置與全域的資料。 */
     public static boolean ownsEverything() {
-        return TickThread.isShutdownThread() && LightConeConfig.get().plugins.stoppingAccess();
+        // 協調器沒有啟用時和 Folia 相同：真的去存取仍會失敗，不可以回答「是」
+        return TickThread.isShutdownThread() && PluginTiers.isActive() && LightConeConfig.get().plugins.stoppingAccess();
     }
 
     /**

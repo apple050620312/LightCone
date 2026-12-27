@@ -1,18 +1,17 @@
 package lightcone.world;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-
-import java.lang.reflect.Field;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import net.minecraft.SharedConstants;
-import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.NbtOps;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.dimension.end.EnderDragonFight;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/** 終界龍已經擊殺、出口與通道還沒產生的狀態要能存檔。 */
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+
 class DragonFightTest {
 
     @BeforeAll
@@ -21,22 +20,22 @@ class DragonFightTest {
         Bootstrap.bootStrap();
     }
 
-    private static CompoundTag write(final EnderDragonFight fight) {
-        return (CompoundTag)EnderDragonFight.CODEC.encodeStart(NbtOps.INSTANCE, fight).getOrThrow();
+    @Test
+    void 還沒放好的折躍門會一起存檔() {
+        final JsonElement saved = JsonParser.parseString("{\"dragon_killed\":true,\"previously_killed\":true,\"lightcone_gateways\":[[-96,75,0],[0,75,-96]]}");
+        final JsonElement again = roundTrip(saved);
+        assertEquals(2, again.getAsJsonObject().getAsJsonArray("lightcone_gateways").size());
+        assertEquals(again, roundTrip(again));
     }
 
     @Test
-    void 沒有等待中的收尾時存檔內容和原本相同() {
-        assertFalse(write(EnderDragonFight.createDefault()).contains("lightcone_finishing"));
+    void 沒有等待中的折躍門時存檔內容和原版相同() {
+        final JsonElement again = roundTrip(JsonParser.parseString("{\"dragon_killed\":true,\"previously_killed\":true}"));
+        assertFalse(again.getAsJsonObject().has("lightcone_gateways"));
+        assertFalse(again.getAsJsonObject().has("lightcone_finishing"));
     }
 
-    @Test
-    void 等待中的收尾重新載入後還在() throws Exception {
-        final Field field = EnderDragonFight.class.getDeclaredField("lightcone$finishing");
-        field.setAccessible(true);
-        final EnderDragonFight fight = EnderDragonFight.createDefault();
-        field.setBoolean(fight, true);
-        final EnderDragonFight loaded = EnderDragonFight.CODEC.parse(NbtOps.INSTANCE, write(fight)).getOrThrow();
-        assertEquals(true, field.getBoolean(loaded));
+    private static JsonElement roundTrip(final JsonElement saved) {
+        return EnderDragonFight.CODEC.encodeStart(JsonOps.INSTANCE, EnderDragonFight.CODEC.parse(JsonOps.INSTANCE, saved).getOrThrow()).getOrThrow();
     }
 }

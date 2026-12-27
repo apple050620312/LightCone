@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 04:26:24 +0800
+Subject: [PATCH] Skip block effect lists when nothing was recorded
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+實體碰到的方塊大多沒有效果，沒有記錄時不再整理每一種效果的清單。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/InsideBlockEffectApplier.java b/net/minecraft/world/entity/InsideBlockEffectApplier.java
+index 5439bf8ff6d12dff75ce5ca77d56391cd735ad4f..e928a617cf36fcb84484740354be6c5d4dc062b8 100644
+--- a/net/minecraft/world/entity/InsideBlockEffectApplier.java
++++ b/net/minecraft/world/entity/InsideBlockEffectApplier.java
+@@ -41,6 +41,7 @@ public interface InsideBlockEffectApplier {
+         );
+         private final List<Consumer<Entity>> finalEffects = new ArrayList<>();
+         private int lastStep = -1;
++        private boolean lightcone$recorded; // LightCone - 沒有記錄任何效果時不整理清單
+ 
+         public void advanceStep(final int step, net.minecraft.core.BlockPos pos) { // Paper - track position inside effect was triggered on
+             this.currentBlockPos = pos; // Paper - track position inside effect was triggered on
+@@ -66,6 +67,10 @@ public interface InsideBlockEffectApplier {
+         }
+ 
+         private void flushStep() {
++            // LightCone start - 沒有記錄任何效果時不整理清單
++            if (lightcone.world.FastPaths.BLOCK_EFFECTS && !this.lightcone$recorded) return;
++            this.lightcone$recorded = false;
++            // LightCone end - 沒有記錄任何效果時不整理清單
+             for (InsideBlockEffectType type : APPLY_ORDER) {
+                 List<Consumer<Entity>> beforeEffects = this.beforeEffectsInStep.get(type);
+                 this.finalEffects.addAll(beforeEffects);
+@@ -82,16 +87,19 @@ public interface InsideBlockEffectApplier {
+ 
+         @Override
+         public void apply(final InsideBlockEffectType type) {
++            this.lightcone$recorded = true; // LightCone - 沒有記錄任何效果時不整理清單
+             this.effectsInStep.put(type, recorded(type)); // Paper - track position inside effect was triggered on
+         }
+ 
+         @Override
+         public void runBefore(final InsideBlockEffectType type, final Consumer<Entity> effect) {
++            this.lightcone$recorded = true; // LightCone - 沒有記錄任何效果時不整理清單
+             this.beforeEffectsInStep.get(type).add(effect);
+         }
+ 
+         @Override
+         public void runAfter(final InsideBlockEffectType type, final Consumer<Entity> effect) {
++            this.lightcone$recorded = true; // LightCone - 沒有記錄任何效果時不整理清單
+             this.afterEffectsInStep.get(type).add(effect);
+         }
+ 

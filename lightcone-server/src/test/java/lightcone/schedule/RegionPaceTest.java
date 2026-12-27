@@ -1,5 +1,10 @@
 package lightcone.schedule;
 
+import io.papermc.paper.threadedregions.TickRegionScheduler;
+import io.papermc.paper.threadedregions.TickRegionScheduler.SchedulerType;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -104,5 +109,60 @@ class RegionPaceTest {
         assertFalse(copy.beginTick());
         assertFalse(copy.isPaused());
         assertTrue(pace.isPaused());
+    }
+
+    @Test
+    void 區域剛好被合併時要求留給接手的區域() throws InterruptedException {
+        final TickRegionScheduler scheduler = new TickRegionScheduler(SchedulerType.EDF, 1);
+        scheduler.start();
+        final MergedHandle merged = new MergedHandle();
+        merged.lightcone$pace().play();
+        scheduler.scheduleRegion(merged);
+        assertTrue(merged.tried.await(20L, TimeUnit.SECONDS));
+        assertTrue(scheduler.halt(true, TimeUnit.SECONDS.toNanos(20L)));
+
+        final RegionPace kept = new RegionPace();
+        kept.pause();
+        kept.beginTick();
+        kept.takeRequests(merged.lightcone$pace());
+        kept.beginTick();
+        assertFalse(kept.isPaused());
+    }
+
+    /** 輪到它執行時，區域剛好併入別的區域。 */
+    private static final class MergedHandle extends TickRegionScheduler.RegionScheduleHandle {
+
+        private final CountDownLatch tried = new CountDownLatch(1);
+
+        private MergedHandle() {
+            super(null, System.nanoTime());
+        }
+
+        @Override
+        protected boolean tryMarkTicking() {
+            this.markNonSchedulable();
+            this.tried.countDown();
+            return false;
+        }
+
+        @Override
+        protected boolean markNotTicking() {
+            return false;
+        }
+
+        @Override
+        protected void tickRegion(final long tickCount, final long startTime, final long scheduledEnd) {
+            throw new AssertionError();
+        }
+
+        @Override
+        protected void runRegionTasks(final BooleanSupplier canContinue) {
+            throw new AssertionError();
+        }
+
+        @Override
+        protected boolean hasIntermediateTasks() {
+            return false;
+        }
     }
 }

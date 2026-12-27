@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -58,6 +59,8 @@ public final class CanvasOptions {
     private record Changes(List<String> differences, int speed) {}
 
     private static final Map<String, Map<String, Option>> OPTIONS = load();
+    /** 加了引號的 yes、on，CanvasMC 可能也當成 true，寧可先停下來。 */
+    private static final Set<String> TRUE_WORDS = Set.of("true", "yes", "on");
 
     private CanvasOptions() {}
 
@@ -71,6 +74,16 @@ public final class CanvasOptions {
      * @param ownFile 自己的設定檔，寫在說明裡
      */
     public static void checkContainers(final CanvasSettings server, final String ownFile) {
+        final String unreadable = server.unreadable();
+        if (unreadable != null) {
+            throw new CanvasContainerException("""
+                停止啟動：讀不到 CanvasMC 的設定檔 %s，沒辦法確認木桶與終界箱有沒有超過 3 列。超過時直接啟動會讓多出來的物品消失。世界與玩家的檔案都沒有動過。
+                請選一種做法：
+                  1. 讓執行伺服器的帳號讀得到這個檔案，再啟動。
+                  2. 確定沒有改過列數，也不要採用其他 CanvasMC 的設定：在 %s 把 compat.canvas-config 設為 false 再啟動，沒有這個檔案就新增，內容如下。
+                compat:
+                  canvas-config: false""".formatted(unreadable, ownFile));
+        }
         final List<String> blocking = new ArrayList<>();
         final String broken = server.brokenText();
         final Map<String, Object> values = broken == null ? server.values() : rawRows(broken);
@@ -98,7 +111,7 @@ public final class CanvasOptions {
     private static boolean losesItems(final String key, final Object value) {
         return switch (key) {
             case BARREL_ROWS -> moreThanThree(value);
-            case ENDER_CHEST_ROWS -> same("true", value);
+            case ENDER_CHEST_ROWS -> TRUE_WORDS.contains(String.valueOf(value).trim().toLowerCase(Locale.ROOT));
             default -> false;
         };
     }
@@ -118,9 +131,8 @@ public final class CanvasOptions {
         while (matcher.find()) {
             final String key = matcher.group(1) != null ? BARREL_ROWS : ENDER_CHEST_ROWS;
             final String value = matcher.group(2).toLowerCase(Locale.ROOT);
-            final String known = value.equals("yes") || value.equals("on") ? "true" : value; // YAML 的另外兩種寫法
-            if (!found.containsKey(key) || losesItems(key, known)) {
-                found.put(key, known);
+            if (!found.containsKey(key) || losesItems(key, value)) {
+                found.put(key, value);
             }
         }
         return found;

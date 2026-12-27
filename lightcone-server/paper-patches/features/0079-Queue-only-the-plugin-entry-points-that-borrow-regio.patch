@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 02:46:03 +0800
+Subject: [PATCH] Queue only the plugin entry points that borrow regions
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+標示支援區域執行緒的外掛存取過別的區域之後，只有那一種工作、那個監聽者、
+指令或生物行為要先取得權杖，連續 64 次沒有用到就忘記。操作做到一半才要
+借用時，最多短暫等 50 ms，等待期間別人不能存取這個區域。
+
+尚未完成：整組單元測試、死結模擬與實機對照都還沒跑。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java b/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java
+index 50819c7105f1f4f3be27faebf919ea3704a6db99..1634ec15ef7fdbdd83ba72504d84e742162b7969 100644
+--- a/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java
++++ b/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java
+@@ -47,6 +47,7 @@ class PaperEventManager {
+ 
+         // LightCone start - 排隊執行的外掛
+         final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterEvent(event, listeners);
++        int claims = lightcone.plugin.NativeAccess.claims(); // 外掛存取別的區域
+         try {
+         // LightCone end - 排隊執行的外掛
+         for (RegisteredListener registration : listeners) {
+@@ -76,7 +77,7 @@ class PaperEventManager {
+                 if (!(event instanceof ServerExceptionEvent)) { // We don't want to cause an endless event loop
+                     this.callEvent(new ServerExceptionEvent(new ServerEventException(msg, ex, registration.getPlugin(), registration.getListener(), event)));
+                 }
+-            } finally { if (queued == null) lightcone.plugin.NativeAccess.comeBack(); else lightcone.plugin.PluginCalls.exit(listenerScope); } // LightCone - 排隊執行的外掛
++            } finally { if (queued == null) lightcone.plugin.NativeAccess.comeBack(); else lightcone.plugin.PluginCalls.exit(listenerScope); claims = lightcone.plugin.NativeAccess.afterListener(registration, claims); } // LightCone - 排隊執行的外掛
+         }
+         } finally { lightcone.plugin.PluginCalls.exit(queued); } // LightCone - 排隊執行的外掛
+     }
+diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java
+index 05101044b7c257fef27605f5b80cd4b1e9b23c34..2df89fd2d8c4ef63543acb087a228fcde41fdce2 100644
+--- a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java
++++ b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java
+@@ -28,14 +28,15 @@ public final class FoliaEntityScheduler implements EntityScheduler {
+                 // don't execute if the plugin is disabled
+                 return;
+             }
+-            final Runnable now = !nmsEntity.isRemoved() && lightcone.plugin.NativeAccess.beforeTask(plugin) && nmsEntity.getBukkitEntity().getHandleRaw().isRemoved() ? retired : runnable; // LightCone - 等待期間可能已經移除；換世界時不算
++            final Runnable now = !nmsEntity.isRemoved() && lightcone.plugin.NativeAccess.beforeTask(plugin, runnable) && nmsEntity.getBukkitEntity().getHandleRaw().isRemoved() ? retired : runnable; // LightCone - 等待期間可能已經移除；換世界時不算
+             if (now == null) return; // LightCone
++            final int claims = lightcone.plugin.NativeAccess.claims(); // LightCone - 外掛存取別的區域
+             final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enter(plugin); // LightCone - 排隊執行的外掛
+             try {
+                 now.run(); // LightCone
+             } catch (final Throwable throwable) {
+                 plugin.getLogger().log(Level.WARNING, "Entity task for " + plugin.getDescription().getFullName() + " generated an exception", throwable);
+-            } finally { if (queued == null) lightcone.plugin.NativeAccess.comeBack(); else lightcone.plugin.PluginCalls.exit(queued); } // LightCone - 排隊執行的外掛
++            } finally { if (queued == null) lightcone.plugin.NativeAccess.comeBack(); else lightcone.plugin.PluginCalls.exit(queued); lightcone.plugin.NativeAccess.afterTask(plugin, runnable, claims); } // LightCone - 排隊執行的外掛
+         };
+     }
+ 
+@@ -165,8 +166,9 @@ public final class FoliaEntityScheduler implements EntityScheduler {
+                 return;
+             }
+ 
+-            final boolean retired = entity.isRemoved() || lightcone.plugin.NativeAccess.beforeTask(this.plugin) && FoliaEntityScheduler.this.entity.getHandleRaw().isRemoved(); // LightCone - 等待期間可能已經移除；換世界時不算
++            final boolean retired = entity.isRemoved() || lightcone.plugin.NativeAccess.beforeTask(this.plugin, this.run) && FoliaEntityScheduler.this.entity.getHandleRaw().isRemoved(); // LightCone - 等待期間可能已經移除；換世界時不算
+ 
++            final int claims = lightcone.plugin.NativeAccess.claims(); // LightCone - 外掛存取別的區域
+             final lightcone.plugin.PluginCalls.Scope queued = retired && this.retired == null ? lightcone.plugin.PluginCalls.held() : lightcone.plugin.PluginCalls.enter(this.plugin); // LightCone - 排隊執行的外掛；不必通知時不等
+             try {
+                 if (!retired) {
+@@ -180,6 +182,7 @@ public final class FoliaEntityScheduler implements EntityScheduler {
+                 this.plugin.getLogger().log(Level.WARNING, "Entity task for " + this.plugin.getDescription().getFullName() + " generated an exception", throwable);
+             } finally {
+                 if (queued == null) lightcone.plugin.NativeAccess.comeBack(); else lightcone.plugin.PluginCalls.exit(queued); // LightCone - 排隊執行的外掛
++                lightcone.plugin.NativeAccess.afterTask(this.plugin, this.run, claims); // LightCone - 外掛存取別的區域
+                 boolean reschedule = false;
+                 if (!repeating && !retired) {
+                     this.setStateVolatile(STATE_FINISHED);
+diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java
+index ceb3c30bc95fd1de1850f2585fe374e707735e9b..5cfcb965d8a418871a97250fe186b339f1209f00 100644
+--- a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java
++++ b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java
+@@ -175,7 +175,8 @@ public class FoliaGlobalRegionScheduler implements GlobalRegionScheduler {
+                 return;
+             }
+ 
+-            lightcone.plugin.NativeAccess.beforeTask(this.plugin); // LightCone - 外掛存取別的區域
++            lightcone.plugin.NativeAccess.beforeTask(this.plugin, this.run); // LightCone - 外掛存取別的區域
++            final int claims = lightcone.plugin.NativeAccess.claims(); // LightCone - 外掛存取別的區域
+             final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterExclusive(this.plugin); // LightCone - 排隊執行的外掛
+             try {
+                 this.run.accept(this);
+@@ -183,7 +184,7 @@ public class FoliaGlobalRegionScheduler implements GlobalRegionScheduler {
+                 this.plugin.getLogger().log(Level.WARNING, "Global task for " + this.plugin.getDescription().getFullName() + " generated an exception", throwable);
+             } finally {
+                 lightcone.plugin.PluginCalls.exit(queued); // LightCone - 排隊執行的外掛
+-                lightcone.plugin.NativeAccess.afterGlobalTask(this.plugin); // LightCone - 外掛存取別的區域
++                lightcone.plugin.NativeAccess.afterGlobalTask(this.plugin, this.run, claims); // LightCone - 外掛存取別的區域
+                 boolean reschedule = false;
+                 if (!repeating) {
+                     this.setStateVolatile(STATE_FINISHED);

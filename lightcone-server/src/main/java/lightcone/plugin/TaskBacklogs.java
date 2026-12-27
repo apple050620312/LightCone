@@ -374,7 +374,7 @@ public final class TaskBacklogs {
     /** 關閉伺服器時執行 tick 的執行緒沒有停下來：它醒來後會繼續使用佇列，不可以同時補做。 */
     public void skipFinishing() {
         if (this.waiting != 0) {
-            LOGGER.warn("全域 tick 沒有停下來，外掛延後的同步工作約有 {} 件不會補做", this.waiting);
+            LOGGER.warn("執行 tick 的執行緒沒有全部停下來，外掛延後的同步工作約有 {} 件不會補做", this.waiting);
         }
     }
 

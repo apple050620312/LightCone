@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 03:54:30 +0800
+Subject: [PATCH] Save everything when a queued plugin saves
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+排隊執行的外掛在事件裡呼叫 savePlayers 時只存到同一個區域的玩家，非同步呼叫時一位都沒有存到。改成先停住其他區域再存；
+非同步時和 Paper 一樣等主執行緒存完。World.save 也明確先停住，不靠途中讀取世界的自訂資料。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+index 887f2c02e2f7dce1ca51e6a34d254ef1a982f0d5..8b67168c01e57413130755ed5d4ca40215fe2802 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftServer.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+@@ -1520,6 +1520,13 @@ public final class CraftServer implements Server {
+     @Override
+     public void savePlayers() {
+         this.checkSaveState();
++        // LightCone start - 排隊執行的外掛先停住其他區域，才能存到每一位玩家；非同步呼叫時和 Paper 一樣等主執行緒存完
++        if (!io.papermc.paper.util.MCUtil.isMainThread() && lightcone.plugin.MainTasks.isAvailable()) {
++            lightcone.plugin.MainTasks.executeBlocking(this.playerList::saveAll);
++            return;
++        }
++        lightcone.plugin.RegionAccess.claimShared();
++        // LightCone end
+         this.playerList.saveAll();
+     }
+ 
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+index 226ec5b34af305cd7be085c6b5a16d5afd38cae5..9fe7d7d7d32c24b531c0057b513cd9856802d21f 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+@@ -1239,6 +1239,7 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+     public void save(boolean flush) {
+         org.spigotmc.AsyncCatcher.catchOp("world save"); // Spigot
+         this.server.checkSaveState();
++        lightcone.plugin.RegionAccess.claimShared(); // LightCone - 排隊執行的外掛先停住其他區域，才能存到整個世界
+         boolean oldSave = this.world.noSave;
+ 
+         this.world.noSave = false;

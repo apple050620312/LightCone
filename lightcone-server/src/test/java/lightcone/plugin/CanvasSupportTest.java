@@ -90,6 +90,43 @@ class CanvasSupportTest {
         }
     }
 
+    /** 類別產生器做出來的伺服器：方法用到的類別由它自己查。 */
+    public abstract static class GeneratedServer implements Server {
+
+        public static Class<?> look(final String name) throws ClassNotFoundException {
+            return Class.forName(name);
+        }
+    }
+
+    /** 和伺服器無關的類別。 */
+    public static class Unrelated {
+
+        public static Class<?> look(final String name) throws ClassNotFoundException {
+            return Class.forName(name);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void 自己實作伺服器的類別查得到方法用到的類別(final boolean queued) throws Exception {
+        final class Plugin extends ClassLoader {
+            Plugin() {
+                super(queued ? PaperView.INSTANCE : CanvasView.INSTANCE);
+            }
+
+            Object look(final Class<?> type) throws ReflectiveOperationException, IOException {
+                final byte[] bytes;
+                try (var in = type.getResourceAsStream(type.getName().substring(type.getPackageName().length() + 1) + ".class")) {
+                    bytes = in.readAllBytes();
+                }
+                return this.defineClass(null, bytes, 0, bytes.length).getMethod("look", String.class).invoke(null, "io.canvasmc.canvas.region.RegionTickData$IRegionizedData$IRegionizedCallback");
+            }
+        }
+        assertSame(io.canvasmc.canvas.region.RegionTickData.IRegionizedData.IRegionizedCallback.class, new Plugin().look(GeneratedServer.class));
+        final var hidden = assertThrows(java.lang.reflect.InvocationTargetException.class, () -> new Plugin().look(Unrelated.class));
+        assertTrue(hidden.getCause() instanceof ClassNotFoundException);
+    }
+
     @Test
     void 關閉時只少了這些類別() throws ClassNotFoundException {
         assertThrows(ClassNotFoundException.class, () -> Class.forName(EVENT, false, CanvasView.INSTANCE));

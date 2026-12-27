@@ -26,36 +26,42 @@ public final class ActionHold {
             this.handlers = handlers;
         }
 
-        /** 只有標示支援的監聽者需要：別的區域可能在等它做完某件事，不可以一直等下去。 */
-        private boolean onlyNative() {
-            if (!NativeAccess.waitsInEvents()) {
-                return false;
-            }
-            if (!PluginTiers.hasQueued()) {
-                return this.handlers != null || !Functions.hasTriggers();
-            }
+        /** 需要取得權杖的排隊外掛，統計時歸在它身上；沒有時是 {@code null}。 */
+        private @Nullable String queued() {
             if (this.handlers == null) {
-                return false;
+                return PluginTiers.hasQueued() || Functions.hasTriggers() ? ANY_NAME : null;
             }
-            for (final HandlerList list : this.handlers) {
-                for (final RegisteredListener listener : list.getRegisteredListeners()) {
-                    if (PluginTiers.isQueued(listener)) {
-                        return false;
+            if (PluginTiers.hasQueued()) {
+                for (final HandlerList list : this.handlers) {
+                    for (final RegisteredListener listener : list.getRegisteredListeners()) {
+                        if (PluginTiers.isQueued(listener)) {
+                            return listener.getPlugin().getName();
+                        }
                     }
                 }
             }
-            return true;
+            return null;
         }
 
-        /** 統計時歸在哪個外掛；沒有排隊的監聽者時是 {@code null}。 */
-        private String listener() {
+        /**
+         * 存取過別的區域的監聽者。
+         *
+         * <p>{@link #ANY} 只看有沒有記住：大多是玩家封包這類不相干的動作，監聽者一次都沒有執行，不可以當成取得了卻沒有用到。
+         *
+         * @param counts 這次真的要取得權杖；太久沒有用到的就忘記，不再算
+         */
+        private @Nullable Entrance borrower(final boolean counts) {
+            final Entrance any = NativeAccess.anyListener();
             if (this.handlers == null) {
-                return ANY_NAME; // 有排隊的外掛，或有會執行函式的資料包
+                return any;
             }
-            for (final HandlerList list : this.handlers) {
-                for (final RegisteredListener listener : list.getRegisteredListeners()) {
-                    if (PluginTiers.isQueued(listener) || NativeAccess.waitsIn(listener)) {
-                        return listener.getPlugin().getName();
+            if (any != null) {
+                for (final HandlerList list : this.handlers) {
+                    for (final RegisteredListener listener : list.getRegisteredListeners()) {
+                        final Entrance entrance = Entrance.object(listener);
+                        if (entrance != null && entrance.borrows() && !(counts && entrance.skips())) {
+                            return entrance;
+                        }
                     }
                 }
             }
@@ -100,7 +106,7 @@ public final class ActionHold {
 
     /** 和 {@link #beforeAction(Events)} 相同，用在已經知道是哪個排隊的外掛時。 */
     public static boolean beforeAction(final String plugin) {
-        return Thread.currentThread() instanceof final TickThread thread && canAcquire(thread.lightcone$plugins) && acquire(thread.lightcone$plugins, plugin, null, false);
+        return Thread.currentThread() instanceof final TickThread thread && canAcquire(thread.lightcone$plugins) && acquire(thread.lightcone$plugins, plugin, 0L, false);
     }
 
     /**
@@ -151,8 +157,21 @@ public final class ActionHold {
         if (!canAcquire(context)) {
             return false;
         }
-        final String plugin = events.listener();
-        return plugin != null && acquire(context, plugin, events, unit);
+        final String queued = events.queued();
+        if (queued != null) {
+            return acquire(context, queued, 0L, unit);
+        }
+        final boolean counts = context.areaLocks == 0 && (unit || !PluginCalls.GATE.hasToken());
+        final Entrance borrower = events.borrower(counts);
+        // 別的區域可能在等標示支援的外掛做完某件事，不可以一直等下去
+        if (borrower == null) {
+            return false;
+        }
+        final boolean waited = acquire(context, borrower.plugin, NativeAccess.WAIT_LIMIT_NANOS, unit);
+        if (counts && events.handlers != null && PluginCalls.GATE.hasToken()) {
+            borrower.acquired(context);
+        }
+        return waited;
     }
 
     /** 外掛程式碼內已經持有；沒有工作單位時沒有歸還的時機。 */
@@ -160,8 +179,8 @@ public final class ActionHold {
         return context.depth == 0 && context.inUnit;
     }
 
-    /** @param events 要替哪些事件取得；已經知道是哪個排隊的外掛時是 null */
-    private static boolean acquire(final PluginContext context, final String plugin, final @Nullable Events events, final boolean unit) {
+    /** @param patience 還沒有持有時最多等多久；0 是沒有上限 */
+    private static boolean acquire(final PluginContext context, final String plugin, final long patience, final boolean unit) {
         if (context.areaLocks != 0) {
             PluginCalls.reportAreaLock(plugin);
             return false;
@@ -170,7 +189,7 @@ public final class ActionHold {
             RegionAccess.release(context);
         }
         final boolean held = PluginCalls.GATE.hasToken();
-        final long limit = !held && events != null && events.onlyNative() ? NativeAccess.WAIT_LIMIT_NANOS : 0L;
+        final long limit = held ? 0L : patience;
         final boolean waited = PluginCalls.waited(context, unit ? PluginCalls.GATE.holdToken(plugin, limit) : PluginCalls.GATE.keepToken(plugin, limit));
         if (!held && (limit == 0L || PluginCalls.GATE.hasToken())) {
             PluginTick.acquired(context);

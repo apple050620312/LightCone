@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 06:51:17 +0800
+Subject: [PATCH] Attribute region access only to the object that did it
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+進入外掛的物件之前先記下計數，離開時交給 leaveObject 比對。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 80b2eea430bdeb66bf06a3bf22642fdaabfc1a10..a4c610a56d607fc1dc192435f91ff2bafc989dba 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1055,10 +1055,10 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         ChunkMap.TrackedEntity trackedEntity = entity.moonrise$getTrackedEntity(); // Folia - region threading
+         if (trackedEntity != null) {
+             // LightCone start - 外掛的類別要排隊執行
+-            final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterObject(trackedEntity.lightcone$pluginObject());
++            final int claims = lightcone.plugin.PluginCalls.claims(trackedEntity.lightcone$pluginObject()); final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterObject(trackedEntity.lightcone$pluginObject());
+             try {
+             trackedEntity.broadcastRemoved();
+-            } finally { lightcone.plugin.PluginCalls.leaveObject(queued, trackedEntity.lightcone$pluginObject()); }
++            } finally { lightcone.plugin.PluginCalls.leaveObject(queued, trackedEntity.lightcone$pluginObject(), claims); }
+             // LightCone end - 外掛的類別要排隊執行
+         }
+         // Paper start - optimise entity tracker
+@@ -1134,7 +1134,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                     continue;
+                 }
+                 // LightCone start - 外掛的類別要排隊執行
+-                final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterObject(tracker.lightcone$pluginObject());
++                final int claims = lightcone.plugin.PluginCalls.claims(tracker.lightcone$pluginObject()); final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterObject(tracker.lightcone$pluginObject());
+                 try {
+                 if (queued != null && entity.moonrise$getTrackedEntity() != tracker) continue; // 等待期間換掉了
+                 // LightCone end - 外掛的類別要排隊執行
+@@ -1151,7 +1151,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                     || ((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)entity).moonrise$getChunkStatus().isOrAfter(FullChunkStatus.ENTITY_TICKING)) {
+                     tracker.serverEntity.sendChanges();
+                 }
+-                } finally { lightcone.plugin.PluginCalls.leaveObject(queued, tracker.lightcone$pluginObject()); } // LightCone - 外掛的類別要排隊執行
++                } finally { lightcone.plugin.PluginCalls.leaveObject(queued, tracker.lightcone$pluginObject(), claims); } // LightCone - 外掛的類別要排隊執行
+             }
+         } finally {
+             worldData.iteratingTrackerEntities = false; // Folia - region threading
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index a60116b5325231fb98e794b40af915fb3b657413..7c847b5110c2451646728a99832d542a49211217 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -3495,13 +3495,13 @@ public abstract class Entity
+ 
+     public final void positionRider(final Entity passenger) {
+         // LightCone start - 外掛的類別要排隊執行
+-        final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterObject(this);
++        final int claims = lightcone.plugin.PluginCalls.claims(this); final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterObject(this);
+         try {
+         // LightCone end - 外掛的類別要排隊執行
+         if (this.hasPassenger(passenger)) {
+             this.positionRider(passenger, Entity::setPos);
+         }
+-        } finally { lightcone.plugin.PluginCalls.leaveObject(queued, this); } // LightCone - 外掛的類別要排隊執行
++        } finally { lightcone.plugin.PluginCalls.leaveObject(queued, this, claims); } // LightCone - 外掛的類別要排隊執行
+     }
+ 
+     protected void positionRider(final Entity passenger, final Entity.MoveFunction moveFunction) {
+diff --git a/net/minecraft/world/level/Level.java b/net/minecraft/world/level/Level.java
+index 4827de43dd93752a016d91ced5af5d8dfb125178..5b5960965ce70763c4326290f551427cd586de6d 100644
+--- a/net/minecraft/world/level/Level.java
++++ b/net/minecraft/world/level/Level.java
+@@ -1630,7 +1630,7 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+             final TickingBlockEntity ticker = blockEntityTickers.get(tickerIndex); // Folia - regionised ticking
+         // Paper end - Fix MC-117075 use removeAll
+             // LightCone start - 排隊執行的外掛
+-            final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterObject(ticker);
++            final int claims = lightcone.plugin.PluginCalls.claims(ticker); final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterObject(ticker);
+             final boolean ticked;
+             try {
+             if (ticker.isRemoved()) {
+@@ -1643,7 +1643,7 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+                 ticked = false;
+             }
+             } finally {
+-                lightcone.plugin.PluginCalls.leaveObject(queued, ticker);
++                lightcone.plugin.PluginCalls.leaveObject(queued, ticker, claims);
+             }
+             if (ticked) {
+             // LightCone end - 排隊執行的外掛
+diff --git a/net/minecraft/world/level/chunk/LevelChunk.java b/net/minecraft/world/level/chunk/LevelChunk.java
+index 32937719e1b09fb26ab5813b50dcc1939020726e..9a9a3216e9dbcfb43ce3cb7bb5ea67100c709e0f 100644
+--- a/net/minecraft/world/level/chunk/LevelChunk.java
++++ b/net/minecraft/world/level/chunk/LevelChunk.java
+@@ -974,12 +974,13 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+                         BlockState blockState = LevelChunk.this.getBlockState(pos);
+                         if (this.blockEntity.getType().isValid(blockState)) {
+                             // LightCone start - 排隊執行的外掛
++                            final int claims = lightcone.plugin.PluginCalls.claims(this.blockEntity), tickerClaims = lightcone.plugin.PluginCalls.claims(this.ticker);
+                             lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterObject(this.blockEntity);
+                             if (queued == null) queued = lightcone.plugin.PluginCalls.enterObject(this.ticker);
+                             try {
+                             if (queued == null || !this.blockEntity.isRemoved()) // 等待期間可能已經移除
+                             this.ticker.tick(LevelChunk.this.level, this.blockEntity.getBlockPos(), queued == null ? blockState : LevelChunk.this.getBlockState(pos), this.blockEntity);
+-                            } finally { lightcone.plugin.PluginCalls.leaveObject(queued, this.blockEntity); if (queued == null) lightcone.plugin.PluginCalls.leaveObject(null, this.ticker); }
++                            } finally { lightcone.plugin.PluginCalls.leaveObject(queued, this.blockEntity, claims); if (queued == null) lightcone.plugin.PluginCalls.leaveObject(null, this.ticker, tickerClaims); }
+                             // LightCone end - 排隊執行的外掛
+                             this.loggedInvalidBlockState = false;
+                             // Paper start - Remove the Block Entity if it's invalid
+diff --git a/net/minecraft/world/level/storage/SavedDataStorage.java b/net/minecraft/world/level/storage/SavedDataStorage.java
+index 6523aba93c72adc97048fe5df6e3b8e93b68e1f4..82bed200b658a9255fdae1936bf1ea49f5db7911 100644
+--- a/net/minecraft/world/level/storage/SavedDataStorage.java
++++ b/net/minecraft/world/level/storage/SavedDataStorage.java
+@@ -394,11 +394,11 @@ public class SavedDataStorage implements AutoCloseable {
+     private <T extends SavedData> CompoundTag encodeUnchecked(final SavedDataType<T> type, final SavedData data, final RegistryOps<Tag> ops) {
+         Codec<T> codec = type.codec();
+         CompoundTag tag = new CompoundTag();
+-        final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterObject(data); try { // LightCone - 排隊執行的外掛；要在上鎖之前
++        final int claims = lightcone.plugin.PluginCalls.claims(data); final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterObject(data); try { // LightCone - 排隊執行的外掛；要在上鎖之前
+         synchronized (data) { // Folia - make map data thread-safe
+         tag.put("data", codec.encodeStart(ops, (T)data).getOrThrow());
+         } // Folia - make map data thread-safe
+-        } finally { lightcone.plugin.PluginCalls.leaveObject(queued, data); } // LightCone - 排隊執行的外掛；要在上鎖之前
++        } finally { lightcone.plugin.PluginCalls.leaveObject(queued, data, claims); } // LightCone - 排隊執行的外掛；要在上鎖之前
+         NbtUtils.addCurrentDataVersion(tag);
+         return tag;
+     }

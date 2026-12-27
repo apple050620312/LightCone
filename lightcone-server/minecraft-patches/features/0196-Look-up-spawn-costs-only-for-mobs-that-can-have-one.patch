@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 04:26:24 +0800
+Subject: [PATCH] Look up spawn costs only for mobs that can have one
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+計算自然生成的數量時，每隻生物都要查所在的生態域有沒有生成成本。先從所有生態域找出有成本的種類，其他種類不查，結果不變。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/attribute/EnvironmentAttributeSystem.java b/net/minecraft/world/attribute/EnvironmentAttributeSystem.java
+index 8a02c4e45c896711962a798e77298681241a9e8b..7003007929cd6940c8725814640f9bd38203183f 100644
+--- a/net/minecraft/world/attribute/EnvironmentAttributeSystem.java
++++ b/net/minecraft/world/attribute/EnvironmentAttributeSystem.java
+@@ -164,6 +164,22 @@ public class EnvironmentAttributeSystem implements EnvironmentAttributeReader {
+         return sampler == null ? attribute.defaultValue() : sampler.getValue(pos, biomeInterpolator);
+     }
+ 
++    // LightCone start - 計算自然生成的數量時不查用不到的生態域
++    /** @return 只受生態域影響時，還沒有套用生態域之前的值；還受時間等影響時是 null */
++    public <Value> @Nullable Value lightcone$valueBeforeBiomes(final EnvironmentAttribute<Value> attribute) {
++        final EnvironmentAttributeSystem.ValueSampler<Value> sampler = this.getValueSampler(attribute);
++        if (sampler == null) {
++            return attribute.defaultValue();
++        }
++        for (final EnvironmentAttributeLayer<Value> layer : sampler.layers) {
++            if (!(layer instanceof EnvironmentAttributeLayer.Positional)) {
++                return null;
++            }
++        }
++        return sampler.baseValue;
++    }
++    // LightCone end - 計算自然生成的數量時不查用不到的生態域
++
+     @VisibleForTesting
+     <Value> Value getConstantBaseValue(final EnvironmentAttribute<Value> attribute) {
+         EnvironmentAttributeSystem.ValueSampler<Value> sampler = this.getValueSampler(attribute);
+diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world/level/NaturalSpawner.java
+index c5e394660e5d9c954b3e83f03052a64484b55e9b..a54b5bb68356374cf6ae8bd3e0f07cdc6762d75f 100644
+--- a/net/minecraft/world/level/NaturalSpawner.java
++++ b/net/minecraft/world/level/NaturalSpawner.java
+@@ -83,6 +83,7 @@ public final class NaturalSpawner {
+         Iterable<Entity> entities = level.getCurrentWorldData().getLoadedEntities(); // Folia - region threading
+         PotentialCalculator spawnPotential = new PotentialCalculator();
+         Object2IntOpenHashMap<MobCategory> mobCounts = new Object2IntOpenHashMap<>();
++        final java.util.@Nullable Set<EntityType<?>> lightcone$costs = lightcone.entity.SpawnCosts.possibleTypes(level); // LightCone - 計算自然生成的數量時不查用不到的生態域
+ 
+         for (Entity entity : entities) {
+             if (!(entity instanceof Mob mob && (mob.isPersistenceRequired() || mob.requiresCustomPersistence()))) {
+@@ -97,11 +98,13 @@ public final class NaturalSpawner {
+                     // Paper end - Only count natural spawns
+                     BlockPos pos = entity.blockPosition();
+                     chunkGetter.query(ChunkPos.pack(pos), chunk -> {
++                        if (lightcone$costs == null || lightcone$costs.contains(entity.getType())) { // LightCone - 計算自然生成的數量時不查用不到的生態域
+                         MobSpawnSettings naturalMobSpawns = level.environmentAttributes().getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS, pos);
+                         MobSpawnSettings.MobSpawnCost mobSpawnCost = naturalMobSpawns.getMobSpawnCost(entity.getType());
+                         if (mobSpawnCost != null) {
+                             spawnPotential.addCharge(entity.blockPosition(), mobSpawnCost.charge());
+                         }
++                        } // LightCone - 計算自然生成的數量時不查用不到的生態域
+ 
+                         if (localMobCapCalculator != null && entity instanceof Mob) { // Paper - Optional per player mob spawns
+                             localMobCapCalculator.addMob(chunk.getPos(), category);

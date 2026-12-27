@@ -6,6 +6,8 @@ import java.net.URL;
 import java.util.Collections;
 import java.util.Enumeration;
 import lightcone.config.LightConeConfig;
+import org.bukkit.Server;
+import org.bukkit.World;
 import org.bukkit.plugin.java.PluginClassLoader;
 
 /**
@@ -52,14 +54,17 @@ public final class CanvasView extends ClassLoader implements PluginClassLoader.M
      * JDK 替 {@code Server}、{@code World} 這些介面產生代理類別時，要找得到方法用到的每個類別，否則整個代理都建立不了。
      * 外掛自己查詢時仍然找不到，除了代理類別已經用過的那幾個：JVM 會記住結果，不再詢問載入器。要走訪堆疊，只在查詢這個套件時才做。
      *
-     * @return {@code name} 是這個套件的類別，而且是 JDK 為了代理類別要求的
+     * <p>類別產生器做出來的類別自己實作 {@code Server} 或 {@code World}，會在初始化時由自己查詢。
+     *
+     * @return {@code name} 是這個套件的類別，而且是為了實作那些介面才要求的
      */
     static boolean isForProxy(final String name) {
         return isCanvas(name) && StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(frames -> frames
             .map(StackWalker.StackFrame::getDeclaringClass)
             .filter(type -> type != Class.class && type != CanvasView.class && !ClassLoader.class.isAssignableFrom(type))
             .findFirst()
-            .map(type -> type.getNestHost() == Proxy.class || Proxy.isProxyClass(type))
+            .map(type -> type.getNestHost() == Proxy.class || Proxy.isProxyClass(type)
+                || Server.class.isAssignableFrom(type) || World.class.isAssignableFrom(type))
             .orElse(false));
     }
 

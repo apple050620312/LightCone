@@ -637,6 +637,12 @@ public final class SharedInventories {
                 }
             }
         }
+        // 處理函式可能又讓別人騎上來
+        for (final Entity member : root.getIndirectPassengers()) {
+            if (member instanceof final ServerPlayer player) {
+                player.lightcone$nearby = nearby;
+            }
+        }
         return true;
     }
 

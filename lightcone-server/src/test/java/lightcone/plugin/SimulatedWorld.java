@@ -131,6 +131,9 @@ final class SimulatedWorld {
     final AtomicLong entries = new AtomicLong();
     /** 標示支援的外掛中途取得權利的次數。 */
     final AtomicLong lent = new AtomicLong();
+    /** 其中權杖在別人手上而短暫等待，以及等到的次數。 */
+    final AtomicLong awaited = new AtomicLong();
+    final AtomicLong awaitedKept = new AtomicLong();
     /** 是否加入標示支援、卻會要求別的區域的外掛。 */
     boolean natives;
     /** 預先要求獨占的人會不會中途放棄。 */
@@ -1021,8 +1024,9 @@ final class SimulatedWorld {
     }
 
     /**
-     * 標示支援的外掛的處理函式：沒有權杖就開始執行，中途才要求別的區域，權利留到工作單位結束。權杖在別人手上就當成丟出
-     * 例外，不等待；所以對象一定沒有變過。拿到之後等別人停住，有時等到上限就放棄。
+     * 標示支援的外掛的處理函式：沒有權杖就開始執行，中途才要求別的區域，權利留到工作單位結束。權杖在別人手上時有一半會短暫
+     * 等一下，還是拿不到就當成丟出例外；等待期間不算停在事件上，別人碰到這個區域就是失敗，所以對象一定沒有變過。拿到之後等
+     * 別人停住，有時等到上限就放棄。
      */
     private boolean nativeEvent(Runnable handler) {
         SimThread me = current();
@@ -1032,11 +1036,17 @@ final class SimulatedWorld {
         boolean[] kept = new boolean[1];
         // 放棄的人會帶著做到一半的操作繼續走，和卡在鎖上的情況相同，所以只在有鎖的情境測
         long limit = locks && !Boolean.getBoolean("lightcone.simulation.nolimit") && me.random.nextInt(3) == 0 ? 50_000L : 1_000_000_000_000L;
-        me.atEvent = true;
+        long patience = me.random.nextBoolean() ? 1_000L + me.random.nextInt(200_000) : 0L;
         gated(() -> {
             kept[0] = gate.tryKeepToken("原生", limit);
+            if (!kept[0] && patience != 0L) {
+                awaited.incrementAndGet();
+                kept[0] = gate.awaitToken("原生", limit, patience) == PluginGate.Awaited.KEPT;
+                if (kept[0]) {
+                    awaitedKept.incrementAndGet();
+                }
+            }
         });
-        me.atEvent = false;
         if (kept[0]) {
             entries.incrementAndGet();
             lent.incrementAndGet();

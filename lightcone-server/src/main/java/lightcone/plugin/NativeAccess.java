@@ -4,6 +4,7 @@ import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.mojang.logging.LogUtils;
 import io.papermc.paper.plugin.configuration.PluginMeta;
 import io.papermc.paper.threadedregions.TickRegionScheduler;
+import io.papermc.paper.threadedregions.scheduler.FoliaRegionScheduler;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -14,6 +15,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import lightcone.config.LightConeConfig;
 import lightcone.region.NotOwnedException;
+import net.minecraft.commands.Commands;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -30,10 +32,10 @@ import org.slf4j.Logger;
  * <p>只有擁有權檢查已經沒通過、原本就要丟出例外時才會到這裡，所以寫法正確的外掛不受影響。取得後保留到工作單位結束
  * （這個工作、封包或實體處理完），因為外掛接著還會使用剛拿到的對象，而核心無從得知它用完了沒有。
  *
- * <p>這類外掛平常不拿權杖。第一次存取時工作已經做到一半，所以只在權杖當場就拿得到時才讓它做完，否則照原本的方式丟出
- * 例外：等待的話，別人可以拿走它或核心先前確認過的東西。記下之後，它的工作與指令在開始之前先取得權杖，監聽者由
- * {@link ActionHold} 在動作讀取狀態之前取得，生物的行為由 {@link MobHold} 在牠的 tick 開始之前取得。行為只記下試過的那一種，
- * 同一個外掛的其他行為不受影響；Brain 的行為與感測器記到外掛為止。
+ * <p>這類外掛平常不拿權杖。第一次存取時工作已經做到一半，不可以像平常一樣等權杖：等待的話，別人可以拿走它或核心先前確認過
+ * 的東西。所以只短暫等一下，期間仍然算執行中，別人不能存取這個區域；還是拿不到就照原本的方式丟出例外。記下是哪個
+ * {@link Entrance} 之後，那一種工作與那個指令在開始之前先取得權杖，監聽者由 {@link ActionHold} 在動作讀取狀態之前取得，生物的
+ * 行為由 {@link MobHold} 在牠的 tick 開始之前取得。同一個外掛的其他入口不受影響，一陣子沒有再存取也會忘記。
  *
  * <p>拿到權杖之後才等其他區域停下，這段期間沒有別人可以進來。外掛可能拿著鎖，或讓別的區域等它的結果；協調器查得到一般的鎖，
  * 查不到的只能靠等待上限，超過就丟出例外，而且這個工作單位不再嘗試。
@@ -45,35 +47,16 @@ public final class NativeAccess {
     /** 核心操作做到一半時，每次最多再等別的區域這麼久。這時放棄會弄丟東西，只用來避免和外掛自己的等待永遠卡住。 */
     static final long FINISH_LIMIT_NANOS = TimeUnit.SECONDS.toNanos(10L);
     private static final Set<String> REPORTED = ConcurrentHashMap.newKeySet();
-    /** 存取過別的區域的外掛，工作與指令要在開始之前先取得權杖。 */
-    private static final Set<String> BORROWERS = ConcurrentHashMap.newKeySet();
-    /** 在事件途中存取過的監聽者屬於哪個外掛，動作要在讀取狀態之前先取得權杖。 */
-    private static final Set<String> LISTENERS = ConcurrentHashMap.newKeySet();
+    /** 操作做到一半時，每次執行區域的期間合計最多等權杖這麼久，大約一個 tick。等不到之後會停一陣子，見 {@link MidwayWaits}。 */
+    static final long MIDWAY_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(50L);
+    /** 有任何外掛存取過別的區域，之後一直成立。 */
     private static volatile boolean remembered;
-    /** 處理函式可能寫在哪些外掛裡。監聽者繼承別的外掛的類別，或由函式庫外掛替別人登記時，和登記的外掛不同。 */
-    private static final ClassValue<Set<String>> OWNERS = new ClassValue<>() {
-        @Override
-        protected Set<String> computeValue(final Class<?> listener) {
-            final Set<String> owners = new HashSet<>();
-            for (Class<?> type = listener; type != null; type = type.getSuperclass()) {
-                final PluginMeta owner = PluginTiers.ownerOf(type);
-                if (owner != null) {
-                    owners.add(owner.getName());
-                }
-            }
-            return Set.copyOf(owners);
-        }
-    };
     private static final ClassValue<GoalKind> GOAL_KINDS = new ClassValue<>() {
         @Override
         protected GoalKind computeValue(final Class<?> type) {
             return new GoalKind();
         }
     };
-    /** 自己的 Brain 行為或感測器存取過別的區域的外掛。 */
-    private static final Set<String> BRAINS = ConcurrentHashMap.newKeySet();
-    /** 有任何生物的行為存取過別的區域。為 false 時每隻生物都不必多查。 */
-    private static volatile boolean mobsBorrow;
     /** 有任何外掛用過。為 false 時其他入口都直接結束。 */
     private static volatile boolean used;
 
@@ -95,6 +78,10 @@ public final class NativeAccess {
 
     static boolean claim(final BooleanSupplier access) {
         if (used && Thread.currentThread() instanceof final TickThread thread && thread.lightcone$plugins.lent) {
+            ++thread.lightcone$plugins.claims;
+            if (thread.lightcone$plugins.goal != null) {
+                thread.lightcone$plugins.goal.used();
+            }
             return attempt(thread.lightcone$plugins, access); // 已經取得過，不必再查是誰
         }
         return access.getAsBoolean() || begin() && attempt(PluginContext.current(), access);
@@ -246,10 +233,11 @@ public final class NativeAccess {
     }
 
     /**
-     * 讓目前的工作單位可以存取別的區域。途中一律不等權杖：等待期間別人可以存取這個區域，核心或外掛先前確認過的東西就
-     * 不算數了，而單獨執行時這個區域不會有別人來碰。拿不到時記下外掛，下一次在開始之前先取得。
+     * 讓目前的工作單位可以存取別的區域。途中不可以停下來等權杖：那段期間別人可以存取這個區域，核心或外掛先前確認過的東西就
+     * 不算數了，而單獨執行時這個區域不會有別人來碰。只會用 {@link PluginGate#awaitToken} 短暫等一下，見那裡的說明。拿不到時
+     * 也記下入口，下一次在開始之前先取得。
      *
-     * @return 不是外掛造成的、現在不能等待，或權杖在別人手上時是 false
+     * @return 不是外掛造成的、現在不能等待，或等不到權杖時是 false
      */
     static boolean begin() {
         if (!PluginTiers.isActive() || !(Thread.currentThread() instanceof final TickThread thread) || !LightConeConfig.get().plugins.borrowRegions()) {
@@ -263,11 +251,12 @@ public final class NativeAccess {
         if (caller == null) {
             return false; // 核心自己的錯誤要照樣丟出
         }
-        remember(context, caller);
+        final long start = Entrance.clock.getAsLong();
+        final Entrance entrance = remember(context, caller);
         PluginCalls.GATE.recordOvertakes();
         if (context.depth == 0) { // 不是 0 時，外層排隊的外掛已經持有權杖
             final boolean held = PluginCalls.GATE.hasToken();
-            if (!PluginCalls.GATE.tryKeepToken(caller.plugin, WAIT_LIMIT_NANOS)) {
+            if (!PluginCalls.GATE.tryKeepToken(caller.plugin, WAIT_LIMIT_NANOS) && !awaitToken(context, caller, entrance, start)) {
                 return false;
             }
             if (!held) {
@@ -278,6 +267,33 @@ public final class NativeAccess {
         context.lent = true;
         used = true;
         return true;
+    }
+
+    /**
+     * @param entrance 已經記下的生物行為；其他入口要等結束時才知道
+     * @param called 記下之前的時間
+     */
+    private static boolean awaitToken(final PluginContext context, final Caller caller, final @Nullable Entrance entrance, final long called) {
+        final MidwayWaits waits = caller.known ? MidwayWaits.KNOWN : MidwayWaits.UNKNOWN;
+        if (context.midwayWait <= 0L || waits.isResting(caller.plugin)) {
+            return false;
+        }
+        final boolean fair = context.midwayWait >= MIDWAY_WAIT_NANOS / 2L; // 前面已經等掉大半的，等不到不代表平常也是
+        final long start = System.nanoTime();
+        final PluginGate.Awaited result = PluginCalls.GATE.awaitToken(caller.plugin, WAIT_LIMIT_NANOS, context.midwayWait);
+        context.midwayWait -= System.nanoTime() - start;
+        if (result == PluginGate.Awaited.KEPT) {
+            waits.reached(caller.plugin);
+        } else if (result == PluginGate.Awaited.TIMED_OUT && fair) {
+            if (caller.known) {
+                context.missed = caller.plugin;
+                context.missedAt = called;
+                MidwayWaits.forgive(context, entrance);
+            } else {
+                waits.missed(caller.plugin, called);
+            }
+        }
+        return result == PluginGate.Awaited.KEPT;
     }
 
     /**
@@ -338,29 +354,33 @@ public final class NativeAccess {
     /**
      * @param plugin 最靠近的外掛
      * @param plugins 堆疊上的每一個外掛，最靠近的在最前面。工作可能是別的外掛排的，再呼叫函式庫外掛去存取
-     * @param listeners 每一層事件的監聽者屬於哪個外掛。事件裡又觸發事件時，每一層的核心操作都還沒做完
      * @param goal 由生物的行為直接造成時，是哪個外掛的行為；否則是 {@code null}。行為觸發的事件裡的監聽者不算，由 {@link ActionHold} 處理
-     * @param brain 和 {@code goal} 相同，由 Brain 的行為或感測器造成
+     * @param brain 由 Brain 的行為或感測器直接造成時，存取寫在哪個類別裡
+     * @param known 是由記得住的入口執行的：工作、監聽者、指令、外掛的實體，或生物的行為
      */
-    private record Caller(String plugin, String where, Set<String> plugins, Set<String> listeners, @Nullable String goal, @Nullable String brain) {
+    private record Caller(String plugin, String where, Set<String> plugins, @Nullable String goal, @Nullable Class<?> brain, boolean known) {
+
+        private static final String SCHEDULERS = FoliaRegionScheduler.class.getPackageName();
+
+        private static boolean runsEntrances(final Class<?> type) {
+            return type == RegisteredListener.class || type == Commands.class || type == PluginEntities.class || type.getPackageName().equals(SCHEDULERS);
+        }
 
         static Caller find() {
             return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(frames -> {
                 final Set<String> plugins = new LinkedHashSet<>();
-                final Set<String> listeners = new HashSet<>();
                 String plugin = null;
                 String where = null;
                 String nearest = null;
+                Class<?> type = null;
                 String goal = null;
-                String brain = null;
+                Class<?> brain = null;
                 boolean direct = true; // 還沒走到任何事件、行為或 Brain
+                boolean known = false;
                 for (final var each = frames.iterator(); each.hasNext(); ) {
                     final StackWalker.StackFrame frame = each.next();
+                    known |= runsEntrances(frame.getDeclaringClass());
                     if (frame.getDeclaringClass() == RegisteredListener.class) {
-                        if (nearest != null) {
-                            listeners.add(nearest);
-                        }
-                        nearest = null;
                         direct = false;
                         continue;
                     }
@@ -369,13 +389,14 @@ public final class NativeAccess {
                             goal = nearest;
                             direct = false;
                         } else if (frame.getDeclaringClass() == Brain.class) {
-                            brain = nearest;
+                            brain = type;
                             direct = false;
                         }
                     }
                     final PluginMeta owner = PluginTiers.ownerOf(frame.getDeclaringClass());
                     if (owner != null) {
                         nearest = owner.getName();
+                        type = frame.getDeclaringClass();
                         plugins.add(nearest);
                         if (plugin == null) {
                             plugin = nearest;
@@ -383,31 +404,31 @@ public final class NativeAccess {
                         }
                     }
                 }
-                return plugin == null ? null : new Caller(plugin, where, plugins, listeners, goal, brain);
+                return plugin == null ? null : new Caller(plugin, where, plugins, goal, brain, known || goal != null || brain != null);
             });
         }
     }
 
-    private static void remember(final PluginContext context, final Caller caller) {
-        BORROWERS.addAll(caller.plugins);
-        LISTENERS.addAll(caller.listeners);
+    /** @return 這次記下的生物行為；沒有時是 {@code null} */
+    private static @Nullable Entrance remember(final PluginContext context, final Caller caller) {
+        ++context.claims; // 工作、監聽者與指令結束時才知道是哪一個，見 afterTask
         remembered = true;
+        Entrance entrance = null;
         if (caller.goal != null && context.goal != null) {
-            context.goal.borrower = caller.goal;
-            mobsBorrow = true;
+            entrance = context.goal.borrowed(caller.goal);
         }
         if (caller.brain != null) {
-            BRAINS.add(caller.brain);
-            mobsBorrow = true;
+            entrance = GOAL_KINDS.get(caller.brain).borrowed(PluginTiers.ownerOf(caller.brain).getName());
         }
         // 標示支援的外掛直接呼叫排隊的外掛，由後者存取時，要改成排隊的是前者
         final String plugin = caller.plugins.stream().filter(name -> !PluginTiers.isQueuedName(name)).findFirst().orElse(null);
         if (plugin != null && LightConeConfig.get().plugins.suggestQueued() && REPORTED.add(plugin)) {
             LOGGER.warn("外掛 {} 標示支援區域執行緒，卻在不屬於那個位置的執行緒上存取世界（{}）。Folia 會丟出例外，這裡改成暫時停住其他區域讓它做完。"
-                + "第一次可能仍會看到一次例外，之後它的工作會和排隊執行的外掛輪流執行，次數多時會變慢。請回報給外掛作者。"
+                + "第一次可能仍會看到一次例外，之後會這樣做的那些工作、指令與監聽者會和排隊執行的外掛輪流執行，次數多時會變慢。請回報給外掛作者。"
                 + "想避免第一次的例外，或它還有功能不正常，可以在 config/lightcone.yml 的 plugins.queued 加入 \"{}\" 後重新啟動，改為排隊執行",
                 plugin, caller.where, plugin);
         }
+        return entrance;
     }
 
     // ───── 開始之前先取得權杖 ─────
@@ -415,30 +436,114 @@ public final class NativeAccess {
     /**
      * 執行外掛排的工作之前呼叫。這時還沒有做到一半的操作。
      *
+     * @param run 外掛交給排程器的物件
      * @return 是否等過；是的話要重新確認對象還在
      */
-    public static boolean beforeTask(final Plugin plugin) {
-        return remembered && borrows(plugin.getName()) && hold(plugin.getName());
+    public static boolean beforeTask(final Plugin plugin, final Object run) {
+        return Entrance.anyTask() && holdTask(run, plugin.getName());
     }
 
     /** 呼叫外掛產生的子類別之前呼叫，排隊的外掛也在這時取得權杖。回傳值和 {@link #beforeTask} 相同。 */
-    static boolean beforeObject(final @Nullable PluginMeta owner) {
-        return remembered && owner != null && borrows(owner.getName()) && !PluginTiers.isQueued(owner) && hold(owner.getName());
+    static boolean beforeObject(final Object target, final @Nullable PluginMeta owner) {
+        return Entrance.anyTask() && owner != null && !PluginTiers.isQueued(owner) && holdTask(target, owner.getName());
+    }
+
+    private static boolean holdTask(final Object run, final String plugin) {
+        boolean waited = false;
+        Entrance entrance;
+        do {
+            entrance = Entrance.task(run, plugin);
+            waited |= hold(entrance);
+        } while (entrance != null && !entrance.borrows()); // 剛剛忘記了這一層，外層可能還記著
+        return waited;
+    }
+
+    /** 這條執行緒到目前為止有幾次要求別的區域。只用來比較前後是否相同，差別就是這段期間執行的入口造成的。 */
+    public static int claims() {
+        return Thread.currentThread() instanceof final TickThread thread ? thread.lightcone$plugins.claims : 0;
+    }
+
+    /**
+     * 外掛排的工作結束後呼叫，途中存取過別的區域就記住它。
+     *
+     * @param before 執行之前的 {@link #claims}
+     */
+    public static void afterTask(final Plugin plugin, final Object run, final int before) {
+        if (claims() != before && !PluginTiers.isQueued(plugin)) {
+            MidwayWaits.forgive(PluginContext.current(), Entrance.taskBorrowed(run, plugin.getName(), plugin));
+        }
+    }
+
+    /**
+     * 外掛產生的子類別執行完後呼叫。
+     *
+     * @param before 執行之前的 {@link #claims}
+     */
+    static void afterObject(final Object target, final int before) {
+        if (claims() == before) {
+            return;
+        }
+        final PluginMeta owner = PluginTiers.ownerOf(target.getClass());
+        if (owner != null && !PluginTiers.isQueued(owner)) {
+            MidwayWaits.forgive(PluginContext.current(), Entrance.taskBorrowed(target, owner.getName(), null));
+        }
+    }
+
+    /**
+     * 每個監聽者結束後呼叫。事件裡又觸發事件時，每一層的核心操作都還沒做完，所以外層的監聽者也要記住。
+     *
+     * @param before 執行之前的 {@link #claims}
+     * @return 現在的 {@link #claims}，交給下一個監聽者
+     */
+    public static int afterListener(final RegisteredListener listener, final int before) {
+        final int claims = claims();
+        if (claims != before && !PluginTiers.isQueued(listener)) {
+            MidwayWaits.forgive(PluginContext.current(),
+                Entrance.objectBorrowed(listener, Entrance.Use.LISTENER, listener.getPlugin().getName(), listener.getPlugin()));
+        }
+        return claims;
+    }
+
+    /** 外掛停用之後呼叫。它的名稱之後可能由重新載入的外掛使用，不可以沿用先前記住的。 */
+    static void forget(final Plugin plugin) {
+        Entrance.forgetAll(plugin.getName());
+        MidwayWaits.forgetAll(plugin.getName());
     }
 
     // ───── 生物的行為 ─────
 
-    /**
-     * 一種外掛行為，每個類別一份。只記下真的試過的類別：整個外掛的行為都先取得權杖的話，有這個外掛的生物的區域會輪流執行。
-     */
+    /** 一種外掛行為或感測器，每個類別一份。 */
     public static final class GoalKind {
-        /** 這一種行為直接存取過別的區域時，是哪個外掛；沒有時是 {@code null}。 */
-        private volatile @Nullable String borrower;
+        /** 直接存取過別的區域才有。 */
+        private volatile @Nullable Entrance entrance;
 
         private GoalKind() {}
 
-        public @Nullable String borrower() {
-            return this.borrower;
+        /** 這一種行為直接存取過別的區域，而且還沒有忘記。 */
+        public boolean borrows() {
+            final Entrance entrance = this.entrance;
+            return entrance != null && entrance.borrows();
+        }
+
+        private void used() {
+            final Entrance entrance = this.entrance;
+            if (entrance != null) {
+                entrance.used();
+            }
+        }
+
+        private Entrance borrowed(final String plugin) {
+            Entrance entrance = this.entrance;
+            if (entrance == null) {
+                synchronized (this) {
+                    entrance = this.entrance;
+                    if (entrance == null) {
+                        this.entrance = entrance = new Entrance(plugin, Entrance.Use.MOB);
+                    }
+                }
+            }
+            entrance.borrowed(null);
+            return entrance;
         }
     }
 
@@ -467,20 +572,26 @@ public final class NativeAccess {
         }
     }
 
-    /** 物件屬於標示支援的外掛時，把外掛名稱加進 {@code owners}。給 Brain 登記行為與感測器時使用。 */
-    public static @Nullable Set<String> withNativeOwner(final @Nullable Set<String> owners, final Object behavior) {
+    /**
+     * 行為或感測器屬於標示支援的外掛時，把它的類別加進 {@code kinds}。給 Brain 登記時使用。
+     *
+     * <p>存取可能寫在外掛自己的父類別裡，而呼叫堆疊只看得到寫在哪裡，所以父類別也要加。
+     */
+    public static @Nullable Set<GoalKind> withNative(final @Nullable Set<GoalKind> kinds, final Object behavior) {
         final PluginMeta owner = PluginTiers.isForeign(behavior) ? PluginTiers.ownerOf(behavior.getClass()) : null;
         if (owner == null || PluginTiers.isQueued(owner)) {
-            return owners;
+            return kinds;
         }
-        final Set<String> all = owners == null ? new HashSet<>() : owners;
-        all.add(owner.getName());
+        final Set<GoalKind> all = kinds == null ? new HashSet<>() : kinds;
+        for (Class<?> type = behavior.getClass(); type != null && PluginTiers.ownerOf(type) != null; type = type.getSuperclass()) {
+            all.add(GOAL_KINDS.get(type));
+        }
         return all;
     }
 
     /** 有沒有任何生物的行為試過存取別的區域。 */
     static boolean mobsBorrow() {
-        return mobsBorrow;
+        return Entrance.anyMob();
     }
 
     /**
@@ -489,30 +600,34 @@ public final class NativeAccess {
      *
      * @return 是否等過；是的話要重新確認牠還在
      */
-    static boolean beforeGoals(final String plugin) {
+    static boolean beforeGoals(final GoalKind kind) {
         if (!(Thread.currentThread() instanceof final TickThread thread) || thread.lightcone$plugins.missedGoals) {
             return false;
         }
-        final boolean waited = hold(plugin);
+        final boolean waited = hold(kind.entrance);
         thread.lightcone$plugins.missedGoals = waited && !PluginCalls.GATE.hasToken();
         return waited;
     }
 
-    /** @return {@code owners} 裡 Brain 行為試過存取別的區域的外掛 */
-    static @Nullable String brainBorrower(final @Nullable Set<String> owners) {
-        if (owners != null) {
-            for (final String owner : owners) {
-                if (BRAINS.contains(owner)) {
-                    return owner;
+    /** @return {@code kinds} 裡存取過別的區域的那一種；沒有時是 {@code null} */
+    static @Nullable GoalKind borrower(final @Nullable Set<GoalKind> kinds) {
+        if (kinds != null) {
+            for (final GoalKind kind : kinds) {
+                if (kind.borrows()) {
+                    return kind;
                 }
             }
         }
         return null;
     }
 
-    /** 全域區域的工作之間沒有安全點，做完就歸還，不讓後面的工作一直停住其他區域。 */
-    public static void afterGlobalTask(final Plugin plugin) {
-        if (remembered && borrows(plugin.getName())) {
+    /**
+     * 全域區域的工作結束後呼叫，代替 {@link #afterTask}。工作之間沒有安全點，拿著權杖的做完就歸還，不讓後面的工作一直停住其他
+     * 區域。
+     */
+    public static void afterGlobalTask(final Plugin plugin, final Object run, final int before) {
+        afterTask(plugin, run, before);
+        if (remembered && (claims() != before || PluginCalls.GATE.isKept())) {
             RegionAccess.safepoint();
         }
     }
@@ -522,23 +637,19 @@ public final class NativeAccess {
         return remembered;
     }
 
-    /** 這個外掛試過存取別的區域。 */
-    static boolean borrows(final String plugin) {
-        return BORROWERS.contains(plugin);
-    }
-
     /** 等不到時照常執行：可能正是持有的人在等這個工作做完。之後需要時再試，拿不到就照原本丟出例外。 */
-    static boolean hold(final String plugin) {
-        if (!(Thread.currentThread() instanceof final TickThread thread) || !LightConeConfig.get().plugins.borrowRegions()) {
+    static boolean hold(final @Nullable Entrance entrance) {
+        if (entrance == null || !entrance.borrows() || !(Thread.currentThread() instanceof final TickThread thread) || !LightConeConfig.get().plugins.borrowRegions()) {
             return false;
         }
         final PluginContext context = thread.lightcone$plugins;
-        if (context.depth != 0 || !context.inUnit || context.areaLocks != 0 || PluginCalls.GATE.hasToken()) {
+        if (context.depth != 0 || !context.inUnit || context.areaLocks != 0 || PluginCalls.GATE.hasToken() || entrance.skips()) {
             return false;
         }
-        final boolean waited = PluginCalls.waited(context, PluginCalls.GATE.keepToken(plugin, WAIT_LIMIT_NANOS));
+        final boolean waited = PluginCalls.waited(context, PluginCalls.GATE.keepToken(entrance.plugin, WAIT_LIMIT_NANOS));
         if (PluginCalls.GATE.hasToken()) {
             PluginTick.acquired(context);
+            entrance.acquired(context);
             if (context.retained) {
                 // 等待期間自己的區域被存取過，已經停住別的區域：之後的存取不會經過 begin，要在這裡記成外掛取得的，
                 // 才會換回原本的區域，等不到時也才會丟出外掛看得懂的例外
@@ -565,24 +676,19 @@ public final class NativeAccess {
         }
     }
 
+    /** 隨便一個會在事件途中等待的監聽者；沒有時是 {@code null}。 */
+    static @Nullable Entrance anyListener() {
+        return Entrance.anyListener();
+    }
+
     /** 是否有外掛會在事件途中等待。 */
     static boolean waitsInEvents() {
-        return remembered && !LISTENERS.isEmpty();
+        return Entrance.anyListener() != null;
     }
 
     /** 這個監聽者可能在事件途中等待：動作要和有排隊的監聽者時一樣，在讀取狀態之前先取得權杖。 */
     static boolean waitsIn(final RegisteredListener listener) {
-        if (!waitsInEvents()) {
-            return false;
-        }
-        if (LISTENERS.contains(listener.getPlugin().getName())) {
-            return true;
-        }
-        for (final String owner : OWNERS.get(listener.getListener().getClass())) {
-            if (LISTENERS.contains(owner)) {
-                return true;
-            }
-        }
-        return false;
+        final Entrance entrance = waitsInEvents() ? Entrance.object(listener) : null;
+        return entrance != null && entrance.borrows();
     }
 }

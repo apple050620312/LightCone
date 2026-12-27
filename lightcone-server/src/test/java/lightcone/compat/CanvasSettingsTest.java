@@ -89,9 +89,6 @@ class CanvasSettingsTest {
             this.writeCanvas(damaged);
             assertTrue(this.load(), damaged);
         }
-        Files.delete(this.canvas());
-        Files.createDirectory(this.canvas());
-        assertTrue(this.load());
     }
 
     /** 編碼不對的註解不可以讓整份檔案失效。 */

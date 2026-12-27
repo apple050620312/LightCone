@@ -6,6 +6,7 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import lightcone.plugin.NativeAccess;
 import net.minecraft.world.entity.ai.goal.WrappedGoal;
 import org.jspecify.annotations.Nullable;
 
@@ -55,16 +56,16 @@ public final class GoalList extends AbstractSet<WrappedGoal> {
 
     /**
      * @param runningOnly 只看正在執行、而且每個 tick 都要更新的行為
-     * @return 第一個試過存取別的區域的行為屬於哪個標示支援的外掛；沒有時是 {@code null}
+     * @return 第一個存取過別的區域的行為是哪一種；沒有時是 {@code null}
      */
-    public static @Nullable String borrower(final Set<WrappedGoal> goals, final boolean runningOnly) {
+    public static NativeAccess.@Nullable GoalKind borrower(final Set<WrappedGoal> goals, final boolean runningOnly) {
         if (goals instanceof final GoalList list && !list.foreign) {
             return null;
         }
         for (final WrappedGoal goal : goals) {
-            final String plugin = goal.lightcone$borrower();
-            if (plugin != null && (!runningOnly || goal.isRunning() && goal.requiresUpdateEveryTick())) {
-                return plugin;
+            final NativeAccess.GoalKind kind = goal.lightcone$borrower();
+            if (kind != null && (!runningOnly || goal.isRunning() && goal.requiresUpdateEveryTick())) {
+                return kind;
             }
         }
         return null;

@@ -59,7 +59,7 @@ public final class CanvasWorld {
     static List<String> applyDistances(final String name, final CompoundTag saved, final YamlConfiguration spigot, final int serverView, final int serverSimulation, final SpigotWorldConfig config) {
         final int savedView = saved.getIntOr("ViewDistance", -1);
         final int savedSimulation = saved.getIntOr("SimulationDistance", -1);
-        final int canvasView = Math.clamp(savedView > 0 ? savedView : serverView, 3, 32); // 上下限和 SpigotWorldConfig 相同
+        final int canvasView = Math.clamp(savedView > 0 ? savedView : serverView, 2, 32); // 上下限和 CanvasMC 相同，SpigotWorldConfig 的下限是 3
         final int canvasSimulation = savedSimulation > 0 ? savedSimulation : serverSimulation;
         final List<String> applied = new ArrayList<>();
         final List<String> ignored = new ArrayList<>();

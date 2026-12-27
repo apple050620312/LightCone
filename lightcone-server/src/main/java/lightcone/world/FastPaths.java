@@ -1,0 +1,16 @@
+package lightcone.world;
+
+import lightcone.config.LightConeConfig;
+
+/** 結果和原版相同、只是少做白工的項目。啟動時讀一次設定，之後不變。 */
+public final class FastPaths {
+
+    /** 計算自然生成的數量時，只有可能有生成成本的種類才查所在的生態域。 */
+    public static final boolean MOB_COUNTS = LightConeConfig.get().performance.mobCounts();
+    /** 查生態域時直接使用已經完整載入的區塊。 */
+    public static final boolean BIOME_LOOKUP = LightConeConfig.get().performance.biomeLookup();
+    /** 實體碰到的方塊沒有記錄任何效果時，不整理效果的清單。 */
+    public static final boolean BLOCK_EFFECTS = LightConeConfig.get().performance.blockEffects();
+
+    private FastPaths() {}
+}

@@ -1,9 +1,14 @@
 package lightcone.compat;
 
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -44,6 +49,29 @@ final class CrossCases {
             sum += item != null && item.getType() == type ? item.getAmount() : 0;
         }
         return sum;
+    }
+
+    /** 區塊上次寫進區域檔的時間（秒），記在檔案的第二個 4 KiB；從來沒寫過是 0。 */
+    private static long savedAt(Block block) throws IOException {
+        int x = block.getX() >> 4;
+        int z = block.getZ() >> 4;
+        Path file = block.getWorld().getWorldPath().resolve("region").resolve("r." + (x >> 5) + "." + (z >> 5) + ".mca");
+        if (!Files.exists(file)) {
+            return 0L;
+        }
+        try (DataInputStream in = new DataInputStream(Files.newInputStream(file))) {
+            in.skipNBytes(4096 + 4L * ((x & 31) + (z & 31) * 32));
+            return in.readInt();
+        }
+    }
+
+    /** 每位玩家的存檔所在的資料夾。 */
+    private static Path playerFiles() {
+        Path folder = Ctx.world().getWorldPath();
+        while (!Files.isDirectory(folder.resolve("players"))) {
+            folder = folder.getParent();
+        }
+        return folder.resolve("players").resolve("data");
     }
 
     static void add(Catalog c) {
@@ -494,6 +522,48 @@ final class CrossCases {
             ChunkSnapshot snapshot = t.main(() -> mark.getChunk().getChunkSnapshot());
             t.put("types", t.async(() -> List.of(snapshot.getBlockType(mark.getX() & 15, mark.getY(), mark.getZ() & 15),
                 snapshot.getBlockType(mark.getX() & 15, SuitePlugin.GROUND, mark.getZ() & 15))));
+        });
+
+        c.add("cross.save-world", "先改掉每個地點的方塊，之後的同步工作與事件只呼叫 World.save(true)，結束時硬碟上每個地點的區塊都是新的", t -> {
+            for (String from : List.of("task", "event")) {
+                t.ticks(25); // 區域檔記的時間以秒為單位，和上一次存檔隔開
+                long before = System.currentTimeMillis() / 1000L;
+                List<Block> changed = t.main(() -> {
+                    List<Block> blocks = new ArrayList<>();
+                    for (int site = 0; site < Ctx.sites(); site++) {
+                        blocks.add(t.temp(t.block(site, 2, 0, from.equals("task") ? 1 : 3), Material.GOLD_BLOCK));
+                    }
+                    return blocks;
+                });
+                Callable<Integer> save = () -> {
+                    Ctx.world().save(true);
+                    int saved = 0;
+                    for (Block block : changed) {
+                        saved += savedAt(block) >= before ? 1 : 0;
+                    }
+                    return saved;
+                };
+                t.put(from, from.equals("task") ? t.main(save) : t.inEvent(0, save));
+            }
+        });
+
+        c.add("cross.save-players", "同步工作、事件與非同步工作呼叫 Bukkit.savePlayers()，結束時全部線上玩家的存檔都是新的", t -> {
+            Path files = playerFiles();
+            Callable<Integer> save = () -> {
+                long before = System.currentTimeMillis() - 50L; // 檔案系統的時間比較粗
+                Bukkit.savePlayers();
+                int saved = 0;
+                for (Player player : Ctx.bots()) {
+                    Path file = files.resolve(player.getUniqueId() + ".dat");
+                    saved += Files.exists(file) && Files.getLastModifiedTime(file).toMillis() >= before ? 1 : 0;
+                }
+                return saved;
+            };
+            t.put("task", t.main(save));
+            t.ticks(10);
+            t.put("event", t.inEvent(0, save));
+            t.ticks(10);
+            t.put("async", t.async(save));
         });
 
         c.add("cross.off-thread-access", "在非同步執行緒改世界、傳送、執行指令時丟出的例外", t -> {

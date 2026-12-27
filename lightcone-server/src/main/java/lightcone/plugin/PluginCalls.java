@@ -137,7 +137,7 @@ public final class PluginCalls {
             return held();
         }
         final PluginMeta owner = PluginTiers.ownerOf(target.getClass());
-        return NativeAccess.beforeObject(owner) ? new Scope(null, false, PluginContext.current().suspended) : enter(owner);
+        return NativeAccess.beforeObject(target, owner) ? new Scope(null, false, PluginContext.current().suspended) : enter(owner);
     }
 
     /** 核心直接呼叫選單，以及選單裡每一格的容器；外掛可以換成自己的子類別。 */
@@ -145,11 +145,24 @@ public final class PluginCalls {
         return PluginContext.inPluginCode() ? held() : enter(menu.lightcone$pluginOwner());
     }
 
-    /** 和 {@link #leave} 相同，用在 {@link #enterObject} 之後：核心自己的物件不會存取別的區域，不必換回來。 */
-    public static void leaveObject(final Scope scope, final Object target) {
+    /** {@link #enterObject} 之前呼叫，之後交給 {@link #leaveObject}。核心自己的物件不會用到，不必查。 */
+    public static int claims(final Object target) {
+        return PluginTiers.isForeign(target) ? NativeAccess.claims() : 0;
+    }
+
+    /**
+     * 和 {@link #leave} 相同，用在 {@link #enterObject} 之後：核心自己的物件不會存取別的區域，不必換回來。
+     *
+     * @param before 進入之前的 {@link #claims}
+     */
+    public static void leaveObject(final Scope scope, final Object target, final int before) {
+        final boolean foreign = PluginTiers.isForeign(target);
+        if (foreign) {
+            NativeAccess.afterObject(target, before);
+        }
         if (scope != null) {
             exit(scope);
-        } else if (PluginTiers.isForeign(target)) {
+        } else if (foreign) {
             NativeAccess.comeBack();
         }
     }
@@ -330,7 +343,8 @@ public final class PluginCalls {
             GATE.exit();
         }
         final int limit = LightConeConfig.get().plugins.slowWarningMillis();
-        if (limit > 0 && elapsed > limit * 1_000_000L) {
+        // 關閉伺服器時各區域都已經停住，沒有人在等它
+        if (limit > 0 && elapsed > limit * 1_000_000L && !TickThread.isShutdownThread()) {
             warnSlow(scope.plugin, elapsed);
         }
     }
@@ -462,13 +476,54 @@ public final class PluginCalls {
         if (plugin != null) {
             return begin(plugin, typed);
         }
-        if (typed && NativeAccess.isRemembered()) { // 從 API 執行的指令可能做到一半，不可以等待
-            final String borrower = owner(context, name -> NativeAccess.borrows(name) && !PluginTiers.isQueuedName(name));
-            if (borrower != null) {
-                NativeAccess.hold(borrower);
+        if (typed && Entrance.anyCommand()) { // 從 API 執行的指令可能做到一半，不可以等待
+            for (CommandContext<?> part = context; part != null; part = part.getChild()) {
+                final Object command = command(part);
+                final Entrance entrance = command == null ? null : Entrance.object(command);
+                if (entrance != null && entrance.borrows()) {
+                    NativeAccess.hold(entrance);
+                    break;
+                }
             }
         }
         return null;
+    }
+
+    /**
+     * 指令結束後呼叫，途中存取過別的區域就記住它。{@code execute … run} 之後的每一段都算。
+     *
+     * @param before 執行之前的 {@link NativeAccess#claims}
+     */
+    public static void afterCommand(final CommandContext<?> context, final int before) {
+        if (NativeAccess.claims() == before) {
+            return;
+        }
+        for (CommandContext<?> part = context; part != null; part = part.getChild()) {
+            final Object command = command(part);
+            if (command == null) {
+                continue;
+            }
+            final String owner = command instanceof final Command bukkit ? owner(bukkit, name -> true) : nameOf(PluginTiers.ownerOf(command.getClass()));
+            if (owner != null && !isQueuedOwner(owner)) {
+                MidwayWaits.forgive(PluginContext.current(), Entrance.objectBorrowed(command, Entrance.Use.COMMAND, owner,
+                    command instanceof final PluginIdentifiableCommand identifiable ? identifiable.getPlugin() : null));
+            }
+        }
+    }
+
+    private static String nameOf(final PluginMeta meta) {
+        return meta == null ? null : meta.getName();
+    }
+
+    /** 這一段執行的是哪個指令。伺服器執行的是節點的複本，但裡面的指令是同一個物件。 */
+    private static Object command(final CommandContext<?> part) {
+        if (!part.getNodes().isEmpty()) {
+            final CommandNode<?> registered = part.getNodes().getFirst().getNode();
+            if ((registered.wrappedCached == null ? registered : registered.wrappedCached) instanceof final BukkitCommandNode bukkit) {
+                return bukkit.getBukkitCommand();
+            }
+        }
+        return part.getCommand();
     }
 
     /**

@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 06:41:51 +0800
+Subject: [PATCH] Count mobs within the whole spawn range towards the
+ per-player cap
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+每位玩家的生怪上限原本只計入 simulation-distance 以內的生物。距離設得比 8 小時，
+走到外面停住的生物不算數，總數會超過上限。world-settings 的 mob-cap-full-range 開啟時
+計入 128 格內的生物，旁觀者不算，和原版的範圍相同。
+
+算名額時也只看有計數的玩家：看了沒有計數的人，他的名額永遠用不完，那個區塊會一直生成。
+讓區塊運作的玩家都沒有計數時（只有旁觀者，或都在 128 格外的角落），改看 128 格內的其他玩家。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 29f0fd5276d5fd6ad5f260229929b700586242be..80b2eea430bdeb66bf06a3bf22642fdaabfc1a10 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -247,6 +247,13 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             return;
+         }
+ 
++        // LightCone start - 每位玩家的生怪上限計入 128 格內的生物
++        if (this.level.lightcone$settings.mobCapFullRange) {
++            lightcone.entity.PlayerMobCaps.count(this.level, entity);
++            return;
++        }
++        // LightCone end - 每位玩家的生怪上限計入 128 格內的生物
++
+         final int index = entity.getType().getCategory().ordinal();
+         final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> inRange =
+             this.level.moonrise$getNearbyPlayers().getPlayers(entity.chunkPosition(), ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.TICK_VIEW_DISTANCE);
+diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world/level/NaturalSpawner.java
+index a54b5bb68356374cf6ae8bd3e0f07cdc6762d75f..f9ed97003c26fecc8031b38149965f7a0d65a82d 100644
+--- a/net/minecraft/world/level/NaturalSpawner.java
++++ b/net/minecraft/world/level/NaturalSpawner.java
+@@ -173,6 +173,11 @@ public final class NaturalSpawner {
+ 
+                 // Apply per-player limit
+                 int minDiff = Integer.MAX_VALUE;
++                // LightCone start - 每位玩家的生怪上限計入 128 格內的生物
++                if (level.lightcone$settings.mobCapFullRange) {
++                    minDiff = lightcone.entity.PlayerMobCaps.left(level, chunk.getPos(), mobCategory, limit);
++                } else {
++                // LightCone end - 每位玩家的生怪上限計入 128 格內的生物
+                 final ca.spottedleaf.moonrise.common.list.ReferenceList<net.minecraft.server.level.ServerPlayer> inRange =
+                     level.moonrise$getNearbyPlayers().getPlayers(chunk.getPos(), ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.TICK_VIEW_DISTANCE);
+                 if (inRange != null) {
+@@ -181,6 +186,7 @@ public final class NaturalSpawner {
+                         minDiff = Math.min(limit - level.getChunkSource().chunkMap.getMobCountNear(backingSet[k], mobCategory), minDiff);
+                     }
+                 }
++                } // LightCone - 每位玩家的生怪上限計入 128 格內的生物
+ 
+                 maxSpawns = (minDiff == Integer.MAX_VALUE) ? 0 : minDiff;
+                 canSpawn = maxSpawns > 0;

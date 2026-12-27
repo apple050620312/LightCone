@@ -29,6 +29,7 @@ public final class PluginLeftovers {
     /** 外掛停用之後呼叫。同一個外掛可能再次啟用並繼續使用先前的物件，所以只清掉已經放進區域的。 */
     public static void clear(final Plugin plugin) {
         final String name = plugin.getName();
+        NativeAccess.forget(plugin);
         if (!USERS.contains(name)) {
             return;
         }

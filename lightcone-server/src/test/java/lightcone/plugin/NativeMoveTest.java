@@ -177,11 +177,9 @@ class NativeMoveTest {
     @AfterEach
     void stop() throws Exception {
         active(false);
-        for (final String name : new String[] {"BORROWERS", "LISTENERS", "REPORTED"}) {
-            final Field field = NativeAccess.class.getDeclaredField(name);
-            field.setAccessible(true);
-            ((Set<?>)field.get(null)).clear();
-        }
+        final Field reported = NativeAccess.class.getDeclaredField("REPORTED");
+        reported.setAccessible(true);
+        ((Set<?>)reported.get(null)).clear();
         LightConeConfig.load(this.dir.resolve("defaults.yml"));
     }
 
@@ -560,7 +558,7 @@ class NativeMoveTest {
             final PluginCalls.Scope scope = PluginCalls.enterObject(target);
             assertTrue(RegionAccess.claim(this.world, FAR, 0));
             assertSame(far, TickRegionScheduler.getCurrentRegion());
-            PluginCalls.leaveObject(scope, target);
+            PluginCalls.leaveObject(scope, target, 0);
             assertSame(home, TickRegionScheduler.getCurrentRegion());
             assertTrue(PluginContext.inPluginCode());
             PluginCalls.exit(queued);

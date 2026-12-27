@@ -44,7 +44,7 @@ public final class MobHold {
         if (!NativeAccess.mobsBorrow()) {
             return false;
         }
-        final String borrower = borrower(mob, runningOnly);
+        final NativeAccess.GoalKind borrower = borrower(mob, runningOnly);
         if (borrower == null || !NativeAccess.beforeGoals(borrower)) {
             return false;
         }
@@ -64,16 +64,16 @@ public final class MobHold {
         return plugin;
     }
 
-    /** 牠有沒有試過存取別的區域的那一種行為，屬於哪個標示支援的外掛。同一個外掛的其他行為不算。 */
-    private static @Nullable String borrower(final Mob mob, final boolean runningOnly) {
-        String plugin = NativeAccess.brainBorrower(mob.getBrain().lightcone$natives());
-        if (plugin == null) {
-            plugin = GoalList.borrower(mob.getGoalSelector().getAvailableGoals(), runningOnly);
+    /** 牠有沒有存取過別的區域的那一種行為。同一個外掛的其他行為不算。 */
+    private static NativeAccess.@Nullable GoalKind borrower(final Mob mob, final boolean runningOnly) {
+        NativeAccess.GoalKind kind = NativeAccess.borrower(mob.getBrain().lightcone$natives());
+        if (kind == null) {
+            kind = GoalList.borrower(mob.getGoalSelector().getAvailableGoals(), runningOnly);
         }
-        if (plugin == null) {
-            plugin = GoalList.borrower(mob.targetSelector.getAvailableGoals(), runningOnly);
+        if (kind == null) {
+            kind = GoalList.borrower(mob.targetSelector.getAvailableGoals(), runningOnly);
         }
-        return plugin;
+        return kind;
     }
 
     /** 讀取或改變藥水效果之前呼叫。@return 等待期間牠不在了，或換到別的區域，不可以再改牠的效果 */

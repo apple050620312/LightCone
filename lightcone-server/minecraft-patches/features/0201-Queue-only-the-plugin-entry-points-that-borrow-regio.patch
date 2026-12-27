@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 02:46:02 +0800
+Subject: [PATCH] Queue only the plugin entry points that borrow regions
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+標示支援區域執行緒的外掛存取過別的區域之後，只有那一種工作、那個監聽者、
+指令或生物行為要先取得權杖，連續 64 次沒有用到就忘記。操作做到一半才要
+借用時，最多短暫等 50 ms，等待期間別人不能存取這個區域。
+
+尚未完成：整組單元測試、死結模擬與實機對照都還沒跑。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/scheduler/FoliaRegionScheduler.java b/io/papermc/paper/threadedregions/scheduler/FoliaRegionScheduler.java
+index 77be960420296fa75e31bacaf78f09127e9f110b..b9fdb0adff36f02d9fac5621acbb7351134526f8 100644
+--- a/io/papermc/paper/threadedregions/scheduler/FoliaRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/scheduler/FoliaRegionScheduler.java
+@@ -37,7 +37,8 @@ public final class FoliaRegionScheduler implements RegionScheduler {
+         // LightCone end - 排隊執行的外掛
+         return () -> {
+             if (stopsWhenDisabled && !plugin.isEnabled()) return; // LightCone - 排隊執行的外掛
+-            lightcone.plugin.NativeAccess.beforeTask(plugin); // LightCone - 外掛存取別的區域
++            lightcone.plugin.NativeAccess.beforeTask(plugin, run); // LightCone - 外掛存取別的區域
++            final int claims = lightcone.plugin.NativeAccess.claims(); // LightCone - 外掛存取別的區域
+             final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enter(plugin); // LightCone - 排隊執行的外掛
+             try {
+                 run.run();
+@@ -47,6 +48,7 @@ public final class FoliaRegionScheduler implements RegionScheduler {
+                     + " in world " + world + " at " + chunkX + ", " + chunkZ + " generated an exception", throwable);
+             } finally {
+                 lightcone.plugin.PluginCalls.leave(queued); // LightCone - 排隊執行的外掛
++                lightcone.plugin.NativeAccess.afterTask(plugin, run, claims); // LightCone - 外掛存取別的區域
+             }
+         };
+     }
+@@ -366,7 +368,8 @@ public final class FoliaRegionScheduler implements RegionScheduler {
+                 return;
+             }
+ 
+-            lightcone.plugin.NativeAccess.beforeTask(this.plugin); // LightCone - 外掛存取別的區域
++            lightcone.plugin.NativeAccess.beforeTask(this.plugin, this.run); // LightCone - 外掛存取別的區域
++            final int claims = lightcone.plugin.NativeAccess.claims(); // LightCone - 外掛存取別的區域
+             final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enter(this.plugin); // LightCone - 排隊執行的外掛
+             try {
+                 this.run.accept(this);
+@@ -376,6 +379,7 @@ public final class FoliaRegionScheduler implements RegionScheduler {
+                     + " in world " + world + " at " + chunkX + ", " + chunkZ + " generated an exception", throwable);
+             } finally {
+                 lightcone.plugin.PluginCalls.exit(queued); // LightCone - 排隊執行的外掛
++                lightcone.plugin.NativeAccess.afterTask(this.plugin, this.run, claims); // LightCone - 外掛存取別的區域
+                 boolean reschedule = false;
+                  if (!repeating) {
+                     this.setStateVolatile(STATE_FINISHED);
+diff --git a/net/minecraft/commands/Commands.java b/net/minecraft/commands/Commands.java
+index fd140833ab066ca56f6cc8642bd8a86cefd77c51..ce1faa64d544bf19dbf54b8ef9f9b768fb898ec2 100644
+--- a/net/minecraft/commands/Commands.java
++++ b/net/minecraft/commands/Commands.java
+@@ -391,6 +391,7 @@ public class Commands {
+         Profiler.get().push(() -> "/" + commandString);
+         ContextChain<CommandSourceStack> commandChain = finishParsing(command, commandString, sender);
+ 
++        final int claims = lightcone.plugin.NativeAccess.claims(); // LightCone - 外掛存取別的區域
+         final lightcone.plugin.PluginCalls.Scope queued = commandChain == null || CURRENT_EXECUTION_CONTEXT.get() != null ? null : lightcone.plugin.PluginCalls.enterTypedCommand(sender, commandChain.getTopContext(), typed); // LightCone - 排隊執行的外掛
+         lightcone.plugin.PluginCalls.Scope exclusive = null; // LightCone - 會碰到整個世界的指令
+         try {
+@@ -435,6 +436,7 @@ public class Commands {
+         } finally {
+             lightcone.plugin.PluginCalls.exit(exclusive); // LightCone - 會碰到整個世界的指令
+             lightcone.plugin.PluginCalls.exit(queued); // LightCone - 排隊執行的外掛
++            if (commandChain != null) lightcone.plugin.PluginCalls.afterCommand(commandChain.getTopContext(), claims); // LightCone - 外掛存取別的區域
+             Profiler.get().pop();
+         }
+     }
+diff --git a/net/minecraft/world/entity/ai/Brain.java b/net/minecraft/world/entity/ai/Brain.java
+index 57282f168645055d70969efa677031247b9cbc2e..8e7ec5f1ddf41fd03c53adaab37d4b962bca0ff2 100644
+--- a/net/minecraft/world/entity/ai/Brain.java
++++ b/net/minecraft/world/entity/ai/Brain.java
+@@ -84,7 +84,7 @@ public class Brain<E extends LivingEntity> {
+             newSensor.randomlyDelayStart(randomSource);
+             this.sensors.put(sensorType, newSensor);
+             if (this.lightcone$owner == null) this.lightcone$owner = lightcone.plugin.PluginCallbacks.subclassOwner(newSensor); // LightCone - 排隊執行的外掛
+-            this.lightcone$natives = lightcone.plugin.NativeAccess.withNativeOwner(this.lightcone$natives, newSensor); // LightCone - 外掛存取別的區域
++            this.lightcone$natives = lightcone.plugin.NativeAccess.withNative(this.lightcone$natives, newSensor); // LightCone - 外掛存取別的區域
+ 
+             for (MemoryModuleType<?> type : newSensor.requires()) {
+                 this.registerMemory(type);
+@@ -409,7 +409,7 @@ public class Brain<E extends LivingEntity> {
+             BehaviorControl<? super E> behavior = (BehaviorControl<? super E>)pair.getSecond();
+ 
+             if (this.lightcone$owner == null) this.lightcone$owner = lightcone.plugin.PluginCallbacks.subclassOwner(behavior); // LightCone - 排隊執行的外掛
+-            this.lightcone$natives = lightcone.plugin.NativeAccess.withNativeOwner(this.lightcone$natives, behavior); // LightCone - 外掛存取別的區域
++            this.lightcone$natives = lightcone.plugin.NativeAccess.withNative(this.lightcone$natives, behavior); // LightCone - 外掛存取別的區域
+             for (MemoryModuleType<?> requiredMemory : behavior.getRequiredMemories()) {
+                 this.registerMemory(requiredMemory);
+             }
+@@ -435,9 +435,9 @@ public class Brain<E extends LivingEntity> {
+     private io.papermc.paper.plugin.configuration.@Nullable PluginMeta lightcone$owner; // LightCone - 排隊執行的外掛
+     public io.papermc.paper.plugin.configuration.@Nullable PluginMeta lightcone$plugin() { return this.lightcone$owner; } // LightCone - 排隊執行的外掛
+     // LightCone start - 外掛存取別的區域
+-    /** 行為或感測器屬於哪些標示支援的外掛；絕大多數生物是 null */
+-    private @Nullable Set<String> lightcone$natives;
+-    public @Nullable Set<String> lightcone$natives() { return this.lightcone$natives; }
++    /** 標示支援的外掛的行為與感測器有哪幾種；絕大多數生物是 null */
++    private @Nullable Set<lightcone.plugin.NativeAccess.GoalKind> lightcone$natives;
++    public @Nullable Set<lightcone.plugin.NativeAccess.GoalKind> lightcone$natives() { return this.lightcone$natives; }
+     // LightCone end - 外掛存取別的區域
+ 
+     public void tick(final ServerLevel level, final E body) {
+diff --git a/net/minecraft/world/entity/ai/goal/WrappedGoal.java b/net/minecraft/world/entity/ai/goal/WrappedGoal.java
+index 03f8024383f7b09a40c85eaad57d99fc7d6eb3bd..b39d0ec69637b99009fb516802d00ee5e27d3f41 100644
+--- a/net/minecraft/world/entity/ai/goal/WrappedGoal.java
++++ b/net/minecraft/world/entity/ai/goal/WrappedGoal.java
+@@ -44,16 +44,16 @@ public class WrappedGoal extends Goal {
+         if (this.lightcone$kind != null) {
+             lightcone.plugin.NativeAccess.exitGoal(outer);
+         }
+-        lightcone.plugin.PluginCalls.leaveObject(queued, this.goal);
++        if (queued != null || this.lightcone$kind != null) lightcone.plugin.PluginCalls.leave(queued);
+     }
+ 
+     public boolean lightcone$isForeign() {
+         return this.lightcone$kind != null;
+     }
+ 
+-    /** @return 這一種行為試過存取別的區域時，是哪個外掛的；沒有試過是 null */
+-    public @Nullable String lightcone$borrower() {
+-        return this.lightcone$kind == null ? null : this.lightcone$kind.borrower();
++    /** @return 這一種行為存取過別的區域、而且還沒有忘記時是它的種類；否則是 null */
++    public lightcone.plugin.NativeAccess.@Nullable GoalKind lightcone$borrower() {
++        return this.lightcone$kind != null && this.lightcone$kind.borrows() ? this.lightcone$kind : null;
+     }
+     // LightCone end - 外掛存取別的區域
+ 

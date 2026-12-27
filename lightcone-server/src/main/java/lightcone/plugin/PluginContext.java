@@ -54,6 +54,18 @@ public final class PluginContext {
     boolean gaveUp;
     /** 第一次等不到時的呼叫堆疊。 */
     StackTraceElement[] gaveUpAt;
+    /** 有幾次要求別的區域，見 {@link NativeAccess#claims}。溢位沒有影響。 */
+    int claims;
+    /** 這次執行區域的期間，操作做到一半時還可以等權杖多久。 */
+    long midwayWait;
+    /** 這個工作單位替哪個太久沒有用到的入口取得了權杖；見 {@link Entrance#acquired}。 */
+    Entrance idle;
+    /** 取得時的最後使用時間。 */
+    long idleSince;
+    /** 這個工作單位裡，記得住的入口等到時間用完還拿不到權杖時，是哪個外掛；見 {@link MidwayWaits}。 */
+    String missed;
+    /** 那次開始等的時間。 */
+    long missedAt;
     /** 取得權杖時的 {@link PluginGate#overtakes}。 */
     int overtakes;
     /** 正在執行哪一種外掛行為，見 {@link NativeAccess#enterGoal}；沒有時是 null。 */

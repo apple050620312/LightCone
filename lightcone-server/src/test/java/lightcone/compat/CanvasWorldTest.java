@@ -46,7 +46,7 @@ class CanvasWorldTest {
     @Test
     void staysInsideTheLimits() throws InvalidConfigurationException {
         this.apply(DEFAULT, saved(2, 2), 10, 8);
-        this.assertDistances(3, 2);
+        this.assertDistances(2, 2);
         this.apply(DEFAULT, saved(64, 8), 10, 8);
         this.assertDistances(32, 8);
     }

@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 04:26:24 +0800
+Subject: [PATCH] Read biomes from loaded chunks directly
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+查生態域時，區塊已經完整載入就直接使用，不必再從載入狀態開始查。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/level/Level.java b/net/minecraft/world/level/Level.java
+index 6b93c437242c2833c560810a7203fd2a758e2ef2..4827de43dd93752a016d91ced5af5d8dfb125178 100644
+--- a/net/minecraft/world/level/Level.java
++++ b/net/minecraft/world/level/Level.java
+@@ -812,6 +812,14 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+      */
+     @Override
+     public Holder<Biome> getNoiseBiome(final int x, final int y, final int z) {
++        // LightCone start - 查生態域時直接使用已經完整載入的區塊
++        if (lightcone.world.FastPaths.BIOME_LOOKUP && this instanceof final ServerLevel lightcone$level) {
++            final ChunkAccess full = lightcone$level.getChunkSource().moonrise$getFullChunkIfLoaded(x >> 2, z >> 2);
++            if (full != null) {
++                return full.getNoiseBiome(x, y, z);
++            }
++        }
++        // LightCone end - 查生態域時直接使用已經完整載入的區塊
+         final ChunkAccess chunk = this.getChunk(x >> 2, z >> 2, ChunkStatus.BIOMES, false);
+ 
+         return chunk != null ? chunk.getNoiseBiome(x, y, z) : this.getUncachedNoiseBiome(x, y, z);

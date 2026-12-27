@@ -1,6 +1,6 @@
 {
  "format": 1,
- "suite": "c895859e9979ccec",
+ "suite": "6f0acc315a41670c",
  "server": "Paper",
  "version": "26.3-276-017191b (MC: 26.3)",
  "runs": 3,
@@ -993,6 +993,21 @@
      "LAPIS_BLOCK",
      "GRASS_BLOCK"
     ]
+   },
+   "invariants": []
+  },
+  "cross.save-world": {
+   "values": {
+    "task": 8,
+    "event": 8
+   },
+   "invariants": []
+  },
+  "cross.save-players": {
+   "values": {
+    "task": 16,
+    "event": 16,
+    "async": 16
    },
    "invariants": []
   },

@@ -41,10 +41,11 @@ public final class LightConeConfig {
      * @param earlyChunkTasks 外掛在等區塊載入時，在 tick 之間就執行那個區域的區塊工作
      * @param waitForChunks 動作範圍超出目前的區域時，先載入整個範圍再執行
      * @param tasksBetweenTicks 玩家的操作與區域的工作不等下一個 tick
+     * @param spreadTicks 把各區域執行 tick 的時間錯開
      */
     public record Regions(boolean compact, int sectionExponent, int bufferSections, int mergeRadius, int releaseDelayTicks,
                           boolean preciseBorders, boolean earlySplit, boolean skipFailedTasks, boolean earlyChunkTasks, boolean waitForChunks,
-                          boolean tasksBetweenTicks) {}
+                          boolean tasksBetweenTicks, boolean spreadTicks) {}
 
     /**
      * 外掛相容層。
@@ -122,6 +123,15 @@ public final class LightConeConfig {
      * @param releaseRetiredTasks 實體消失後放掉排在它身上、不會再執行的工作
      */
     public record Memory(boolean sharedAdvancements, boolean compactSections, boolean lazyRandomTickIndex, boolean skipUnreadRanges, boolean trackOfflinePlayers, boolean lazyContainers, boolean releaseRetiredTasks) {}
+
+    /**
+     * 少做白工。每一項的結果都和原版相同。
+     *
+     * @param mobCounts 計算自然生成的數量時，只有可能有生成成本的種類才查所在的生態域
+     * @param biomeLookup 查生態域時直接使用已經完整載入的區塊
+     * @param blockEffects 實體碰到的方塊沒有任何效果時不整理清單
+     */
+    public record Performance(boolean mobCounts, boolean biomeLookup, boolean blockEffects) {}
 
     /**
      * 傳送。
@@ -259,6 +269,7 @@ public final class LightConeConfig {
     public final Handoff handoff;
     public final Worlds worlds;
     public final Memory memory;
+    public final Performance performance;
     public final Travel travel;
     public final Entities entities;
     public final Time time;
@@ -302,7 +313,8 @@ public final class LightConeConfig {
             bool(yaml, "regions.skip-failed-tasks", true, "伺服器排定的工作碰到別的區域時，記錄後只放棄那一件；登入與傳送做到一半時會收拾好，必要時請玩家重新連線。關閉時和 Folia 相同，整台伺服器會停止。"),
             bool(yaml, "regions.early-chunk-tasks", true, "外掛等待區塊載入時，在兩個 tick 之間就處理那個區塊，和 Paper 相同。沒有外掛在等的時候不影響排程。關閉時與 Folia 相同，每個區塊要等大約三個 tick。只在伺服器啟動時讀取。"),
             bool(yaml, "regions.wait-for-chunks", true, "結構方塊與拼圖方塊的範圍超出目前的區域時，先載入整個範圍再執行，會晚幾個 tick。關閉時和 Folia 相同，立刻執行，範圍太遠時會失敗。"),
-            boolOrAuto(yaml, "regions.tasks-between-ticks", true, "玩家的操作（移動、點擊、攻擊等）與區域的工作一到就處理，不等下一個 tick，和 Paper、CanvasMC 相同。關閉時與 Folia 預設的 EDF 相同，每個操作平均多等 25 毫秒，傳送與載入區塊要多等幾個 tick。paper-global.yml 的 threaded-regions.scheduler 是 WORK_STEALING 時本來就會這樣做，這一項沒有作用。只在伺服器啟動時讀取。先前版本寫的 auto 和 true 相同。")
+            boolOrAuto(yaml, "regions.tasks-between-ticks", true, "玩家的操作（移動、點擊、攻擊等）與區域的工作一到就處理，不等下一個 tick，和 Paper、CanvasMC 相同。關閉時與 Folia 預設的 EDF 相同，每個操作平均多等 25 毫秒，傳送與載入區塊要多等幾個 tick。paper-global.yml 的 threaded-regions.scheduler 是 WORK_STEALING 時本來就會這樣做，這一項沒有作用。只在伺服器啟動時讀取。先前版本寫的 auto 和 true 相同。"),
+            bool(yaml, "regions.spread-ticks", true, "把各區域執行 tick 的時間錯開。從同一個區域分出來的區域，每 50 毫秒會一起開始，互相搶快取與記憶體，每一個都變慢；錯開之後比較省 CPU。正在挪動的區域暫時是 19.9 TPS，不擠了就停在那裡；間隔與每個 tick 做的事都不變。關閉時和 Folia 相同，照原本的時間一起開始。")
         );
         this.plugins = new Plugins(
             bool(yaml, "plugins.allow-unsupported", true, "允許載入沒有標示支援區域執行緒的外掛。這些外掛會排隊執行，同一時間只有一個在跑。"),
@@ -315,10 +327,10 @@ public final class LightConeConfig {
             auto.read("plugins.legacy-scheduler", "標示支援區域執行緒的外掛也可以使用 BukkitScheduler，排進去的同步工作會停住其他區域再執行。false 和 Folia 相同，呼叫時丟出例外。auto 平常是 true；從 CanvasMC 換過來時是 false，和原本相同，外掛準備的替代做法才會照常執行。"),
             bool(yaml, "plugins.direct-core-calls", true, "排隊的外掛可以在任何地方直接呼叫伺服器核心的方法，例如播放粒子、找最近的玩家、引爆。關閉時和 Folia 相同，不在那個位置的區域裡呼叫會出錯，也只找得到同一個區域的玩家。"),
             bool(yaml, "plugins.suggest-queued", true, "標示支援區域執行緒的外掛第一次在錯誤的執行緒讀寫世界時，在主控台說明怎麼處理。只影響訊息。"),
-            auto.read("plugins.borrow-regions", !this.regions.compact(), "true 是標示支援區域執行緒的外掛在錯誤的執行緒讀寫世界時，暫時停住其他區域讓它做完。外掛第一次這樣做時可能仍會看到一次例外，之後它的工作會和排隊的外掛輪流執行；想避免第一次的例外，就把它加進 queued。外掛存取之後如果又等別的區域做完某件事，所有區域會一起停到它放棄為止，主控台會說明是哪個外掛；改成 false 可以避免。false 和 Folia 相同，每次都丟出例外。auto 平常是 true；從 CanvasMC 換過來、而且 regions.compact 是 false 時是 false，和原本相同。"),
+            auto.read("plugins.borrow-regions", !this.regions.compact(), "true 是標示支援區域執行緒的外掛在錯誤的執行緒讀寫世界時，暫時停住其他區域讓它做完。第一次這樣做時最多短暫等 50 毫秒，還是輪不到的話外掛仍會看到例外。之後只有會這樣做的那種工作、那個指令、監聽者或生物行為會和排隊的外掛輪流執行，同一個外掛的其他部分不受影響，1 分鐘都沒有再這樣做就恢復，恢復之後又再犯的，每次加長一倍，最多約 17 小時；想完全避免例外，就把外掛加進 queued。外掛存取之後如果又等別的區域做完某件事，所有區域會一起停到它放棄為止，主控台會說明是哪個外掛；改成 false 可以避免。false 和 Folia 相同，每次都丟出例外。auto 平常是 true；從 CanvasMC 換過來、而且 regions.compact 是 false 時是 false，和原本相同。"),
             bool(yaml, "plugins.paper-teleports", true, "排隊的外掛傳送對象時，細節和 Paper 相同：teleportAsync 會讓騎乘中的先下來，載著乘客的玩家不能換世界，已經離線的不觸發事件；玩家因傳送而下來時不會多一次傳送事件。teleportAsync 傳送的當下會停住其他區域。關閉時不停住，但這些情況的結果和 Paper 不同。"),
             bool(yaml, "plugins.paper-ownership", true, "排隊的外掛輪到自己執行時，用 isOwnedByCurrentRegion 或 isGlobalTickThread 詢問都會得到「是」，和 Paper 的主執行緒相同；有些外掛得到「否」就不做事。關閉時得到真正的答案，別的區域的玩家與位置是「否」。"),
-            bool(yaml, "plugins.stopping-access", true, "關閉伺服器、停用外掛的時候，標示支援的外掛也和在 Paper 上一樣可以存取所有區域與全域的資料，不論哪一種外掛，停用時要求下一個 tick 執行的工作和 teleportAsync 都當場做完。這時所有區域都已經停止，不會有別人同時存取。關閉時與 Folia 相同，外掛停用時排的工作會被拒絕或不會執行，可能來不及存檔。"),
+            bool(yaml, "plugins.stopping-access", true, "關閉伺服器、停用外掛的時候，標示支援的外掛也和在 Paper 上一樣可以存取所有區域與全域的資料，不論哪一種外掛，停用時要求下一個 tick 執行的工作和 teleportAsync 都當場做完。這時所有區域都已經停止，不會有別人同時存取。關閉時與 Folia 相同，外掛停用時排的工作會被拒絕或不會執行，可能來不及存檔。plugins.allow-unsupported 是 false 時一律與 Folia 相同。"),
             bool(yaml, "plugins.async-access", true, "排隊執行的外掛在自己的執行緒或非同步工作裡，可以像在 Paper 上一樣讀寫實體、讀取方塊與修改世界設定。修改方塊、傳送、上下載具、丟出物品、打開或關閉畫面、加入與移除實體仍會丟出例外。標示支援的外掛用 BukkitScheduler 排的非同步工作，以及被排隊外掛的非同步工作呼叫時，也一樣。關閉時和 Folia 一樣，全部丟出例外。"),
             bool(yaml, "plugins.adaptive-queue", true, "主機很忙、執行緒醒得慢時，排隊的外掛先讓醒著的執行緒使用執行權，等得更久才指定給等最久的人，免得每次都在等人醒來。要等多久才指定，會依實際情況從 1 毫秒最多放寬到 30 毫秒。關閉時固定是 1 毫秒。"),
             bool(yaml, "plugins.folia-brand", true, "外掛詢問伺服器是否和 Folia 相容時回答是，這類外掛才會使用支援多區域的寫法。關閉時不承認，和沿用 Folia 但改了名稱的伺服器相同。"),
@@ -356,6 +368,11 @@ public final class LightConeConfig {
             bool(yaml, "memory.track-offline-players", true, "記錄離線後仍留在記憶體裡的玩家，用 /lightcone offline 查看，可以找出沒有釋放玩家的外掛。只記名稱與時間，不會延長玩家物件留在記憶體的時間。"),
             bool(yaml, "memory.lazy-containers", true, "區塊載入時，箱子、木桶與界伏盒的物品先壓縮保留，第一次有人用到才解析，存檔內容不變。關閉時與 Folia 相同，載入時就解析。"),
             bool(yaml, "memory.release-retired-tasks", true, "實體消失後，外掛先前排在它身上的工作不會再執行，通知外掛之後就放掉。關閉時與 Folia 相同，外掛還留著這個實體時，工作也一起留在記憶體裡。")
+        );
+        this.performance = new Performance(
+            bool(yaml, "performance.mob-counts", true, "計算自然生成的數量時，只有可能有生成成本的種類才查所在的生態域，結果和原版相同。關閉時與 Folia 相同，每一隻都查。"),
+            bool(yaml, "performance.biome-lookup", true, "查生態域時直接使用已經完整載入的區塊，結果和原版相同；只有區塊正要卸載的那一小段時間，原版會重新計算，這裡仍用區塊裡存的。關閉時與 Folia 相同，每次都從區塊的載入狀態開始查。"),
+            bool(yaml, "performance.block-effects", true, "實體碰到的方塊沒有任何效果時，不整理效果的清單，結果和原版相同。關閉時與 Folia 相同，每次都整理。")
         );
         this.travel = new Travel(
             auto.read("travel.keep-open-screens", "玩家傳送到同一個世界的其他區域時，true 是開著的畫面、游標與合成格的物品都照原版保留；false 與 Folia 相同，傳送前一律關閉，不通知外掛與用戶端。auto 平常是 true；從 CanvasMC 換過來時照它的做法，傳送到還沒載入的遠處之前關閉，並通知外掛與用戶端。"),

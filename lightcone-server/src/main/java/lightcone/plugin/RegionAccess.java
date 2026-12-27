@@ -59,6 +59,7 @@ public final class RegionAccess {
         context.home = region;
         context.inUnit = true;
         context.missedGoals = false;
+        context.midwayWait = NativeAccess.MIDWAY_WAIT_NANOS;
         return true;
     }
 
@@ -113,6 +114,12 @@ public final class RegionAccess {
     }
 
     static void release(final PluginContext context) {
+        if (context.missed != null) {
+            MidwayWaits.settle(context);
+        }
+        if (context.idle != null) {
+            Entrance.settle(context);
+        }
         context.lent = false;
         context.gaveUp = false;
         context.gaveUpAt = null;
