@@ -11,14 +11,13 @@ Content-Transfer-Encoding: 8bit
 
 沒有外掛監聽時，物品消失、物品合併與挖掘進度的事件本來就不會被取消，也不會改結果。改成不建立這些事件。
 
-這是結果相同的最佳化，預設開啟。碰撞結果、交點、移動檢查與沒有人取消的事件本來就不會換成別的結果，所以沒有另外的開關。
-
+這是結果相同的最佳化，預設開啟。關閉 entities.block-steps 時，碰撞、交點與移動檢查走回原本的程式。關閉 plugins.skip-unheard-events 時，事件照常觸發。
 
 diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
-index a3b3aeaf2022f1454cbc640311984134e2ef3510..08698f5953131555b4837a14935c98d4c2e3e655 100644
+index b66567c65164300909c76f7fa9df767a1ee5851c..38ac284d81d12dad614444218b2430ea22d019c3 100644
 --- a/net/minecraft/server/level/ServerLevel.java
 +++ b/net/minecraft/server/level/ServerLevel.java
-@@ -1938,8 +1938,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -1939,8 +1939,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
          if (entity != null) {
              float progressFloat = Mth.clamp(progress, 0, 10) / 10.0f;
              org.bukkit.craftbukkit.block.CraftBlock bukkitBlock = org.bukkit.craftbukkit.block.CraftBlock.at(this, blockPos);

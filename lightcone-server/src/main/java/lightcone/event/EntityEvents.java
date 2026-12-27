@@ -32,7 +32,7 @@ public final class EntityEvents {
     private EntityEvents() {}
 
     private static boolean heard(final org.bukkit.event.HandlerList handlers) {
-        return handlers.getRegisteredListeners().length != 0;
+        return !lightcone.config.Optimizations.skipUnheardEvents() || handlers.getRegisteredListeners().length != 0;
     }
 
     /** 姿勢改變。這個事件不能取消，沒有人監聽時姿勢照樣改。 */
@@ -71,7 +71,7 @@ public final class EntityEvents {
     }
 
     /**
-     * 擊退。沒有人監聽時直接沿用原本的向量。
+     * 擊退。沒有人監聽時仍照原本的事件順序計算，最後一位才相同。
      *
      * @return 要套用的擊退；取消時是 null
      */
@@ -84,7 +84,10 @@ public final class EntityEvents {
         final Vec3 knockback
     ) {
         if (!knockbackHeard()) {
-            return knockback;
+            // 原本的事件會先把速度加上擊退，再減回速度。沒有人監聽時也照這個順序算，最後一位才相同。
+            final org.bukkit.util.Vector current = entity.getVelocity();
+            final org.bukkit.util.Vector applied = current.clone().add(org.bukkit.craftbukkit.util.CraftVector.toBukkit(knockback)).subtract(current);
+            return CraftVector.toVec3(applied);
         }
         final io.papermc.paper.event.entity.EntityKnockbackEvent event = CraftEventFactory.callEntityKnockbackEvent(entity, pusher, attacker, cause, force, knockback);
         return event.isCancelled() ? null : CraftVector.toVec3(event.getKnockback());

@@ -27,8 +27,14 @@ public final class FluidCollisions {
         }
         final float height = fluidState.getHeight(entity.level(), blockPos);
         final double x = blockPos.getX();
-        final double y = blockPos.getY();
         final double z = blockPos.getZ();
-        return entity.collidedWithShapeMovingFrom(from, to, x, y, z, x + 1.0, y + height, z + 1.0);
+        return entity.collidedWithShapeMovingFrom(from, to, x, blockPos.getY(), z, x + 1.0, top(blockPos.getY(), height), z + 1.0);
+    }
+
+    /**
+     * 液面上緣。和 {@code Fluid.getAABB} 相同，先用 int 加 float，再轉成 double。
+     */
+    public static double top(final int blockY, final float height) {
+        return blockY + height;
     }
 }

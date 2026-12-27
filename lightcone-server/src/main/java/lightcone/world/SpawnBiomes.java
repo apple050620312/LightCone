@@ -43,7 +43,7 @@ public final class SpawnBiomes {
     /** 這個位置的自然生怪設定。沒有開始清點時，直接照原本的方式查。 */
     public static MobSpawnSettings naturalSpawns(final ServerLevel level, final BlockPos pos) {
         final Cache cache = CACHE.get();
-        if (cache.level != level) {
+        if (!lightcone.config.Optimizations.spawnLookups() || cache.level != level) {
             return level.environmentAttributes().getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS, pos);
         }
         final int x = pos.getX();

@@ -74,7 +74,7 @@ public final class LightConeConfig {
     public record Plugins(boolean allowUnsupported, Set<String> nativePlugins, Set<String> queuedPlugins, boolean queueKnown, int slowWarningMillis, boolean partialSearches,
                           boolean sharedMainThread, boolean legacyScheduler, boolean directCalls, boolean suggestQueued, boolean borrowRegions, boolean paperTeleports, boolean paperOwnership, boolean stoppingAccess,
                           boolean asyncAccess, boolean adaptiveQueue,
-                          boolean foliaBrand, boolean worldMetadata, boolean defaultPermissions, boolean blockEntityCount, boolean ownedChunkCallbacks, int syncTaskLimitMillis, boolean regionTurns, boolean canvasApi, boolean blockStateSnapshots) {}
+                          boolean foliaBrand, boolean worldMetadata, boolean defaultPermissions, boolean blockEntityCount, boolean ownedChunkCallbacks, int syncTaskLimitMillis, boolean regionTurns, boolean canvasApi, boolean blockStateSnapshots, boolean skipUnheardEvents) {}
 
     /**
      * 單一區域內的平行計算。
@@ -132,7 +132,8 @@ public final class LightConeConfig {
      * @param brainSteps 先用記憶的有無排除不可能開始的行為
      * @param poiSearch 搜尋床、工作站、鐘時使用固定範圍的表
      */
-    public record Entities(boolean sectionBoxes, boolean sensorSort, boolean targetSearch, boolean brainSteps, boolean poiSearch) {}
+    public record Entities(boolean sectionBoxes, boolean sensorSort, boolean targetSearch, boolean brainSteps, boolean poiSearch,
+                           boolean spawnLookups, boolean villageDistances, boolean blockSteps) {}
 
     /**
      * 時間。
@@ -197,7 +198,7 @@ public final class LightConeConfig {
      * @param lenientKeepalive 連線確認的回應順序不對、重複或晚到時不斷線
      * @param filterVelocity 只送用戶端用得到的速度封包
      */
-    public record Network(boolean lenientKeepalive, boolean filterVelocity) {}
+    public record Network(boolean lenientKeepalive, boolean filterVelocity, boolean reuseSignData, boolean compareSlotsFirst) {}
 
     /** Folia 不會觸發的事件。 */
     public record Events(boolean preLogin, boolean spawnLocation, boolean conversations, boolean syncChat) {}
@@ -299,7 +300,8 @@ public final class LightConeConfig {
             integer(yaml, "plugins.sync-task-limit-millis", 250, 0, 60_000, "所有外掛在同一個 tick 裡的同步工作（BukkitScheduler）合計最多做幾毫秒。超過時，這個 tick 有 100 件以上的外掛開始落後：剩下的延後到之後的 tick，用剩餘的時間分批做，好幾個外掛落後時輪流，並在主控台記錄。不到 100 件的外掛照樣當場做完，所以只有幾件很久的工作時仍會超過。做的時候其他區域仍要停住。落後的外掛做完一個 tick 才前進，它的延遲工作也跟著晚，計時器在每個時間用滿的 tick 最多少輪到一次；自己的工作順序不變，一般工作的件數也不變；不同外掛之間的先後可能改變。每個 tick 新增的工作長期比這個時間多時追不上，延後的件數會一直增加，沒有上限，要調高這個數字或設成 0。停止伺服器時會先做完，最多 30 秒。0 代表不限制，和 Paper 一樣當場做完，工作太多時所有玩家都會停住。"),
             bool(yaml, "plugins.region-turns", true, "外掛的同步工作停住所有區域之後，先讓每個區域各走完一個 tick，再開始下一個全域 tick。讓出的時間不會比停住的久，最多 1 秒。平常停住的時間很短，不會多等。關閉時全域 tick 照自己的時間表開始，外掛很重時區域可能一直走不完一個 tick，玩家會一直停住。"),
             bool(yaml, "plugins.canvas-api", true, "提供 CanvasMC 的外掛 API，plugin.yml 或 paper-plugin.yml 寫了 canvas-supported: true 的外掛也算標示支援區域執行緒。排隊執行的外掛看不到這些類別。關閉時和 Folia 相同，標示不算數，所有外掛都找不到這些類別。"),
-            blockStateSnapshots(yaml, canvas, announce)
+            blockStateSnapshots(yaml, canvas, announce),
+            bool(yaml, "plugins.skip-unheard-events", true, "沒有外掛在聽的事件就不觸發。事件沒有人聽時，結果和觸發後沒有外掛改變它相同。關閉時每個事件都照常觸發，和 Folia 相同。")
         );
         this.parallel = new Parallel(
             bool(yaml, "parallel.enabled", true, "把單一區域內的唯讀計算分給閒置的執行緒。"),
@@ -333,7 +335,10 @@ public final class LightConeConfig {
             bool(yaml, "entities.sensor-sort", true, "生物感測附近的實體時，每個實體只算一次距離再排序。結果與關閉時相同。"),
             bool(yaml, "entities.target-search", true, "生物找攻擊目標時，只對可能改變結果的對象檢查視線。結果與關閉時相同，只有一種例外：生物因為附近的玩家離開、換世界，或自己被外掛移走而暫停活動時，會沿用先前的視線結果，直到它再次查看那個對象；這段時間中間的方塊改變了，結果可能不同。"),
             bool(yaml, "entities.brain-steps", true, "村民這類生物每個 tick 會嘗試幾十種行為，先用記憶的有無排除不可能開始的。結果與關閉時相同。"),
-            bool(yaml, "entities.poi-search", true, "村民搜尋床、工作站與鐘時，用固定大小的表記錄找過的範圍。結果與關閉時相同。")
+            bool(yaml, "entities.poi-search", true, "村民搜尋床、工作站與鐘時，用固定大小的表記錄找過的範圍。結果與關閉時相同。"),
+            bool(yaml, "entities.spawn-lookups", true, "自然生怪同一輪裡，生態域、方塊、建築與生成表查過的位置直接重用。外掛改了世界就重新查。結果與關閉時相同。"),
+            bool(yaml, "entities.village-distances", true, "村莊距離沒有變動時，不重新傳遞。結果與關閉時相同。"),
+            bool(yaml, "entities.block-steps", true, "實體穿過方塊、碰撞與液體時，少建立中間的清單與範圍。結果與關閉時相同。")
         );
         this.time = new Time(
             bool(yaml, "time.clocks-catch-up", true, "伺服器落後時，日夜時鐘和遊戲時間補上相同的刻數。關閉時與 Folia 相同，日夜會越來越慢；流浪商人這類以整個世界計時的生物也會跟著變慢。")
@@ -370,7 +375,9 @@ public final class LightConeConfig {
             fromCanvas(yaml, "network.lenient-keepalive", "伺服器每秒向用戶端確認一次連線。true 是寬鬆的做法：回應的順序不對、重複或晚到都不斷線，連續 30 秒完全沒有有效的回應才斷線，適合網路不穩的玩家。false 和 Paper、Folia 相同，順序不對或認不得的回應會立刻斷線。auto 是照 CanvasMC 的 networking.purpur-alternative-keepalive，沒有它的設定檔時是 false。",
                 canvas, "networking.purpur-alternative-keepalive", false, false).announce("寬鬆的連線確認", announce),
             fromCanvas(yaml, "network.filter-velocity", "true 是定期同步實體時，只有掉落物、終界之眼、魷魚、界伏蚌飛彈與終界龍還會單獨送出速度，流量比較少。其他實體的位置照常同步，擊退、火球與剛出現時的速度也照送。false 和 Paper、Folia 相同，每種實體的速度都送。auto 是照 CanvasMC 的 networking.filter-velocity-packet，沒有它的設定檔時是 false。",
-                canvas, "networking.filter-velocity-packet", false, false).announce("只送用得到的速度封包", announce)
+                canvas, "networking.filter-velocity-packet", false, false).announce("只送用得到的速度封包", announce),
+            bool(yaml, "network.reuse-sign-data", true, "告示牌的文字沒有變時，重用上一次送給用戶端的資料。結果與關閉時相同。"),
+            bool(yaml, "network.compare-slots-first", true, "物品欄同步時，格子沒有變就不複製、也不通知。結果與關閉時相同。")
         );
         this.events = new Events(
             bool(yaml, "events.pre-login", true, "玩家登入時觸發舊的 PlayerPreLoginEvent。關閉時與 Folia 相同，不觸發；只用這個事件的封鎖名單或白名單外掛會失效，任何人都進得來。"),

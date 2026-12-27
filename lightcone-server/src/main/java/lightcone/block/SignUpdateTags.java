@@ -6,7 +6,7 @@ import net.minecraft.nbt.CompoundTag;
 import org.jspecify.annotations.Nullable;
 
 /**
- * 告示牌送給客戶端的更新資料。內容沒變時重用上一次的結果，每次仍交出一份複本。
+ * 告示牌送給用戶端的更新資料。內容沒變時重用上一次的結果，每次仍交出一份複本。
  *
  * <p>文字、上蠟、讀檔與元件套用都會清掉快取。外掛資料不是空的時候不快取，
  * 因為外掛可以直接改那份資料而不標記方塊已變更。交出的標籤和重新存檔相同。
@@ -24,7 +24,7 @@ public final class SignUpdateTags {
         final boolean persistentDataEmpty,
         final Supplier<CompoundTag> build
     ) {
-        if (!persistentDataEmpty) {
+        if (!persistentDataEmpty || !lightcone.config.Optimizations.reuseSignData()) {
             this.cached = null;
             return build.get();
         }

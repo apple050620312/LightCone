@@ -1,0 +1,468 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 27 Dec 2026 06:17:38 +0000
+Subject: [PATCH] Keep teleport movement checks, live physics listeners, and
+ original paths when switches are off
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+沒有外掛監聽 PlayerMoveEvent 時，傳送後的 justTeleported 檢查被一起略過，轉頭再走一步的位置和統計會和先前不同。改成沒有人監聽時仍做這項檢查，事件本身仍不建立。
+
+BlockPhysicsEvent 改看區域 tick 開始時的旗標，執行中才載入的外掛會漏掉同一個 tick 的事件。改成和其他事件一樣直接看處理函式清單。
+
+液面上緣改回 int 加 float。自然生怪在加入世界之後才清掉查詢快取，直接執行的外掛改了生態域也會重查。生成器若不是核心自己的類別，走它自己的 getMobsAt。擊退在沒有人監聽時仍照原本事件的順序計算。物品欄同步仍呼叫可以覆寫的方法。單段移動改回先做成清單。
+
+plugins.skip-unheard-events、entities.spawn-lookups、entities.village-distances、entities.block-steps、network.reuse-sign-data、network.compare-slots-first 預設開啟。關閉時走回原本的程式。
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 38ac284d81d12dad614444218b2430ea22d019c3..297de29c9e53ddc469c438e3aa8f9ce9d159ae00 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -1939,7 +1939,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+         if (entity != null) {
+             float progressFloat = Mth.clamp(progress, 0, 10) / 10.0f;
+             org.bukkit.craftbukkit.block.CraftBlock bukkitBlock = org.bukkit.craftbukkit.block.CraftBlock.at(this, blockPos);
+-            if (io.papermc.paper.event.block.BlockBreakProgressUpdateEvent.getHandlerList().getRegisteredListeners().length != 0) { // LightCone - 沒有外掛監聽時不建立事件
++            if (!lightcone.config.Optimizations.skipUnheardEvents() || io.papermc.paper.event.block.BlockBreakProgressUpdateEvent.getHandlerList().getRegisteredListeners().length != 0) { // LightCone - 沒有外掛監聽時不建立事件
+                 new io.papermc.paper.event.block.BlockBreakProgressUpdateEvent(bukkitBlock, progressFloat, entity.getBukkitEntity())
+                     .callEvent();
+             } // LightCone - 沒有外掛監聽時不建立事件
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index bb969b5d7692a6f5e8d1aa9e149b2cb06fc4deda..abcac4419c03154e6e6ad26d6a0fbd24d40d3e3a 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -760,9 +760,10 @@ public class ServerGamePacketListenerImpl
+                     this.lastYRot = targetYRot;
+                     this.lastXRot = targetXRot;
+ 
+-                    if (lightcone.event.EntityEvents.playerMoveHeard()) { // LightCone - 沒有外掛監聽時不建立事件
++                    if (lightcone.event.EntityEvents.playerMoveHeard() || this.justTeleported) { // LightCone - 沒有外掛監聽時不建立事件；剛傳送過的檢查仍要做
+                     org.bukkit.entity.Player player = this.getCraftPlayer();
+                     Location from = new Location(player.getWorld(), eventFromX, eventFromY, eventFromZ, eventFromYaw, eventFromPitch); // Get the Players previous Event location.
++                    if (lightcone.event.EntityEvents.playerMoveHeard()) { // LightCone - 沒有外掛監聽時不建立事件
+                     Location to = new Location(player.getWorld(), targetX, targetY, targetZ, targetYRot, targetXRot);
+                     Location oldTo = to.clone();
+                     PlayerMoveEvent event = new PlayerMoveEvent(player, from, to);
+@@ -782,6 +783,7 @@ public class ServerGamePacketListenerImpl
+                         lightcone.event.TravelEvents.redirect(this.player, event.getTo()); // LightCone - Canvas 的外掛 API // Folia - region threading
+                         return;
+                     }
++                    } // LightCone - 沒有外掛監聽時不建立事件
+ 
+                     // Check to see if the Players Location has some how changed during the call of the event.
+                     // This can happen due to a plugin teleporting the player instead of using .setTo()
+@@ -789,7 +791,7 @@ public class ServerGamePacketListenerImpl
+                         this.justTeleported = false;
+                         return;
+                     }
+-                    } // LightCone - 沒有外掛監聽時不建立事件
++                    } // LightCone - 剛傳送過的檢查仍要做
+                 }
+                 // CraftBukkit end
+                 this.player.level().getChunkSource().move(this.player);
+@@ -1876,9 +1878,10 @@ public class ServerGamePacketListenerImpl
+                         this.lastYRot = targetYRot;
+                         this.lastXRot = targetXRot;
+ 
+-                        if (lightcone.event.EntityEvents.playerMoveHeard()) { // LightCone - 沒有外掛監聽時不建立事件
++                        if (lightcone.event.EntityEvents.playerMoveHeard() || this.justTeleported) { // LightCone - 沒有外掛監聽時不建立事件；剛傳送過的檢查仍要做
+                         org.bukkit.entity.Player player = this.getCraftPlayer();
+                         Location from = new Location(player.getWorld(), eventFromX, eventFromY, eventFromZ, eventFromYaw, eventFromPitch); // Get the Players previous Event location.
++                        if (lightcone.event.EntityEvents.playerMoveHeard()) { // LightCone - 沒有外掛監聽時不建立事件
+                         Location to = new Location(player.getWorld(), targetX, targetY, targetZ, targetYRot, targetXRot);
+                         Location oldTo = to.clone();
+                         PlayerMoveEvent event = new PlayerMoveEvent(player, from, to);
+@@ -1898,6 +1901,7 @@ public class ServerGamePacketListenerImpl
+                             lightcone.event.TravelEvents.redirect(this.player, event.getTo()); // LightCone - Canvas 的外掛 API // Folia - region threading
+                             return;
+                         }
++                        } // LightCone - 沒有外掛監聽時不建立事件
+ 
+                         // Check to see if the Players Location has some how changed during the call of the event.
+                         // This can happen due to a plugin teleporting the player instead of using .setTo()
+@@ -1905,7 +1909,7 @@ public class ServerGamePacketListenerImpl
+                             this.justTeleported = false;
+                             return;
+                         }
+-                        } // LightCone - 沒有外掛監聽時不建立事件
++                        } // LightCone - 剛傳送過的檢查仍要做
+                     }
+                     // Paper end
+                     this.player.absSnapTo(targetX, targetY, targetZ, targetYRot, targetXRot);
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index b4c46ee92bf14fdbc71aa72e5a419e07e9cf261a..f71f8283bdb5e9f9b48a96702c94f64358d37d68 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -1576,42 +1576,7 @@ public abstract class Entity
+     }
+ 
+     public void applyEffectsFromBlocks(final Vec3 from, final Vec3 to) {
+-        if (!this.isAffectedByBlocks()) { // LightCone - 單段移動不必先做成清單
+-            return; // LightCone - 單段移動不必先做成清單
+-        } // LightCone - 單段移動不必先做成清單
+-        if (this.onGround()) { // LightCone - 單段移動不必先做成清單
+-            BlockPos effectPos = this.getOnPosLegacy(); // LightCone - 單段移動不必先做成清單
+-            BlockState effectState = this.level().getBlockState(effectPos); // LightCone - 單段移動不必先做成清單
+-            effectState.getBlock().stepOn(this.level(), effectPos, effectState, this); // LightCone - 單段移動不必先做成清單
+-            if (this.lightcone$leftRegion()) return; // LightCone - 處理函式把玩家傳走後就不可以再動他
+-        } // LightCone - 單段移動不必先做成清單
+-        boolean wasOnFire = this.isOnFire(); // LightCone - 單段移動不必先做成清單
+-        boolean wasFreezing = this.isFreezing(); // LightCone - 單段移動不必先做成清單
+-        int previousRemainingFireTicks = this.getRemainingFireTicks(); // LightCone - 單段移動不必先做成清單
+-        LongSet visitedBlocks = this.visitedBlocks; // LightCone - 單段移動不必先做成清單
+-        Vec3 delta = to.subtract(from); // LightCone - 單段移動不必先做成清單
+-        int maxMovementIterations = 16; // LightCone - 單段移動不必先做成清單
+-        if (delta.lengthSqr() > 256.0 && lightcone.handoff.HandoffConfig.ENABLED && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.level, from)) { // LightCone - 從別的區域過來的移動，出發點附近已經檢查過
+-            this.checkInsideBlocks(to, to, this.insideEffectCollector, visitedBlocks, 1); // LightCone - 單段移動不必先做成清單
+-        } else { // LightCone - 單段移動不必先做成清單
+-            maxMovementIterations -= this.checkInsideBlocks(from, to, this.insideEffectCollector, visitedBlocks, 16); // LightCone - 單段移動不必先做成清單
+-            if (maxMovementIterations <= 0) { // LightCone - 單段移動不必先做成清單
+-                this.checkInsideBlocks(to, to, this.insideEffectCollector, visitedBlocks, 1); // LightCone - 單段移動不必先做成清單
+-            } // LightCone - 單段移動不必先做成清單
+-        } // LightCone - 單段移動不必先做成清單
+-        visitedBlocks.clear(); // LightCone - 單段移動不必先做成清單
+-        this.insideEffectCollector.applyAndClear(this); // LightCone - 單段移動不必先做成清單
+-        if (this.lightcone$leftRegion()) return; // LightCone - 處理函式把玩家傳走後就不可以再動他
+-        if (this.isInRain()) { // LightCone - 單段移動不必先做成清單
+-            this.clearFire(); // LightCone - 單段移動不必先做成清單
+-        } // LightCone - 單段移動不必先做成清單
+-        if (wasOnFire && !this.isOnFire() || wasFreezing && !this.isFreezing()) { // LightCone - 單段移動不必先做成清單
+-            this.playEntityOnFireExtinguishedSound(); // LightCone - 單段移動不必先做成清單
+-        } // LightCone - 單段移動不必先做成清單
+-        boolean wasIgnitedThisTick = this.getRemainingFireTicks() > previousRemainingFireTicks; // LightCone - 單段移動不必先做成清單
+-        if (!this.level().isClientSide() && !this.isOnFire() && !wasIgnitedThisTick) { // LightCone - 單段移動不必先做成清單
+-            this.setRemainingFireTicks(-this.getFireImmuneTicks()); // LightCone - 單段移動不必先做成清單
+-        } // LightCone - 單段移動不必先做成清單
++        this.applyEffectsFromBlocks(List.of(new Entity.Movement(from, to)));
+     }
+ 
+     private void applyEffectsFromBlocks(final List<Entity.Movement> movements) {
+@@ -2039,8 +2004,12 @@ public abstract class Entity
+         boolean movedFar = from.distanceToSqr(to) > Mth.square(0.9999900000002526);
+         boolean debugEntityBlockIntersections = this.level instanceof ServerLevel serverLevel
+             && serverLevel.getServer().debugSubscribers().hasAnySubscriberFor(DebugSubscriptions.ENTITY_BLOCK_INTERSECTIONS);
++        final boolean lightcone$reuseStep = lightcone.config.Optimizations.blockSteps(); // LightCone - 關閉時走回原本的計數器
++        final AtomicInteger lightcone$iterations = lightcone$reuseStep ? null : new AtomicInteger(); // LightCone - 關閉時走回原本的計數器
+         final int lightcone$previousStep = this.lightcone$insideBlockStep; // LightCone - 檢查方塊時不再每次配置計數器
++        if (lightcone$reuseStep) { // LightCone - 檢查方塊時不再每次配置計數器
+         this.lightcone$insideBlockStep = 0; // LightCone - 檢查方塊時不再每次配置計數器
++        } // LightCone - 檢查方塊時不再每次配置計數器
+         try { // LightCone - 檢查方塊時不再每次配置計數器
+         BlockGetter.forEachBlockIntersectedBetween(
+             from,
+@@ -2060,7 +2029,11 @@ public abstract class Entity
+                     return false;
+                 }
+                 // Folia end - region threading
++                if (lightcone$reuseStep) { // LightCone - 檢查方塊時不再每次配置計數器
+                 this.lightcone$insideBlockStep = iteration; // LightCone - 檢查方塊時不再每次配置計數器
++                } else { // LightCone - 關閉時走回原本的計數器
++                    lightcone$iterations.set(iteration); // LightCone - 關閉時走回原本的計數器
++                } // LightCone - 關閉時走回原本的計數器
+                 BlockState state = this.level().getBlockState(blockIntersection);
+                 if (state.isAir()) {
+                     if (debugEntityBlockIntersections) {
+@@ -2071,7 +2044,7 @@ public abstract class Entity
+                 } else {
+                     VoxelShape intersectShape = state.getEntityInsideCollisionShape(this.level(), blockIntersection, this);
+                     boolean insideBlock = intersectShape == Shapes.block()
+-                        || this.collidedWithShapeMovingFrom(from, to, intersectShape.move(blockIntersection).toAabbs()); // LightCone - 方塊座標不必先包成向量
++                        || this.collidedWithShapeMovingFrom(from, to, (lightcone.config.Optimizations.blockSteps() ? intersectShape.move(blockIntersection) : intersectShape.move(new Vec3(blockIntersection))).toAabbs()); // LightCone - 方塊座標不必先包成向量
+                     boolean insideFluid = this.collidedWithFluid(state.getFluidState(), blockIntersection, from, to);
+                     if ((insideBlock || insideFluid) && visitedBlocks.add(blockIntersection.asLong())) {
+                         if (insideBlock) {
+@@ -2108,9 +2081,11 @@ public abstract class Entity
+                 }
+             }
+         );
+-        return this.lightcone$insideBlockStep + 1; // LightCone - 檢查方塊時不再每次配置計數器
++        return (lightcone$reuseStep ? this.lightcone$insideBlockStep : lightcone$iterations.get()) + 1; // LightCone - 檢查方塊時不再每次配置計數器
+         } finally { // LightCone - 檢查方塊時不再每次配置計數器
++            if (lightcone$reuseStep) { // LightCone - 檢查方塊時不再每次配置計數器
+             this.lightcone$insideBlockStep = lightcone$previousStep; // LightCone - 檢查方塊時不再每次配置計數器
++            } // LightCone - 檢查方塊時不再每次配置計數器
+         } // LightCone - 檢查方塊時不再每次配置計數器
+     }
+ 
+@@ -2128,6 +2103,10 @@ public abstract class Entity
+     }
+ 
+     public boolean collidedWithFluid(final FluidState fluidState, final BlockPos blockPos, final Vec3 from, final Vec3 to) {
++        if (!lightcone.config.Optimizations.blockSteps()) { // LightCone - 關閉時走回原本的液體盒子
++            AABB fluidAABB = fluidState.getAABB(this.level(), blockPos);
++            return fluidAABB != null && this.collidedWithShapeMovingFrom(from, to, List.of(fluidAABB));
++        }
+         return lightcone.entity.FluidCollisions.collided(this, fluidState, blockPos, from, to); // LightCone - 液體碰撞不必先建立盒子
+     }
+ 
+@@ -2140,12 +2119,18 @@ public abstract class Entity
+     public boolean collidedWithShapeMovingFrom(final Vec3 from, final Vec3 to, final List<AABB> aabbs) {
+         AABB boundingBoxAtFrom = this.makeBoundingBox(from);
+         Vec3 travelVector = to.subtract(from);
++        if (!lightcone.config.Optimizations.blockSteps()) { // LightCone - 關閉時走回原本的碰撞判斷
++            return boundingBoxAtFrom.collidedAlongVector(travelVector, aabbs);
++        }
+         return lightcone.entity.ShapeCollisions.collidedAlongVector(boundingBoxAtFrom, travelVector, aabbs); // LightCone - 只問有沒有碰到，不建立交點
+     }
+ 
+     public boolean collidedWithShapeMovingFrom(final Vec3 from, final Vec3 to, final AABB aabb) { // LightCone - 單一液體盒不必先做成清單
+         AABB boundingBoxAtFrom = this.makeBoundingBox(from); // LightCone - 單一液體盒不必先做成清單
+         Vec3 travelVector = to.subtract(from); // LightCone - 單一液體盒不必先做成清單
++        if (!lightcone.config.Optimizations.blockSteps()) { // LightCone - 關閉時走回原本的碰撞判斷
++            return boundingBoxAtFrom.collidedAlongVector(travelVector, List.of(aabb));
++        }
+         return lightcone.entity.ShapeCollisions.collidedAlongVector(boundingBoxAtFrom, travelVector, aabb); // LightCone - 單一液體盒不必先做成清單
+     } // LightCone - 單一液體盒不必先做成清單
+ 
+@@ -2638,7 +2623,7 @@ public abstract class Entity
+             if (!entity.noPhysics && !this.noPhysics) {
+                 if (this.level.paperConfig().collisions.onlyPlayersCollide && !(entity instanceof ServerPlayer || this instanceof ServerPlayer)) return; // Paper - Collision option for requiring a player participant
+                 // Paper start - Add EntityCollideWithEntity Event
+-                if (io.papermc.paper.event.entity.EntityCollideWithEntityEvent.getHandlerList().getRegisteredListeners().length != 0 &&
++                if ((!lightcone.config.Optimizations.skipUnheardEvents() || io.papermc.paper.event.entity.EntityCollideWithEntityEvent.getHandlerList().getRegisteredListeners().length != 0) &&
+                     !new io.papermc.paper.event.entity.EntityCollideWithEntityEvent(this.getBukkitEntity(), entity.getBukkitEntity()).callEvent()) return;
+                 // Paper end - Add EntityCollideWithEntity Event
+ 
+diff --git a/net/minecraft/world/entity/monster/Ghast.java b/net/minecraft/world/entity/monster/Ghast.java
+index e96000f39a29082ed2a0349ab098f981fa8e9f15..0d4f344ad496afe326a0aee198c45f3c6f5dec4d 100644
+--- a/net/minecraft/world/entity/monster/Ghast.java
++++ b/net/minecraft/world/entity/monster/Ghast.java
+@@ -270,7 +270,13 @@ public class Ghast extends Mob implements Enemy {
+             AABB aabb = this.mob.getBoundingBox();
+             AABB aabbAtDestination = aabb.move(travel);
+             if (this.careful) {
+-                if (!lightcone.world.BlockSteps.visitClosed(aabbAtDestination.inflate(1.0), pos -> this.blockTraversalPossible(this.mob.level(), null, null, pos, false, false))) { // LightCone - 找路時直接走訪方塊
++                if (!lightcone.config.Optimizations.blockSteps()) { // LightCone - 關閉時走回原本的走訪
++                    for (BlockPos pos : BlockPos.betweenClosed(aabbAtDestination.inflate(1.0))) {
++                        if (!this.blockTraversalPossible(this.mob.level(), null, null, pos, false, false)) {
++                            return false;
++                        }
++                    }
++                } else if (!lightcone.world.BlockSteps.visitClosed(aabbAtDestination.inflate(1.0), pos -> this.blockTraversalPossible(this.mob.level(), null, null, pos, false, false))) { // LightCone - 找路時直接走訪方塊
+                     return false;
+                 }
+             }
+@@ -302,7 +308,7 @@ public class Ghast extends Mob implements Enemy {
+ 
+             boolean preciseBlockCollisions = start != null && end != null;
+             boolean pathNoCollisions = preciseBlockCollisions
+-                ? !this.mob.collidedWithShapeMovingFrom(start, end, state.getCollisionShape(level, pos).move(pos).toAabbs()) // LightCone - 方塊座標不必先包成向量
++                ? !this.mob.collidedWithShapeMovingFrom(start, end, (lightcone.config.Optimizations.blockSteps() ? state.getCollisionShape(level, pos).move(pos) : state.getCollisionShape(level, pos).move(new Vec3(pos))).toAabbs()) // LightCone - 方塊座標不必先包成向量
+                 : state.getCollisionShape(level, pos).isEmpty();
+             if (!this.careful) {
+                 return pathNoCollisions;
+diff --git a/net/minecraft/world/entity/monster/cubemob/SulfurCube.java b/net/minecraft/world/entity/monster/cubemob/SulfurCube.java
+index e353601e99f38b6d486369be8317b06bc87bd9a0..1af1e7dac888b9148316a9f364bebeeaf6fa393f 100644
+--- a/net/minecraft/world/entity/monster/cubemob/SulfurCube.java
++++ b/net/minecraft/world/entity/monster/cubemob/SulfurCube.java
+@@ -839,7 +839,7 @@ public class SulfurCube extends AbstractCubeMob implements Bucketable, Shearable
+             double pusherTopPosition = pusherFeetPosition + pusher.getBbHeight();
+             if (cubeToPusher.horizontalDistance() < 1.3F && pusherFeetPosition <= sulfurCubeTopPosition && pusherTopPosition > sulfurCubeBottomPosition) {
+                 // Paper start - Add EntityCollideWithEntity Event
+-                if (io.papermc.paper.event.entity.EntityCollideWithEntityEvent.getHandlerList().getRegisteredListeners().length != 0 &&
++                if ((!lightcone.config.Optimizations.skipUnheardEvents() || io.papermc.paper.event.entity.EntityCollideWithEntityEvent.getHandlerList().getRegisteredListeners().length != 0) &&
+                     !new io.papermc.paper.event.entity.EntityCollideWithEntityEvent(this.getBukkitEntity(), pusher.getBukkitEntity()).callEvent()) return;
+                 // Paper end - Add EntityCollideWithEntity Event
+                 double knockback = Math.max(0.0, 1.0 - this.getAttributeValue(Attributes.KNOCKBACK_RESISTANCE));
+diff --git a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
+index 77fa4b1eb233f6c96b8ae8da10184496b43bae6c..ffe7a469c166c24be1610cd71eb5f7c2f388328b 100644
+--- a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
++++ b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
+@@ -566,7 +566,7 @@ public abstract class AbstractMinecart extends VehicleEntity {
+                 if (!this.level().paperConfig().collisions.allowVehicleCollisions && this.level().paperConfig().collisions.onlyPlayersCollide && !(entity instanceof Player)) return; // Paper - Collision option for requiring a player participant
+                 if (!this.hasPassenger(entity)) {
+                     // Paper start - Collision Events
+-                    if (io.papermc.paper.event.entity.EntityCollideWithEntityEvent.getHandlerList().getRegisteredListeners().length != 0 &&
++                    if ((!lightcone.config.Optimizations.skipUnheardEvents() || io.papermc.paper.event.entity.EntityCollideWithEntityEvent.getHandlerList().getRegisteredListeners().length != 0) &&
+                             !new io.papermc.paper.event.entity.EntityCollideWithEntityEvent(this.getBukkitEntity(), entity.getBukkitEntity()).callEvent()) return;
+ 
+                     if (!lightcone.event.EntityEvents.vehicleHitsEntity(this, entity)) return; // LightCone - 沒有外掛監聽時不建立事件
+diff --git a/net/minecraft/world/inventory/AbstractContainerMenu.java b/net/minecraft/world/inventory/AbstractContainerMenu.java
+index 7267dab5ad5fca355768d167a481151f269592d0..df5ae72444af6cb7c6f6cdc1e908564d4cbae240 100644
+--- a/net/minecraft/world/inventory/AbstractContainerMenu.java
++++ b/net/minecraft/world/inventory/AbstractContainerMenu.java
+@@ -316,18 +316,13 @@ public abstract class AbstractContainerMenu {
+         for (int i = 0; i < this.slots.size(); i++) {
+             ItemStack current = this.slots.get(i).getItem();
+             // LightCone start - 沒變的格子不先複製
+-            // 先通知監聽者，再比對送給客戶端的格子，順序和先前相同
+-            final boolean localChanged = !ItemStack.matches(this.lastSlots.get(i), current);
+-            Supplier<ItemStack> currentCopy = localChanged ? Suppliers.memoize(current::copy) : null;
+-            if (localChanged) {
+-                this.triggerSlotListeners(i, current, currentCopy);
+-            }
+-            if (!this.suppressRemoteUpdates && !this.remoteSlots.get(i).matches(current)) {
+-                if (currentCopy == null) {
+-                    currentCopy = Suppliers.memoize(current::copy);
+-                }
+-                this.synchronizeSlotToRemote(i, current, currentCopy, true);
+-            }
++            // 仍呼叫可以覆寫的方法，子類別才收得到每一次同步
++            final boolean compareFirst = lightcone.config.Optimizations.compareSlotsFirst();
++            final boolean localChanged = !compareFirst || !ItemStack.matches(this.lastSlots.get(i), current);
++            final boolean remoteChanged = !compareFirst || !this.suppressRemoteUpdates && !this.remoteSlots.get(i).matches(current);
++            Supplier<ItemStack> currentCopy = localChanged || remoteChanged ? Suppliers.memoize(current::copy) : current::copy;
++            this.triggerSlotListeners(i, current, currentCopy);
++            this.synchronizeSlotToRemote(i, current, currentCopy);
+             // LightCone end - 沒變的格子不先複製
+         }
+ 
+@@ -389,13 +384,9 @@ public abstract class AbstractContainerMenu {
+     }
+ 
+     public void synchronizeSlotToRemote(final int i, final ItemStack current, final Supplier<ItemStack> currentCopy) {
+-        this.synchronizeSlotToRemote(i, current, currentCopy, false); // LightCone - 沒變的格子不先複製
+-    }
+-
+-    private void synchronizeSlotToRemote(final int i, final ItemStack current, final Supplier<ItemStack> currentCopy, final boolean alreadyChecked) { // LightCone - 沒變的格子不先複製
+         if (!this.suppressRemoteUpdates) {
+             RemoteSlot remoteExpected = this.remoteSlots.get(i);
+-            if (alreadyChecked || !remoteExpected.matches(current)) { // LightCone - 沒變的格子不先複製
++            if (!remoteExpected.matches(current)) {
+                 remoteExpected.force(current);
+                 if (this.synchronizer != null) {
+                     this.synchronizer.sendSlotChange(this, i, currentCopy.get());
+diff --git a/net/minecraft/world/level/BlockGetter.java b/net/minecraft/world/level/BlockGetter.java
+index 0e00f926824307cf114e883b6f3629bfb772c7b4..ba56dcfb317909ff9a009e078d072d48bfc30ba6 100644
+--- a/net/minecraft/world/level/BlockGetter.java
++++ b/net/minecraft/world/level/BlockGetter.java
+@@ -209,11 +209,26 @@ public interface BlockGetter extends LevelHeightAccessor {
+     static boolean forEachBlockIntersectedBetween(final Vec3 from, final Vec3 to, final AABB aabbAtTarget, final BlockGetter.BlockStepVisitor visitor) {
+         Vec3 travel = to.subtract(from);
+         if (travel.lengthSqr() < Mth.square(1.0E-5F)) {
++            if (!lightcone.config.Optimizations.blockSteps()) { // LightCone - 關閉時走回原本的走訪
++                for (BlockPos blockPos : BlockPos.betweenClosed(aabbAtTarget)) {
++                    if (!visitor.visit(blockPos, 0)) {
++                        return false;
++                    }
++                }
++                return true;
++            }
+             return lightcone.world.BlockSteps.visitClosed(aabbAtTarget, blockPos -> visitor.visit(blockPos, 0)); // LightCone - 幾乎沒移動時直接走訪方塊
+         } else {
+             LongSet visitedBlocks = new LongOpenHashSet();
+ 
+-            if (!lightcone.world.BlockSteps.visitCorners(aabbAtTarget.move(travel.scale(-1.0)), travel, blockPos -> { // LightCone - 移動時直接走訪方塊
++            if (!lightcone.config.Optimizations.blockSteps()) { // LightCone - 關閉時走回原本的走訪
++                for (BlockPos blockPos : BlockPos.betweenCornersInDirection(aabbAtTarget.move(travel.scale(-1.0)), travel)) {
++                    if (!visitor.visit(blockPos, 0)) {
++                        return false;
++                    }
++                    visitedBlocks.add(blockPos.asLong());
++                }
++            } else if (!lightcone.world.BlockSteps.visitCorners(aabbAtTarget.move(travel.scale(-1.0)), travel, blockPos -> { // LightCone - 移動時直接走訪方塊
+                 if (!visitor.visit(blockPos, 0)) {
+                     return false;
+                 }
+@@ -229,7 +244,13 @@ public interface BlockGetter extends LevelHeightAccessor {
+                 return false;
+             }
+ 
+-            if (!lightcone.world.BlockSteps.visitCorners(aabbAtTarget, travel, blockPos -> { // LightCone - 移動時直接走訪方塊
++            if (!lightcone.config.Optimizations.blockSteps()) { // LightCone - 關閉時走回原本的走訪
++                for (BlockPos blockPos : BlockPos.betweenCornersInDirection(aabbAtTarget, travel)) {
++                    if (visitedBlocks.add(blockPos.asLong()) && !visitor.visit(blockPos, iterations + 1)) {
++                        return false;
++                    }
++                }
++            } else if (!lightcone.world.BlockSteps.visitCorners(aabbAtTarget, travel, blockPos -> { // LightCone - 移動時直接走訪方塊
+                 return !(visitedBlocks.add(blockPos.asLong()) && !visitor.visit(blockPos, iterations + 1));
+             })) {
+                 return false;
+@@ -284,16 +305,31 @@ public interface BlockGetter extends LevelHeightAccessor {
+                 tZ += tDeltaZ;
+             }
+ 
+-            Vec3 hitPoint = lightcone.world.TravelClips.hit( // LightCone - 交點不必包成 Optional
+-                cornerVisitedBlockX,
+-                cornerVisitedBlockY,
+-                cornerVisitedBlockZ,
+-                cornerVisitedBlockX + 1,
+-                cornerVisitedBlockY + 1,
+-                cornerVisitedBlockZ + 1,
+-                fromCorner,
+-                toCorner
+-            );
++            Vec3 hitPoint;
++            if (!lightcone.config.Optimizations.blockSteps()) { // LightCone - 關閉時走回原本的交點
++                Optional<Vec3> hitPointOpt = AABB.clip(
++                    cornerVisitedBlockX,
++                    cornerVisitedBlockY,
++                    cornerVisitedBlockZ,
++                    cornerVisitedBlockX + 1,
++                    cornerVisitedBlockY + 1,
++                    cornerVisitedBlockZ + 1,
++                    fromCorner,
++                    toCorner
++                );
++                hitPoint = hitPointOpt.orElse(null);
++            } else {
++                hitPoint = lightcone.world.TravelClips.hit( // LightCone - 交點不必包成 Optional
++                    cornerVisitedBlockX,
++                    cornerVisitedBlockY,
++                    cornerVisitedBlockZ,
++                    cornerVisitedBlockX + 1,
++                    cornerVisitedBlockY + 1,
++                    cornerVisitedBlockZ + 1,
++                    fromCorner,
++                    toCorner
++                );
++            }
+             if (hitPoint != null) {
+                 iterations++;
+ 
+@@ -305,7 +341,15 @@ public interface BlockGetter extends LevelHeightAccessor {
+                 int oppositeCornerZ = Mth.floor(cornerHitZ - boxSizeZ * cornerDir.getZ());
+                 int currentIteration = iterations;
+ 
+-                if (!lightcone.world.BlockSteps.visitCorners( // LightCone - 移動時直接走訪方塊
++                if (!lightcone.config.Optimizations.blockSteps()) { // LightCone - 關閉時走回原本的走訪
++                    for (BlockPos pos : BlockPos.betweenCornersInDirection(
++                        cornerVisitedBlockX, cornerVisitedBlockY, cornerVisitedBlockZ, oppositeCornerX, oppositeCornerY, oppositeCornerZ, deltaMove
++                    )) {
++                        if (visitedBlocks.add(pos.asLong()) && !visitor.visit(pos, currentIteration)) {
++                            return -1;
++                        }
++                    }
++                } else if (!lightcone.world.BlockSteps.visitCorners( // LightCone - 移動時直接走訪方塊
+                     cornerVisitedBlockX, cornerVisitedBlockY, cornerVisitedBlockZ, oppositeCornerX, oppositeCornerY, oppositeCornerZ, deltaMove, pos -> {
+                         if (visitedBlocks.add(pos.asLong()) && !visitor.visit(pos, currentIteration)) {
+                             return false;
+diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world/level/NaturalSpawner.java
+index 3f608111e9311dac51a336b329e3bf092603aac2..0a05dcc0af45950e97001190d641a853f9d2799a 100644
+--- a/net/minecraft/world/level/NaturalSpawner.java
++++ b/net/minecraft/world/level/NaturalSpawner.java
+@@ -350,10 +350,10 @@ public final class NaturalSpawner {
+                                     groupData = mob.finalizeSpawn(
+                                         level, level.getCurrentDifficultyAt(mob.blockPosition()), EntitySpawnReason.NATURAL, groupData
+                                     );
+-                                    if (lightcone.plugin.PluginTiers.hasQueued()) lightcone.world.SpawnPass.pluginRan(); // LightCone - 外掛可能改過世界，下一格重新查
+                                     // CraftBukkit start
+                                     // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
+                                     level.addFreshEntityWithPassengers(mob, (mob instanceof net.minecraft.world.entity.animal.feline.Ocelot && !((org.bukkit.entity.Ageable) mob.getBukkitEntity()).isAdult()) ? org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.OCELOT_BABY : org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL);
++                                    lightcone.world.SpawnPass.pluginRan(); // LightCone - 生成事件可能改過世界，下一格重新查
+                                     if (!mob.isRemoved()) {
+                                         clusterSize++;
+                                         groupSize++;
+@@ -590,6 +590,7 @@ public final class NaturalSpawner {
+                                             level, level.getCurrentDifficultyAt(mob.blockPosition()), EntitySpawnReason.CHUNK_GENERATION, groupSpawnData
+                                         );
+                                         level.addFreshEntityWithPassengers(mob, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CHUNK_GEN); // CraftBukkit
++                                        lightcone.world.SpawnPass.pluginRan(); // LightCone - 生成事件可能改過世界，下一格重新查
+                                         success = true;
+                                     }
+                                 }
+diff --git a/net/minecraft/world/level/redstone/NeighborUpdater.java b/net/minecraft/world/level/redstone/NeighborUpdater.java
+index a16b91b88f0f6eb06607458a342f9f551218ff37..a0885bd90241c376b876417b8796efa4fa34721a 100644
+--- a/net/minecraft/world/level/redstone/NeighborUpdater.java
++++ b/net/minecraft/world/level/redstone/NeighborUpdater.java
+@@ -92,7 +92,7 @@ public interface NeighborUpdater {
+         // LightCone end - 等待過就用目前的方塊，不可以用等待前讀到的狀態
+         try {
+             // CraftBukkit start
+-            if (level.getCurrentWorldData().hasPhysicsEvent) { // LightCone - 沒有外掛監聽時不建立事件 // Paper - BlockPhysicsEvent
++            if (lightcone.event.BlockEvents.physicsHeard()) { // LightCone - 沒有外掛監聽時不建立事件；直接看處理函式清單 // Paper - BlockPhysicsEvent
+                 org.bukkit.event.block.BlockPhysicsEvent event = new org.bukkit.event.block.BlockPhysicsEvent(org.bukkit.craftbukkit.block.CraftBlock.at(level, pos), state.asBlockData(), org.bukkit.craftbukkit.block.CraftBlock.at(level, sourcePos)); // Paper - Add source block to BlockPhysicsEvent
+                 level.getCraftServer().getPluginManager().callEvent(event);
+ 

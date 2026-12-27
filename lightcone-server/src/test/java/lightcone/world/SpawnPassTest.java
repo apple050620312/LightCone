@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** 生怪查詢用的區塊座標必須和原本的建築參照、已載入區塊判斷相同。 */
+/** 生怪查詢用的區塊判斷必須走 SpawnPass 自己的方法，不能另寫一份。 */
 class SpawnPassTest {
 
     @Test
@@ -22,17 +22,19 @@ class SpawnPassTest {
     }
 
     @Test
-    void chunkContainsOnlyItsOwnBlocks() {
+    void spawnPassContainsOnlyTheChunkBlocks() {
         final ChunkPos chunk = new ChunkPos(2, -3);
-        assertTrue(contains(chunk, new BlockPos(32, 70, -48)));
-        assertTrue(contains(chunk, new BlockPos(47, -10, -33)));
-        assertFalse(contains(chunk, new BlockPos(31, 70, -48)));
-        assertFalse(contains(chunk, new BlockPos(48, 70, -48)));
-        assertFalse(contains(chunk, new BlockPos(32, 70, -49)));
-        assertFalse(contains(chunk, new BlockPos(32, 70, -32)));
+        assertTrue(SpawnPass.contains(chunk, new BlockPos(32, 70, -48)));
+        assertTrue(SpawnPass.contains(chunk, new BlockPos(47, -10, -33)));
+        assertFalse(SpawnPass.contains(chunk, new BlockPos(31, 70, -48)));
+        assertFalse(SpawnPass.contains(chunk, new BlockPos(48, 70, -48)));
+        assertFalse(SpawnPass.contains(chunk, new BlockPos(32, 70, -49)));
+        assertFalse(SpawnPass.contains(chunk, new BlockPos(32, 70, -32)));
     }
 
-    private static boolean contains(final ChunkPos chunk, final BlockPos pos) {
-        return chunk.x() == pos.getX() >> 4 && chunk.z() == pos.getZ() >> 4;
+    @Test
+    void pluginRanForgetsTheCurrentPass() {
+        SpawnPass.pluginRan();
+        SpawnPass.end();
     }
 }

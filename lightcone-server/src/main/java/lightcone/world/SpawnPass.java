@@ -39,8 +39,13 @@ public final class SpawnPass {
     /** 開始這一輪清點與生怪。 */
     public static void begin(final ServerLevel level) {
         final State state = STATE.get();
-        state.level = level;
         state.clearLookups();
+        if (!lightcone.config.Optimizations.spawnLookups()) {
+            state.level = null;
+            SpawnBiomes.end();
+            return;
+        }
+        state.level = level;
         SpawnBiomes.begin(level);
     }
 
@@ -66,7 +71,7 @@ public final class SpawnPass {
     /** 這個位置的生態域，和 {@code level.getBiome(pos)} 相同。 */
     public static Holder<Biome> biome(final ServerLevel level, final BlockPos pos) {
         final State state = STATE.get();
-        if (state.level != level) {
+        if (!lightcone.config.Optimizations.spawnLookups() || state.level != level) {
             return level.getBiome(pos);
         }
         final int x = pos.getX();
@@ -89,10 +94,13 @@ public final class SpawnPass {
      * 起點在這個已載入區塊裡，而且沒有人在暫存樹木方塊時，直接讀這個區塊。
      */
     public static @Nullable BlockState startState(final ServerLevel level, final ChunkAccess chunk, final BlockPos pos) {
+        if (!lightcone.config.Optimizations.spawnLookups()) {
+            return level.getBlockStateIfLoadedAndInBounds(pos);
+        }
         if (!level.getWorldBorder().isWithinBounds(pos)) {
             return null;
         }
-        if (capturing(level) || STATE.get().level != level || !contains(chunk, pos)) {
+        if (capturing(level) || STATE.get().level != level || !contains(chunk.getPos(), pos)) {
             return level.getBlockStateIfLoaded(pos);
         }
         if (level.isOutsideBuildHeight(pos)) {
@@ -103,10 +111,13 @@ public final class SpawnPass {
 
     /** 和 {@code isLoadedAndInBounds} 相同。位置在這個已載入區塊裡時，只再檢查世界邊界。 */
     public static boolean loadedAndInBounds(final ServerLevel level, final ChunkAccess chunk, final BlockPos pos) {
+        if (!lightcone.config.Optimizations.spawnLookups()) {
+            return level.isLoadedAndInBounds(pos);
+        }
         if (!level.getWorldBorder().isWithinBounds(pos)) {
             return false;
         }
-        if (STATE.get().level == level && contains(chunk, pos)) {
+        if (lightcone.config.Optimizations.spawnLookups() && STATE.get().level == level && contains(chunk.getPos(), pos)) {
             return true;
         }
         return level.getChunkIfLoadedImmediately(pos.getX() >> 4, pos.getZ() >> 4) != null;
@@ -115,6 +126,9 @@ public final class SpawnPass {
     /** 和原本的區塊判斷相同：位置在目前區塊裡，或那個區塊可以生怪。 */
     public static boolean sameChunkOrSpawnable(final ServerLevel level, final ChunkAccess chunk, final BlockPos pos) {
         final ChunkPos chunkPos = ChunkPos.containing(pos);
+        if (!lightcone.config.Optimizations.spawnLookups()) {
+            return java.util.Objects.equals(chunkPos, chunk.getPos()) || level.canSpawnEntitiesInChunk(chunkPos);
+        }
         return chunkPos.equals(chunk.getPos()) || level.canSpawnEntitiesInChunk(chunkPos);
     }
 
@@ -131,6 +145,9 @@ public final class SpawnPass {
     ) {
         if (NaturalSpawner.isInNetherFortressBounds(pos, level, category, structureManager)) {
             return net.minecraft.world.level.levelgen.structure.structures.NetherFortressStructure.FORTRESS_ENEMIES;
+        }
+        if (!lightcone.config.Optimizations.spawnLookups() || !coreGenerator(generator)) {
+            return generator.getMobsAt(level, structureManager, category, pos);
         }
         final Map<Structure, LongSet> references = references(level, pos);
         if (references == null) {
@@ -180,8 +197,16 @@ public final class SpawnPass {
         return references;
     }
 
-    private static boolean contains(final ChunkAccess chunk, final BlockPos pos) {
-        return chunk.getPos().x() == pos.getX() >> 4 && chunk.getPos().z() == pos.getZ() >> 4;
+    static boolean contains(final ChunkPos chunk, final BlockPos pos) {
+        return chunk.x() == pos.getX() >> 4 && chunk.z() == pos.getZ() >> 4;
+    }
+
+    /** 核心自己的生成器沒有覆寫生怪清單。外掛或資料包換過的生成器要走它自己的方法。 */
+    static boolean coreGenerator(final ChunkGenerator generator) {
+        final Class<?> type = generator.getClass();
+        return type == net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator.class
+            || type == net.minecraft.world.level.levelgen.FlatLevelSource.class
+            || type == net.minecraft.world.level.levelgen.DebugLevelSource.class;
     }
 
     private static boolean capturing(final ServerLevel level) {

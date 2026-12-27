@@ -9,8 +9,7 @@ Content-Transfer-Encoding: 8bit
 
 每個 tick 自然生怪時，每一次嘗試都會重查生態域、生怪設定、方塊與建築參照。建築參照原本每次都走區塊備援查詢，而且每次都再包一層對照表。改成這一輪清點與生怪期間，同一格重用生態域與生怪設定，位置在目前這個已載入區塊裡時直接讀方塊與載入狀態，已載入區塊的建築參照也重用。外掛跑過之後丟掉這些結果，下一格重新查。生怪位置、亂數、事件與取消結果都和先前相同。
 
-這是結果相同的最佳化，預設開啟。查到的生態域、方塊、建築參照與生怪清單本來就不會換成別的結果，所以沒有另外的開關。
-
+這是結果相同的最佳化，預設開啟。關閉 entities.spawn-lookups 時，生怪照原本的方式查。
 
 diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
 index 150eaae978995d3a9bf3041eef4c47df7ff5a017..0c0712beb07e1937141c74f5a7c9181c512897ca 100644

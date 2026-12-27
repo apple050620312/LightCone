@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 27 Dec 2026 06:17:38 +0000
+Subject: [PATCH] Fail spawn when the entity was removed even if no plugin
+ listened
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+沒有外掛監聽生成事件時，等待期間被移走的實體仍會被當成加入成功。原本只要實體已被移除就失敗。改成不論有沒有觸發事件，實體已被移除就失敗。
+
+關閉 plugins.skip-unheard-events 時，事件照常觸發，這項判斷的結果和先前相同。
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java b/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java
+index 3e4d85b4040034d7913526e4ca22b382d0ddc55f..e448a569ada377ec0e0c2e9d905427cc8a7af40f 100644
+--- a/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java
++++ b/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java
+@@ -759,7 +759,7 @@ public class CraftEventFactory {
+             if (lightcone.event.SpawnEvents.entitySpawnHeard()) event = callEntitySpawnEvent(entity); // LightCone - 沒有外掛監聽時不建立事件
+         }
+ 
+-        if (event != null && (event.isCancelled() || entity.isRemoved())) {
++        if ((event != null && event.isCancelled()) || entity.isRemoved()) { // LightCone - 沒有觸發事件時，等待期間被移走的實體仍要失敗
+             Entity vehicle = entity.getVehicle();
+             if (vehicle != null) {
+                 vehicle.discard(null); // Add Bukkit remove cause

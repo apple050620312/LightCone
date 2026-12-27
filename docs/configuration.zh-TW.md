@@ -70,6 +70,7 @@
 | `folia-brand` | `true` | 外掛詢問伺服器是否和 Folia 相容時回答是，這類外掛才會使用支援多區域的寫法。關閉時不承認，和沿用 Folia 但改了名稱的伺服器相同。 |
 | `canvas-api` | `true` | 提供 [CanvasMC 的外掛 API](compatibility.zh-TW.md#canvasmc-的外掛-api)，標示 `canvas-supported: true` 的外掛也算標示支援區域執行緒。標示支援的外掛可以在啟動時與全域排程裡建立世界。排隊的外掛看不到這些類別。關閉時與 Folia 相同，標示不算數，所有外掛都找不到這些類別。 |
 | `block-state-snapshots` | `auto` | 外掛用 `getState()` 讀取箱子、告示牌、生怪磚這類方塊時，`true` 是給副本，和 Paper、Folia 相同，外掛改完要呼叫 `update()` 才會生效；`false` 是直接給世界裡的那一個，和 CanvasMC 的預設相同，改了立刻生效。`auto` 是照 CanvasMC 的 `config/canvas-server.yml`，沒有那個檔案時給副本。 |
+| `skip-unheard-events` | `true` | 沒有外掛在聽的事件就不觸發。事件沒有人聽時，結果和觸發後沒有外掛改變它相同。關閉時每個事件都照常觸發，和 Folia 相同。 |
 | `world-metadata` | `true` | 外掛可以在任何執行緒讀寫世界的 metadata。關閉時與 Folia 相同，只有全域區域可以，在玩家或方塊的事件裡使用會丟出例外。 |
 | `default-permissions` | `true` | 外掛宣告為所有人都有的權限，也登記給一般玩家。關閉時與 Folia 相同，執行中才加入的這類權限只登記給管理員，一般玩家收不到它的子權限。 |
 | `block-entity-count` | `true` | 外掛可以查詢世界裡會執行的方塊實體（熔爐、漏斗等）數量，結果是接近的數字。關閉時與 Folia 相同，查詢會丟出例外。 |
@@ -145,6 +146,9 @@
 | `target-search` | `true` | 生物找攻擊目標時，只對可能改變結果的對象檢查視線。結果與關閉時相同，只有一種例外：生物因為附近的玩家離開、換世界，或自己被外掛移走而暫停活動時，會沿用先前的視線結果，直到它再次查看那個對象；這段時間中間的方塊改變了，結果可能不同。 |
 | `brain-steps` | `true` | 村民這類生物每個 tick 會嘗試幾十種行為，先用記憶的有無排除不可能開始的。結果與關閉時相同。 |
 | `poi-search` | `true` | 村民搜尋床、工作站與鐘時，用固定大小的表記錄找過的範圍。結果與關閉時相同。 |
+| `spawn-lookups` | `true` | 自然生怪同一輪裡，生態域、方塊、建築與生成表查過的位置直接重用。外掛改了世界就重新查。結果與關閉時相同。 |
+| `village-distances` | `true` | 村莊距離沒有變動時，不重新傳遞。結果與關閉時相同。 |
+| `block-steps` | `true` | 實體穿過方塊、碰撞與液體時，少建立中間的清單與範圍。結果與關閉時相同。 |
 
 ## 記憶體
 
@@ -178,6 +182,8 @@
 | --- | --- | --- |
 | `lenient-keepalive` | `auto` | 伺服器每秒向用戶端確認一次連線。`true` 是寬鬆的做法：回應的順序不對、重複或晚到都不斷線，連續 30 秒完全沒有有效的回應才斷線，適合網路不穩的玩家。`false` 和 Paper、Folia 相同，順序不對或認不得的回應會立刻斷線。`auto` 是照 CanvasMC 的 `networking.purpur-alternative-keepalive`，沒有它的設定檔時是 `false`。 |
 | `filter-velocity` | `auto` | `true` 是定期同步實體時，只有掉落物、終界之眼、魷魚、界伏蚌飛彈與終界龍還會單獨送出速度，流量比較少。其他實體的位置照常同步，擊退、火球與剛出現時的速度也照送。`false` 和 Paper、Folia 相同，每種實體的速度都送。`auto` 是照 CanvasMC 的 `networking.filter-velocity-packet`，沒有它的設定檔時是 `false`。 |
+| `reuse-sign-data` | `true` | 告示牌的文字沒有變時，重用上一次送給用戶端的資料。結果與關閉時相同。 |
+| `compare-slots-first` | `true` | 物品欄同步時，格子沒有變就不複製、也不通知。結果與關閉時相同。 |
 
 ## 伺服器管理協定
 

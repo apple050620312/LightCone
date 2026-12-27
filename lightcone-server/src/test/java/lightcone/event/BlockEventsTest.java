@@ -30,6 +30,7 @@ class BlockEventsTest {
     @Test
     void noListenerMeansPhysicsEventIsNotHeard() {
         assertEquals(0, BlockPhysicsEvent.getHandlerList().getRegisteredListeners().length);
+        assertFalse(BlockEvents.physicsHeard());
     }
 
     @Test

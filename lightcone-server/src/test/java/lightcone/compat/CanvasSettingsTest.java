@@ -132,7 +132,7 @@ class CanvasSettingsTest {
 
     private void assertNetwork(final boolean lenientKeepalive, final boolean filterVelocity) throws IOException {
         this.load();
-        assertEquals(new LightConeConfig.Network(lenientKeepalive, filterVelocity), LightConeConfig.get().network);
+        assertEquals(new LightConeConfig.Network(lenientKeepalive, filterVelocity, true, true), LightConeConfig.get().network);
     }
 
     /** 每次載入都確認 CanvasMC 的檔案沒有被動過。 */

@@ -70,6 +70,7 @@ Under `plugins` in the file.
 | `folia-brand` | `true` | Answers yes when a plugin asks whether the server is compatible with Folia. Only then do such plugins use code that supports multiple regions. When off, the answer is no, the same as a server that is based on Folia but has a different name. |
 | `canvas-api` | `true` | Provides [CanvasMC's plugin API](compatibility.md#canvasmcs-plugin-api), and treats plugins marked `canvas-supported: true` as supporting region threads. Plugins marked as supporting region threads can create worlds during startup and from the global scheduler. Queued plugins cannot see these classes. When off, this is the same as in Folia: the mark does not count and no plugin can find the classes. |
 | `block-state-snapshots` | `auto` | What a plugin gets from `getState()` for blocks such as chests, signs and spawners. `true` gives a copy, as in Paper and Folia, and changes take effect once the plugin calls `update()`. `false` gives the block's own data in the world, which is CanvasMC's default, and changes take effect at once. `auto` follows CanvasMC's `config/canvas-server.yml`, and gives a copy when there is no such file. |
+| `skip-unheard-events` | `true` | Events that no plugin listens to are not fired. When nothing listens, the result is the same as firing the event and having no plugin change it. When off, every event fires as usual, as in Folia. |
 | `world-metadata` | `true` | Plugins can read and write world metadata on any thread. When off, only the global region can, as in Folia, and using it in a player or block event throws an exception. |
 | `default-permissions` | `true` | Permissions that a plugin declares as given to everyone are also registered for normal players. When off, this works as in Folia: such permissions added while the server is running are registered only for operators, and normal players do not get their child permissions. |
 | `block-entity-count` | `true` | Plugins can ask how many ticking block entities (furnaces, hoppers and so on) a world has. The result is approximate. When off, asking throws an exception, as in Folia. |
@@ -145,6 +146,9 @@ Under `entities` in the file.
 | `target-search` | `true` | When a mob looks for a target, line of sight is checked only for candidates that could change the result. The result is the same as when this is off, with one exception: when a mob pauses because nearby players leave or change worlds, or because a plugin moves the mob away, it keeps its earlier line-of-sight result until it looks at that target again. If blocks in between change during that time, the result may differ. |
 | `brain-steps` | `true` | Mobs such as villagers try dozens of behaviors every tick. Those that cannot start are ruled out first by checking which memories are present. The result is the same as when this is off. |
 | `poi-search` | `true` | When villagers search for beds, workstations and bells, a fixed-size table records the area already searched. The result is the same as when this is off. |
+| `spawn-lookups` | `true` | During one natural spawn pass, biome, block, structure and spawn-list lookups that were already done are reused. If a plugin changes the world, the lookups are done again. The result is the same as when this is off. |
+| `village-distances` | `true` | Village distances are not propagated again when nothing changed. The result is the same as when this is off. |
+| `block-steps` | `true` | When an entity moves through blocks, collisions and fluids, fewer temporary lists and boxes are created. The result is the same as when this is off. |
 
 ## Memory
 
@@ -178,6 +182,8 @@ Under `network` in the file.
 | --- | --- | --- |
 | `lenient-keepalive` | `auto` | The server checks every connection once per second. `true` is lenient: replies that are out of order, repeated or late do not disconnect the player, who is only disconnected after 30 seconds without any valid reply. This helps players with an unstable connection. `false` works as in Paper and Folia, where a reply that is out of order or unknown disconnects the player at once. `auto` follows `networking.purpur-alternative-keepalive` from CanvasMC, and is `false` when there is no CanvasMC configuration file. |
 | `filter-velocity` | `auto` | With `true`, only dropped items, eyes of ender, squid, shulker bullets and the ender dragon still get separate velocity packets during regular entity updates, which uses less bandwidth. The positions of all other entities are still updated as usual, and so are knockback, fireballs and the velocity sent when an entity first appears. `false` works as in Paper and Folia and sends the velocity of every kind of entity. `auto` follows `networking.filter-velocity-packet` from CanvasMC, and is `false` when there is no CanvasMC configuration file. |
+| `reuse-sign-data` | `true` | When a sign's text has not changed, the data last sent to the client is reused. The result is the same as when this is off. |
+| `compare-slots-first` | `true` | When an inventory is synchronized, a slot that has not changed is not copied and does not notify listeners. The result is the same as when this is off. |
 
 ## Management server
 

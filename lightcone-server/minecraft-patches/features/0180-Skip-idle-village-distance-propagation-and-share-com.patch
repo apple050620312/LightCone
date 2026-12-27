@@ -3,12 +3,15 @@ From: Cursor Agent <cursoragent@cursor.com>
 Date: Fri, 25 Dec 2026 14:34:25 +0000
 Subject: [PATCH] Skip idle village distance propagation and share completed
  reads
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 每個區域每個 tick 都會傳播村莊距離。沒有來源變更時，傳播本來就是空的，但所有區域仍排在同一把全世界的鎖上。玩家分散時，很多區域會同時來搶這把鎖。
 
-改成來源變更時記下還要傳播。沒有待傳播的變更時，tick 直接返回，不再搶鎖。查詢村莊距離時，先讓已經完成的來源變更傳播完，再讀距離。沒有待傳播的變更時，多條區域執行緒可以同時讀。讀到的距離、是否靠近村莊，以及突襲與巡邏的判定，都和先傳播再讀相同。
+改成來源變更時記下還要傳播。沒有待傳播的變更時，tick 直接結束，不再搶鎖。查詢村莊距離時，先讓已經完成的來源變更傳播完，再讀距離。沒有待傳播的變更時，多條區域執行緒可以同時讀。讀到的距離、是否靠近村莊，以及突襲與巡邏的判定，都和先傳播再讀相同。
 
-這是結果相同的最佳化，預設開啟。沒有村莊來源變更時，本來就不會改距離，所以沒有另外的開關。
+這是結果相同的最佳化，預設開啟。關閉 entities.village-distances 時，每次都照原本的方式傳播。
 
 diff --git a/net/minecraft/world/entity/ai/village/poi/PoiManager.java b/net/minecraft/world/entity/ai/village/poi/PoiManager.java
 index 5128fe01817a2020cc50ba30b1bbc11a67380ef0..d4070d00cab4527a43d7cc517661cebc9ea31981 100644

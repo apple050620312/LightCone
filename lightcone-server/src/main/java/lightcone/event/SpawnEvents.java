@@ -23,7 +23,7 @@ public final class SpawnEvents {
     private SpawnEvents() {}
 
     private static boolean heard(final org.bukkit.event.HandlerList handlers) {
-        return handlers.getRegisteredListeners().length != 0;
+        return !lightcone.config.Optimizations.skipUnheardEvents() || handlers.getRegisteredListeners().length != 0;
     }
 
     /** 有外掛監聽生怪前的事件。每次生怪嘗試都會呼叫，只讀處理函式清單的長度。 */

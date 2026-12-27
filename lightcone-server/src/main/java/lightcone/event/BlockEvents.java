@@ -25,7 +25,12 @@ public final class BlockEvents {
     private BlockEvents() {}
 
     private static boolean heard(final org.bukkit.event.HandlerList handlers) {
-        return handlers.getRegisteredListeners().length != 0;
+        return !lightcone.config.Optimizations.skipUnheardEvents() || handlers.getRegisteredListeners().length != 0;
+    }
+
+    /** 有外掛監聽方塊物理。直接看處理函式清單，執行中才載入的外掛同一個 tick 也看得到。 */
+    public static boolean physicsHeard() {
+        return heard(org.bukkit.event.block.BlockPhysicsEvent.getHandlerList());
     }
 
     /**

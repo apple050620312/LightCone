@@ -60,9 +60,21 @@ class LightConeConfigTest {
         LightConeConfig.load(this.write(""));
         assertTrue(LightConeConfig.get().regions.earlyChunkTasks());
         assertTrue(LightConeConfig.get().travel.paperRespawn());
-        LightConeConfig.load(this.write("regions:\n  early-chunk-tasks: false\ntravel:\n  paper-respawn: false\n"));
+        assertTrue(LightConeConfig.get().plugins.skipUnheardEvents());
+        assertTrue(LightConeConfig.get().entities.spawnLookups());
+        assertTrue(LightConeConfig.get().entities.villageDistances());
+        assertTrue(LightConeConfig.get().entities.blockSteps());
+        assertTrue(LightConeConfig.get().network.reuseSignData());
+        assertTrue(LightConeConfig.get().network.compareSlotsFirst());
+        LightConeConfig.load(this.write("regions:\n  early-chunk-tasks: false\ntravel:\n  paper-respawn: false\nplugins:\n  skip-unheard-events: false\nentities:\n  spawn-lookups: false\n  village-distances: false\n  block-steps: false\nnetwork:\n  reuse-sign-data: false\n  compare-slots-first: false\n"));
         assertFalse(LightConeConfig.get().regions.earlyChunkTasks());
         assertFalse(LightConeConfig.get().travel.paperRespawn());
+        assertFalse(LightConeConfig.get().plugins.skipUnheardEvents());
+        assertFalse(LightConeConfig.get().entities.spawnLookups());
+        assertFalse(LightConeConfig.get().entities.villageDistances());
+        assertFalse(LightConeConfig.get().entities.blockSteps());
+        assertFalse(LightConeConfig.get().network.reuseSignData());
+        assertFalse(LightConeConfig.get().network.compareSlotsFirst());
     }
 
     /** @param examples 每列是 section 大小、設定的緩衝、實際使用的緩衝 */

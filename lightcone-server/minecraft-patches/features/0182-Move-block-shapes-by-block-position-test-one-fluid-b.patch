@@ -3,15 +3,17 @@ From: Cursor Agent <cursoragent@cursor.com>
 Date: Fri, 25 Dec 2026 14:48:44 +0000
 Subject: [PATCH] Move block shapes by block position, test one fluid box, and
  reuse unchanged sign tags
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 實體檢查碰到的方塊、快樂幽靈找路時，原本先把方塊座標包成向量，再平移碰撞形狀。方塊座標本身就能平移，結果和先包成向量相同。
 
 液體碰撞每次只檢查一個盒子，原本仍先做成只有一項的清單。改成直接檢查這一個盒子。移動碰撞只問有沒有碰到，不再為了這個問題建立交點。碰到與否和先前相同。
 
-告示牌每次送給客戶端都重新存一次更新資料。文字、上蠟與外掛資料都沒變時，改成重用上一次存好的內容，每次仍交出一份複本。讀檔、套用元件或標記已變更時丟掉快取。外掛資料不是空的時候不快取，因為那份資料可以直接被改。交出的標籤和重新存檔相同。
+告示牌每次送給用戶端都重新存一次更新資料。文字、上蠟與外掛資料都沒變時，改成重用上一次存好的內容，每次仍交出一份複本。讀檔、套用元件或標記已變更時丟掉快取。外掛資料不是空的時候不快取，因為那份資料可以直接被改。交出的標籤和重新存檔相同。
 
-這是結果相同的最佳化，預設開啟。平移後的形狀、碰撞結果與告示牌標籤本來就不會換成別的內容，所以沒有另外的開關。
-
+這是結果相同的最佳化，預設開啟。關閉 entities.block-steps 時，碰撞照原本的方式判斷。關閉 network.reuse-sign-data 時，告示牌每次重新存檔。
 
 diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
 index 2a239cd8bcf03a79dbaf4e0e031ace2e6272721b..544174d651cca3b354f516b6851e551f578842c3 100644

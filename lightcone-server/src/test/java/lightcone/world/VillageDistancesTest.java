@@ -18,6 +18,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class VillageDistancesTest {
 
     @Test
+    void failedUpdateStillPropagates() {
+        final VillageDistances distances = new VillageDistances();
+        final AtomicInteger propagations = new AtomicInteger();
+        try {
+            distances.update(() -> {
+                throw new IllegalStateException("來源改到一半失敗");
+            });
+        } catch (final IllegalStateException ignored) {
+            // 失敗之後仍要傳播，否則這次變更會被漏掉
+        }
+        distances.tick(propagations::incrementAndGet);
+        assertEquals(1, propagations.get());
+    }
+
+    @Test
     void idleTickDoesNotPropagate() {
         final VillageDistances distances = new VillageDistances();
         final AtomicInteger propagations = new AtomicInteger();

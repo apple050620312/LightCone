@@ -3,14 +3,17 @@ From: Cursor Agent <cursoragent@cursor.com>
 Date: Fri, 25 Dec 2026 14:40:41 +0000
 Subject: [PATCH] Skip unchanged slot copies, reuse inside-block steps, and
  walk village sections directly
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
-打開的物品欄每個 tick 都會比對每一格。沒有變的格子本來就不會通知監聽者，也不會送給客戶端，但先前仍先準備一份複本。改成先比對，沒變就不複製。有變的格子仍先通知監聽者，再送給客戶端，送出的內容和先前相同。
+打開的物品欄每個 tick 都會比對每一格。沒有變的格子本來就不會通知監聽者，也不會送給用戶端，但先前仍先準備一份複本。改成先比對，沒變就不複製。有變的格子仍先通知監聽者，再送給用戶端，送出的內容和先前相同。
 
 實體移動時會檢查碰到的方塊，每次都配置一個計數器。改成重用實體上的計數，檢查結束後還原。重入時外層的步數也不會被蓋掉。回傳的步數和先前相同。
 
 生物找更靠近村莊的分段時，原本用串流走訪。改成用同一個順序直接走訪：先動 x，再動 y，最後動 z。距離一樣時留下先走到的分段。選到的分段和先前相同。
 
-這是結果相同的最佳化，預設開啟。沒有變的格子、沒有重入的檢查，以及選到的村莊分段，本來就不會換成別的結果，所以沒有另外的開關。
+這是結果相同的最佳化，預設開啟。關閉 network.compare-slots-first 時，物品欄照原本的方式先複製。關閉 entities.block-steps 時，方塊檢查照原本的方式計數。
 
 diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
 index 485e68f70b698d387590e96146a89fb95217cb22..2a239cd8bcf03a79dbaf4e0e031ace2e6272721b 100644
