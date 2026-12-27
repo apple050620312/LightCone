@@ -1,0 +1,1414 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:00:40 +0800
+Subject: [PATCH] Park idle chunks at the edge of the loaded area
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+已載入、但在模擬距離以外的區塊，裡面沒有東西會改變時不計入切區，玩家靠得更近也能分屬不同的區域。由 regions.park-idle-chunks
+控制，預設關閉。
+
+- 停放：先存檔，再離開區域的清單，內容凍結。內容和硬碟相同時不重寫，每個 tick 最多花 2 毫秒，存檔失敗的隔一段時間才再試。
+  區塊要在外圈待滿 regions.park-delay-ticks 才停放，玩家經過的區塊不會一直停放又恢復。
+- 不停放的：還沒到期的排程、POI、會接收振動的方塊、正在被打開的容器，以及玩家看得到、被牽著、被乘坐、交易中或參加突襲的生物。
+- 讀取：任何區域都可以讀停放中的區塊。寫入之前一定由擁有那個位置的區域先喚醒，喚醒時補上停放的時間。
+- 外掛可以在自己的執行緒改變實體與方塊實體的資料而不通知區塊，所以全部存檔與最後一次存檔時會再確認內容。
+- 停放中的生物照樣計入每位玩家的生怪上限。
+- 產生完成的區塊與範圍載入的回呼，等附近都屬於同一個區域才執行，因為停放中的鄰居可能還不屬於任何區域。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/alternate/current/wire/LevelHelper.java b/alternate/current/wire/LevelHelper.java
+index dd533953f33aacfc91a8acad6c9a9d601df0bd86..0cd1162056fa475fee236253bfc9dc38fecb39e3 100644
+--- a/alternate/current/wire/LevelHelper.java
++++ b/alternate/current/wire/LevelHelper.java
+@@ -33,6 +33,7 @@ class LevelHelper {
+         int index = level.getSectionIndex(y);
+ 
+         ChunkAccess chunk = level.getChunk(x >> 4, z >> 4, ChunkStatus.FULL, true);
++        if (chunk instanceof net.minecraft.world.level.chunk.LevelChunk full) lightcone.region.IdleChunks.beforeChange(full); // LightCone - 停放閒置的區塊
+         LevelChunkSection section = chunk.getSections()[index];
+ 
+         if (section == null) {
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java b/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java
+index 3ecf3540e1f8ed50e5eff2eab52fd66c3c772925..0bdedd010a3740b5a9f475020f35ff828e3b2ec6 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/io/MoonriseRegionFileIO.java
+@@ -1267,6 +1267,18 @@ public final class MoonriseRegionFileIO {
+             RegionDataController.WriteData writeData = null;
+             boolean failedWrite = false;
+ 
++            // LightCone start - 內容和上次寫入的相同就不重寫
++            if (lightcone.region.SavedContent.isEnabled(this.regionDataController.type) && inProgressWrite.throwable == null && inProgressWrite.value != null) {
++                inProgressWrite.lightcone$digest = lightcone.region.SavedContent.digest(inProgressWrite.value);
++                if (lightcone.region.SavedContent.isSaved(this.regionDataController.getCache(), this.chunkX, this.chunkZ, inProgressWrite.lightcone$digest)) {
++                    if (!this.tryCompleteWrite(inProgressWrite, false)) {
++                        this.scheduleWriteCompress();
++                    }
++                    return;
++                }
++            }
++            // LightCone end - 內容和上次寫入的相同就不重寫
++
+             if (inProgressWrite.throwable != null) {
+                 LOGGER.error("Serialization task for chunk data failed: " + this.toString(), inProgressWrite.throwable);
+             } else {
+@@ -1326,6 +1338,7 @@ public final class MoonriseRegionFileIO {
+                     } // else: evicted from cache, which should have called flush
+                 }
+                 // Paper end - flush regionfiles on save
++                if (inProgressWrite.lightcone$digest != null) lightcone.region.SavedContent.saved(this.regionDataController.getCache(), this.chunkX, this.chunkZ, inProgressWrite.lightcone$digest); // LightCone - 內容和上次寫入的相同就不重寫
+             } catch (final Throwable thr) {
+                 failedWrite = thr instanceof IOException;
+                 LOGGER.error("Failed to write chunk data for task: " + this.toString(), thr);
+@@ -1446,6 +1459,7 @@ public final class MoonriseRegionFileIO {
+             private final MultiThreadedQueue<BiConsumer<CompoundTag, Throwable>> callbacks = new MultiThreadedQueue<>();
+ 
+             private final PrioritisedExecutor.PrioritisedTask writeTask;
++            private volatile com.google.common.hash.HashCode lightcone$digest; // LightCone - 內容和上次寫入的相同就不重寫
+ 
+             public InProgressWrite(final PrioritisedExecutor.PrioritisedTask writeTask) {
+                 this.writeTask = writeTask;
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java
+index e008c37002c88225bdba7b7d1c564b09f9496fa3..53b2b3d90de64af66a98ceea0555a75b0bd683ce 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java
+@@ -325,18 +325,42 @@ public final class ChunkEntitySlices {
+         return true;
+     }
+ 
++    // LightCone start - 停放閒置的區塊
++    /** 裡面有停放中的實體時，是讀取它們之前要通過的關卡；沒有時是 null。 */
++    public volatile lightcone.region.FreezeGate lightcone$parked;
++
++    /** 查詢到的實體交出去之前，先讓這個區塊回到區域。只是看過、沒有符合條件的不影響。 */
++    private void lightcone$handOut(final boolean found) {
++        if (found && this.lightcone$parked != null && this.world instanceof ServerLevel level) {
++            lightcone.region.IdleChunks.wakeIfOwned(level, this.chunkX, this.chunkZ);
++        }
++    }
++
++    /** 只讀取，不喚醒。交出查到的實體之前，呼叫者要自己喚醒。 */
++    public void lightcone$read(final Entity except, final AABB box, final List<Entity> into) {
++        this.allEntities.getEntities(except, box, into, com.google.common.base.Predicates.alwaysTrue());
++    }
++    // LightCone end - 停放閒置的區塊
++
+     public void getHardCollidingEntities(final Entity except, final AABB box, final List<Entity> into, final Predicate<? super Entity> predicate) {
++        final int lightcone$before = into.size(); // LightCone - 停放閒置的區塊
+         this.hardCollidingEntities.getEntities(except, box, into, predicate);
++        this.lightcone$handOut(into.size() != lightcone$before); // LightCone - 停放閒置的區塊
+     }
+ 
+     public void getEntities(final Entity except, final AABB box, final List<Entity> into, final Predicate<? super Entity> predicate) {
++        final int lightcone$before = into.size(); // LightCone - 停放閒置的區塊
+         this.allEntities.getEntities(except, box, into, predicate);
++        this.lightcone$handOut(into.size() != lightcone$before); // LightCone - 停放閒置的區塊
+     }
+ 
+ 
+     public boolean getEntities(final Entity except, final AABB box, final List<Entity> into, final Predicate<? super Entity> predicate,
+                                final int maxCount) {
+-        return this.allEntities.getEntitiesLimited(except, box, into, predicate, maxCount);
++        final int lightcone$before = into.size(); // LightCone - 停放閒置的區塊
++        final boolean ret = this.allEntities.getEntitiesLimited(except, box, into, predicate, maxCount);
++        this.lightcone$handOut(into.size() != lightcone$before); // LightCone - 停放閒置的區塊
++        return ret;
+     }
+ 
+     public <T extends Entity> void getEntities(final EntityType<?> type, final AABB box, final List<? super T> into,
+@@ -344,7 +368,9 @@ public final class ChunkEntitySlices {
+         final EntityCollectionBySection byType = this.entitiesByType.get(type);
+ 
+         if (byType != null) {
++            final int lightcone$before = into.size(); // LightCone - 停放閒置的區塊
+             byType.getEntities((Entity)null, box, (List)into, (Predicate) predicate);
++            this.lightcone$handOut(into.size() != lightcone$before); // LightCone - 停放閒置的區塊
+         }
+     }
+ 
+@@ -353,7 +379,10 @@ public final class ChunkEntitySlices {
+         final EntityCollectionBySection byType = this.entitiesByType.get(type);
+ 
+         if (byType != null) {
+-            return byType.getEntitiesLimited((Entity)null, box, (List)into, (Predicate)predicate, maxCount);
++            final int lightcone$before = into.size(); // LightCone - 停放閒置的區塊
++            final boolean ret = byType.getEntitiesLimited((Entity)null, box, (List)into, (Predicate)predicate, maxCount);
++            this.lightcone$handOut(into.size() != lightcone$before); // LightCone - 停放閒置的區塊
++            return ret;
+         }
+ 
+         return false;
+@@ -384,6 +413,7 @@ public final class ChunkEntitySlices {
+ 
+     public <T extends Entity> void getEntities(final Class<? extends T> clazz, final Entity except, final AABB box, final List<? super T> into,
+                                                final Predicate<? super T> predicate) {
++        final int lightcone$before = into.size(); // LightCone - 停放閒置的區塊
+         EntityCollectionBySection collection = this.entitiesByClass.get(clazz);
+         if (collection != null) {
+             collection.getEntities(except, box, (List)into, (Predicate)predicate);
+@@ -391,17 +421,22 @@ public final class ChunkEntitySlices {
+             this.entitiesByClass.put(clazz, collection = this.initClass(clazz));
+             collection.getEntities(except, box, (List)into, (Predicate)predicate);
+         }
++        this.lightcone$handOut(into.size() != lightcone$before); // LightCone - 停放閒置的區塊
+     }
+ 
+     public <T extends Entity> boolean getEntities(final Class<? extends T> clazz, final Entity except, final AABB box, final List<? super T> into,
+                                                   final Predicate<? super T> predicate, final int maxCount) {
++        final int lightcone$before = into.size(); // LightCone - 停放閒置的區塊
+         EntityCollectionBySection collection = this.entitiesByClass.get(clazz);
++        final boolean ret; // LightCone - 停放閒置的區塊
+         if (collection != null) {
+-            return collection.getEntitiesLimited(except, box, (List)into, (Predicate)predicate, maxCount);
++            ret = collection.getEntitiesLimited(except, box, (List)into, (Predicate)predicate, maxCount);
+         } else {
+             this.entitiesByClass.put(clazz, collection = this.initClass(clazz));
+-            return collection.getEntitiesLimited(except, box, (List)into, (Predicate)predicate, maxCount);
++            ret = collection.getEntitiesLimited(except, box, (List)into, (Predicate)predicate, maxCount);
+         }
++        this.lightcone$handOut(into.size() != lightcone$before); // LightCone - 停放閒置的區塊
++        return ret;
+     }
+ 
+     private static final class BasicEntityList<E extends Entity> {
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java
+index cb607b3c284be57d61500e2bb5e6261cec2bc01a..32d23508a189bb479372b78128aa81608e2f9f23 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java
+@@ -489,6 +489,7 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
+         ((ChunkSystemEntity)entity).moonrise$setSectionX(sectionX);
+         ((ChunkSystemEntity)entity).moonrise$setSectionY(sectionY);
+         ((ChunkSystemEntity)entity).moonrise$setSectionZ(sectionZ);
++        this.lightcone$beforeEnter(sectionX, sectionZ); // LightCone - 停放閒置的區塊
+         final ChunkEntitySlices slices = this.getOrCreateChunk(sectionX, sectionZ);
+         if (!slices.addEntity(entity, sectionY)) {
+             LOGGER.warn("Entity " + entity + " added to world '" + WorldUtil.getWorldName(this.world) + "', but was already contained in entity chunk (" + sectionX + "," + sectionZ + ")");
+@@ -615,6 +616,7 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
+         ((ChunkSystemEntity)entity).moonrise$setSectionZ(sectionZ);
+         // 最先設定，之後任何一步失敗時 abandonForHandoff 才知道要清理
+         entity.setLevelCallback(new EntityCallback(entity));
++        this.lightcone$beforeEnter(sectionX, sectionZ); // LightCone - 停放閒置的區塊
+         final ChunkEntitySlices slices = this.getOrCreateChunk(sectionX, sectionZ);
+         if (!slices.addEntity(entity, sectionY)) {
+             LOGGER.warn("Entity " + entity + " was already contained in entity chunk (" + sectionX + "," + sectionZ + ")");
+@@ -749,6 +751,14 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
+     }
+     // LightCone end - 移動而開始或停止存取之前先取得外掛權杖；通知外掛時同一個區塊的實體都不能移除
+ 
++    // LightCone start - 停放閒置的區塊
++    private void lightcone$beforeEnter(final int chunkX, final int chunkZ) {
++        if (lightcone.region.IdleChunks.ENABLED && this.world instanceof net.minecraft.server.level.ServerLevel level) {
++            lightcone.region.IdleChunks.beforeChange(level, chunkX, chunkZ);
++        }
++    }
++    // LightCone end - 停放閒置的區塊
++
+     protected ChunkEntitySlices moveEntity(final Entity entity) {
+         // ensure we own the entity
+         if (!lightcone.region.ForeignMoves.REJECTS) // LightCone - 別的區域不可以改實體的位置 - 改座標之前已經檢查過
+@@ -772,6 +782,7 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
+         // ensure the old section is owned by this tick thread
+         this.checkThread(sectionX, sectionZ, "Cannot move entity off-main");
+ 
++        this.lightcone$beforeEnter(newSectionX, newSectionZ); // LightCone - 停放閒置的區塊
+         if (lightcone.plugin.PluginTiers.isActive()) lightcone.plugin.DirectMoves.changeRegion(this.world, entity, sectionX, sectionZ, newSectionX, newSectionZ); // LightCone - 外掛直接把實體移到別的區域
+         final ChunkEntitySlices old = this.getChunk(sectionX, sectionZ);
+         final ChunkEntitySlices slices = this.getOrCreateChunk(newSectionX, newSectionZ);
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java b/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
+index 4d74e58a20cc2f9cf14b9af7c604cce3e1d21e94..d4b9bc6ebe13a8d2db11bb552d68513403efa7a5 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
+@@ -462,7 +462,7 @@ public final class RegionizedPlayerChunkLoader {
+             this.player.connection.send(new ClientboundForgetLevelChunkPacket(new ChunkPos(chunkX, chunkZ)));
+             // Paper start - PlayerChunkUnloadEvent
+             if (io.papermc.paper.event.packet.PlayerChunkUnloadEvent.getHandlerList().getRegisteredListeners().length > 0) {
+-                new io.papermc.paper.event.packet.PlayerChunkUnloadEvent(player.getBukkitEntity().getWorld().getChunkAt(new ChunkPos(chunkX, chunkZ).longKey()), player.getBukkitEntity()).callEvent();
++                new io.papermc.paper.event.packet.PlayerChunkUnloadEvent(lightcone.region.IdleChunks.ENABLED && ((ChunkSystemLevel)this.world).moonrise$getFullChunkIfLoaded(chunkX, chunkZ) instanceof LevelChunk loaded ? new org.bukkit.craftbukkit.CraftChunk(loaded) : player.getBukkitEntity().getWorld().getChunkAt(new ChunkPos(chunkX, chunkZ).longKey()), player.getBukkitEntity()).callEvent(); // LightCone - 停放的區塊不屬於目前區域，不能要求載入
+             }
+             // Paper end - PlayerChunkUnloadEvent
+         }
+@@ -844,12 +844,48 @@ public final class RegionizedPlayerChunkLoader {
+                 final int pendingSendX = CoordinateUtils.getChunkX(pendingSend);
+                 final int pendingSendZ = CoordinateUtils.getChunkZ(pendingSend);
+                 final LevelChunk chunk = ((ChunkSystemLevel)this.world).moonrise$getFullChunkIfLoaded(pendingSendX, pendingSendZ);
++                // LightCone start - 停放閒置的區塊
++                if (lightcone.region.IdleChunks.ENABLED && this.areNeighboursGenerated(pendingSendX, pendingSendZ, 1) && !TickThread.isTickThreadFor(this.world, pendingSendX, pendingSendZ)) {
++                    if (io.papermc.paper.event.packet.PlayerChunkLoadEvent.getHandlerList().getRegisteredListeners().length > 0) {
++                        // 外掛可能會修改區塊，所以要等它回到這個區域
++                        if (chunk != null && lightcone.region.IdleChunks.isIdle(chunk)) lightcone.region.IdleChunks.requestWake(chunk);
++                        break;
++                    }
++                    if (chunk != null && !chunk.moonrise$isPostProcessingDone()) {
++                        // 傳送前要先處理載入後的工作，那會修改區塊
++                        if (lightcone.region.IdleChunks.isIdle(chunk)) lightcone.region.IdleChunks.requestWake(chunk);
++                        break;
++                    }
++                    if (!lightcone.region.IdleChunks.tryRead(chunk)) {
++                        break;
++                    }
++                    try {
++                        this.sendQueue.dequeueLong();
++                        this.sendChunk(pendingSendX, pendingSendZ);
++                    } finally {
++                        lightcone.region.IdleChunks.endRead(chunk);
++                    }
++                    if (this.removed) {
++                        return;
++                    }
++                    if (this.sendQueue.isEmpty()) {
++                        break;
++                    }
++                    continue;
++                }
++                // LightCone end - 停放閒置的區塊
+                 if (!this.areNeighboursGenerated(pendingSendX, pendingSendZ, 1) || !TickThread.isTickThreadFor(this.world, pendingSendX, pendingSendZ)) {
+                     // nothing to do
+                     // the target chunk may not be owned by this region, but this should be resolved in the future
+                     break;
+                 }
+                 if (!((ChunkSystemLevelChunk)chunk).moonrise$isPostProcessingDone()) {
++                    // LightCone start - 停放閒置的區塊：處理時水會流到隔壁。停放中或剛被喚醒的區塊，周圍要到下一個 tick 才屬於這個區域
++                    if (lightcone.region.IdleChunks.ENABLED && !TickThread.isTickThreadFor(this.world, pendingSendX, pendingSendZ, 2)) {
++                        if (lightcone.region.IdleChunks.isIdle(chunk)) lightcone.region.IdleChunks.requestWake(chunk);
++                        break;
++                    }
++                    // LightCone end - 停放閒置的區塊
+                     // not yet post-processed, need to do this so that tile entities can properly be sent to clients
+                     chunk.postProcessGeneration(this.world);
+                     // check if there was any recursive action
+@@ -942,7 +978,7 @@ public final class RegionizedPlayerChunkLoader {
+             final int currentChunkX = playerPos.x();
+             final int currentChunkZ = playerPos.z();
+ 
+-            this.regionHold.update(this.world, currentChunkX, currentChunkZ); // LightCone - 玩家周圍固定屬於區域
++            this.regionHold.update(this.world, currentChunkX, currentChunkZ, tickViewDistance, loadViewDistance); // LightCone - 玩家周圍固定屬於區域
+ 
+             final int prevChunkX = this.lastChunkX;
+             final int prevChunkZ = this.lastChunkZ;
+@@ -964,6 +1000,8 @@ public final class RegionizedPlayerChunkLoader {
+                 return;
+             }
+ 
++            lightcone.region.IdleChunks.wakeAround(this.world, currentChunkX, currentChunkZ, sendViewDistance); // LightCone - 停放閒置的區塊
++
+             // update distance maps
+             this.broadcastMap.update(currentChunkX, currentChunkZ, sendViewDistance + 1);
+             this.loadTicketCleanup.update(currentChunkX, currentChunkZ, loadViewDistance + 1);
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java
+index fbf9fa3ea18f13c013f8b1c8e97944205ef451a9..85b675caf2e53514de3c8520a5df0cd8c2ae95f0 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java
+@@ -89,6 +89,7 @@ public final class ChunkHolderManager extends lightcone.plugin.AreaLock.TicketFi
+     private final ConcurrentChainedLong2ReferenceHashTable<Long2IntOpenHashMap> sectionToChunkToExpireCount = new ConcurrentChainedLong2ReferenceHashTable<>();
+     final ChunkUnloadQueue unloadQueue;
+     final lightcone.region.RegionReleaseQueue releaseQueue; // LightCone - 已降級、等著移出切區的區塊
++    final lightcone.region.RegionReleaseQueue idleQueue; // LightCone - 停放閒置的區塊
+ 
+     private final ConcurrentChainedLong2ReferenceHashTable<NewChunkHolder> chunkHolders = ConcurrentChainedLong2ReferenceHashTable.createWithCapacity(ConcurrentChainedLong2ReferenceHashTable.defaultCapacity(), 0.25f);
+     private final ServerLevel world;
+@@ -181,6 +182,7 @@ public final class ChunkHolderManager extends lightcone.plugin.AreaLock.TicketFi
+         super.ticketLockArea = this.ticketLockArea.original(); // LightCone - 外掛直接讀的欄位
+         this.unloadQueue = new ChunkUnloadQueue(((ChunkSystemServerLevel)world).moonrise$getRegionChunkShift());
+         this.releaseQueue = new lightcone.region.RegionReleaseQueue(((ChunkSystemServerLevel)world).moonrise$getRegionChunkShift()); // LightCone - 已降級、等著移出切區的區塊
++        this.idleQueue = new lightcone.region.RegionReleaseQueue(((ChunkSystemServerLevel)world).moonrise$getRegionChunkShift(), lightcone.config.LightConeConfig.get().regions.parkDelayTicks()); // LightCone - 停放閒置的區塊
+     }
+ 
+     public boolean processTicketUpdates(final int chunkX, final int chunkZ) {
+@@ -361,6 +363,24 @@ public final class ChunkHolderManager extends lightcone.plugin.AreaLock.TicketFi
+         if (!shutdown && lightcone.command.WorldEdits.saveChunks(this, this.world, flush)) return; // LightCone - save-all
+         this.saveAllChunksRegionised(flush, shutdown, logProgress, emergency, true, true, true);
+     }
++    // LightCone start - 停放閒置的區塊
++    /** 只儲存一個區段的區塊，座標是區段的。必須在擁有它的區域執行。 */
++    public void lightcone$saveSection(final int sectionX, final int sectionZ) {
++        final int shift = this.world.moonrise$getRegionChunkShift();
++        for (int i = 0; i < 1 << shift + shift; i++) {
++            final NewChunkHolder holder = this.getChunkHolder((sectionX << shift) + (i & (1 << shift) - 1), (sectionZ << shift) + (i >> shift));
++            if (holder == null) {
++                continue;
++            }
++            try {
++                holder.lightcone$beforeFullSave();
++                holder.save(false);
++            } catch (final RuntimeException ex) {
++                LOGGER.error("Failed to save chunk (" + holder.chunkX + "," + holder.chunkZ + ") in world '" + WorldUtil.getWorldName(this.world) + "'", ex);
++            }
++        }
++    }
++    // LightCone end - 停放閒置的區塊
+     public void saveAllChunksRegionised(final boolean flush, final boolean shutdown, final boolean logProgress,
+                                         final boolean emergency, final boolean first, final boolean last, final boolean checkRegion) {
+         final List<NewChunkHolder> holders = new java.util.ArrayList<>(this.chunkHolders.size() / 10);
+@@ -427,6 +447,7 @@ public final class ChunkHolderManager extends lightcone.plugin.AreaLock.TicketFi
+             }
+             // Folia end - region threading
+             try {
++                holder.lightcone$beforeFullSave(); // LightCone - 停放閒置的區塊
+                 final NewChunkHolder.SaveStat saveStat = holder.save(shutdown);
+                 if (saveStat != null) {
+                     if (saveStat.savedChunk()) {
+@@ -1397,6 +1418,7 @@ public final class ChunkHolderManager extends lightcone.plugin.AreaLock.TicketFi
+             throw new IllegalStateException("Cannot unload chunks recursively");
+         }
+         this.processRegionReleases(); // LightCone - 降級後卸下資料並移出切區
++        this.lightcone$parkIdleChunks(); // LightCone - 停放閒置的區塊
+         final List<ChunkUnloadQueue.SectionToUnload> unloadSectionsForRegion = this.unloadQueue.retrieveForCurrentRegion(); // Folia - threaded regions
+         int unloadCountTentative = 0;
+         for (final ChunkUnloadQueue.SectionToUnload sectionRef : unloadSectionsForRegion) {
+@@ -1517,6 +1539,7 @@ public final class ChunkHolderManager extends lightcone.plugin.AreaLock.TicketFi
+                             LOGGER.error("Chunkholder " + chunkHolder + " is not safe to unload but is inside the unload queue?");
+                             continue;
+                         }
++                        if (chunkHolder.lightcone$isIdle()) chunkHolder.lightcone$wake(); // LightCone - 停放閒置的區塊
+                         final NewChunkHolder.UnloadState state = chunkHolder.unloadStage1();
+                         if (state == null) {
+                             // can unload immediately
+@@ -1605,6 +1628,111 @@ public final class ChunkHolderManager extends lightcone.plugin.AreaLock.TicketFi
+         }
+     }
+ 
++    private static final int IDLE_RETRY_TICKS = 200;
++    private static final int IDLE_CHECKS_PER_TICK = 256;
++    // 停放之前要存檔，內容多的區塊一個就要將近 1 毫秒。沒做完的留到下一個 tick
++    private static final long IDLE_NANOS_PER_TICK = 2_000_000L;
++
++    /** 由所屬區域執行：在載入範圍外圈、裡面沒有東西會動的區塊，移出切區並凍結。 */
++    private void lightcone$parkIdleChunks() {
++        if (!lightcone.region.IdleChunks.ENABLED || this.idleQueue.isEmpty() || this.world.getCurrentWorldData().lightcone$isTickingBlockEntities()) {
++            return;
++        }
++        final java.util.Set<net.minecraft.world.level.block.entity.TickingBlockEntity> tickers = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
++        final LongArrayList sections = this.idleQueue.dueSections(TickRegionScheduler.getCurrentRegion().getOwnedSectionsUnsynchronised(), System.nanoTime());
++        int remaining = IDLE_CHECKS_PER_TICK;
++        final long started = System.nanoTime();
++        for (int i = 0, len = sections.size(); i < len && remaining > 0 && System.nanoTime() - started < IDLE_NANOS_PER_TICK; ++i) {
++            final long sectionKey = sections.getLong(i);
++            final int shift = this.idleQueue.coordinateShift;
++            final int minX = CoordinateUtils.getChunkX(sectionKey) << shift;
++            final int minZ = CoordinateUtils.getChunkZ(sectionKey) << shift;
++            final int maxX = minX + (1 << shift) - 1;
++            final int maxZ = minZ + (1 << shift) - 1;
++            final List<NewChunkHolder> unsaved = new ArrayList<>();
++            final ReentrantAreaLock.Node ticketLock = this.ticketLockArea.lock(minX, minZ, maxX, maxZ);
++            try {
++                final ReentrantAreaLock.Node scheduleLock = this.taskScheduler.schedulingLockArea.lock(minX, minZ, maxX, maxZ);
++                try {
++                    for (final LongIterator iterator = this.idleQueue.dueChunks(sectionKey, System.nanoTime()).iterator(); iterator.hasNext();) {
++                        --remaining;
++                        final long chunkKey = iterator.nextLong();
++                        final int chunkX = CoordinateUtils.getChunkX(chunkKey);
++                        final int chunkZ = CoordinateUtils.getChunkZ(chunkKey);
++                        final NewChunkHolder holder = this.chunkHolders.get(chunkKey);
++                        if (holder == null || holder.getCurrentTicketLevel() != FULL_LOADED_TICKET_LEVEL || !holder.isRegisteredInRegion()) {
++                            this.idleQueue.remove(chunkX, chunkZ); // 等級再變動或被喚醒時會重新排入
++                        } else if (holder.lightcone$whyNotIdle() != null) {
++                            this.idleQueue.retryLater(chunkX, chunkZ, IDLE_RETRY_TICKS);
++                        } else if (holder.lightcone$needsSaveBeforePark()) {
++                            if (holder.lightcone$canRetrySave()) {
++                                unsaved.add(holder);
++                            } else {
++                                this.idleQueue.retryLater(chunkX, chunkZ, IDLE_RETRY_TICKS);
++                            }
++                        } else {
++                            this.lightcone$park(holder, tickers);
++                        }
++                    }
++                } finally {
++                    this.taskScheduler.schedulingLockArea.unlock(scheduleLock);
++                }
++            } finally {
++                this.ticketLockArea.unlock(ticketLock);
++            }
++            this.lightcone$saveAndPark(unsaved, false, minX, minZ, maxX, maxZ, tickers);
++        }
++        this.world.getCurrentWorldData().lightcone$removeTickers(tickers);
++    }
++
++    private void lightcone$park(final NewChunkHolder holder, final java.util.Collection<net.minecraft.world.level.block.entity.TickingBlockEntity> tickers) {
++        this.getCurrentRegionData().autoSaveQueue.remove(holder);
++        this.idleQueue.remove(holder.chunkX, holder.chunkZ);
++        holder.lightcone$park(tickers);
++    }
++
++    /**
++     * 存檔之後馬上停放。存檔要在鎖外面做，所以拿到鎖之後要重新確認；這段期間內容只有目前的執行緒能改，會變的只有票券。
++     * 沒有停放的稍後再試，那時會重新存檔。
++     *
++     * @param unloaded 已經離開完整載入的範圍，範圍必須包含相鄰一格的區塊
++     */
++    private void lightcone$saveAndPark(
++        final List<NewChunkHolder> holders, final boolean unloaded, final int minX, final int minZ, final int maxX, final int maxZ,
++        final java.util.Collection<net.minecraft.world.level.block.entity.TickingBlockEntity> tickers
++    ) {
++        if (holders.isEmpty()) {
++            return;
++        }
++        final java.util.Set<NewChunkHolder> saved = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>();
++        for (final NewChunkHolder holder : holders) {
++            if (holder.lightcone$saveBeforePark()) {
++                saved.add(holder);
++            }
++        }
++        final ReentrantAreaLock.Node ticketLock = this.ticketLockArea.lock(minX, minZ, maxX, maxZ);
++        try {
++            final ReentrantAreaLock.Node scheduleLock = this.taskScheduler.schedulingLockArea.lock(minX, minZ, maxX, maxZ);
++            try {
++                for (final NewChunkHolder holder : holders) {
++                    if (saved.contains(holder) && this.getChunkHolder(holder.chunkX, holder.chunkZ) == holder && holder.isRegisteredInRegion()
++                        && (unloaded ? holder.getCurrentTicketLevel() <= MAX_TICKET_LEVEL && holder.whyNotDetachable() == NewChunkHolder.FULL_NEIGHBOUR && holder.lightcone$canParkUnloaded()
++                            : holder.lightcone$whyNotIdle() == null)) {
++                        this.lightcone$park(holder, tickers);
++                    } else {
++                        // 不在佇列裡的不受影響
++                        this.idleQueue.retryLater(holder.chunkX, holder.chunkZ, IDLE_RETRY_TICKS);
++                        this.releaseQueue.retryLater(holder.chunkX, holder.chunkZ);
++                    }
++                }
++            } finally {
++                this.taskScheduler.schedulingLockArea.unlock(scheduleLock);
++            }
++        } finally {
++            this.ticketLockArea.unlock(ticketLock);
++        }
++    }
++
+     private int releaseSection(final long sectionKey, final int max) {
+         final int shift = this.releaseQueue.coordinateShift;
+         // 往外多鎖一個區塊，因為要檢查相鄰區塊的等級
+@@ -1614,6 +1742,8 @@ public final class ChunkHolderManager extends lightcone.plugin.AreaLock.TicketFi
+         final int maxZ = minZ + (1 << shift) + 1;
+ 
+         final List<NewChunkHolder.UnloadState> detached = new ArrayList<>();
++        final List<NewChunkHolder> unsaved = new ArrayList<>(); // LightCone - 停放閒置的區塊
++        final java.util.Set<net.minecraft.world.level.block.entity.TickingBlockEntity> tickers = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>(); // LightCone - 停放閒置的區塊
+         int processed = 0;
+         lightcone.plugin.ActionHold.beforeUnit(UNLOAD_EVENTS); // LightCone - 等外掛時狀態不可以被改掉
+ 
+@@ -1630,11 +1760,23 @@ public final class ChunkHolderManager extends lightcone.plugin.AreaLock.TicketFi
+                         continue;
+                     }
+                     ++processed;
++                    final String blocked = holder.whyNotDetachable();
+                     if (holder.isFullStatusSettledBelowFull() && !holder.hasRegionData()) {
+                         this.finishRegionRelease(holder);
+-                    } else if (holder.whyNotDetachable() != null || this.hasTicketsUsingChunk(chunkKey)) {
++                    } else if (blocked == NewChunkHolder.FULL_NEIGHBOUR && !this.world.getCurrentWorldData().lightcone$isTickingBlockEntities() && holder.lightcone$canParkUnloaded()) {
++                        if (holder.lightcone$needsSaveBeforePark()) {
++                            if (holder.lightcone$canRetrySave()) {
++                                unsaved.add(holder);
++                            } else {
++                                this.releaseQueue.retryLater(holder.chunkX, holder.chunkZ);
++                            }
++                        } else {
++                            this.lightcone$park(holder, tickers);
++                        }
++                    } else if (blocked != null || this.hasTicketsUsingChunk(chunkKey)) {
+                         this.releaseQueue.retryLater(holder.chunkX, holder.chunkZ);
+                     } else {
++                        if (holder.lightcone$isIdle()) holder.lightcone$wake(); // LightCone - 停放閒置的區塊
+                         final NewChunkHolder.UnloadState state = holder.unloadStage1();
+                         if (state != null) {
+                             detached.add(state);
+@@ -1648,6 +1790,11 @@ public final class ChunkHolderManager extends lightcone.plugin.AreaLock.TicketFi
+             this.ticketLockArea.unlock(ticketLock);
+         }
+ 
++        // LightCone start - 停放閒置的區塊
++        this.lightcone$saveAndPark(unsaved, true, minX, minZ, maxX, maxZ, tickers);
++        this.world.getCurrentWorldData().lightcone$removeTickers(tickers);
++        // LightCone end - 停放閒置的區塊
++
+         if (detached.isEmpty()) {
+             return processed;
+         }
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java
+index f3603d15a5d58309fb603aa1700d6cde016614b1..df82c02c88e085590de5a0cc971358e08babb5d7 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java
+@@ -715,11 +715,23 @@ public final class NewChunkHolder {
+         if (!lightcone.region.CompactRegions.enabled()) {
+             return;
+         }
++        if (lightcone.region.IdleChunks.ENABLED) {
++            if (this.currentTicketLevel == ChunkHolderManager.FULL_LOADED_TICKET_LEVEL) {
++                this.scheduler.chunkHolderManager.idleQueue.add(this.chunkX, this.chunkZ);
++            } else {
++                this.scheduler.chunkHolderManager.idleQueue.remove(this.chunkX, this.chunkZ);
++            }
++        }
+         if (this.currentTicketLevel <= ChunkHolderManager.FULL_LOADED_TICKET_LEVEL) {
+             this.registerInRegion();
+             this.scheduler.chunkHolderManager.releaseQueue.remove(this.chunkX, this.chunkZ);
+-        } else if (this.registeredInRegion) {
+-            this.scheduler.chunkHolderManager.releaseQueue.add(this.chunkX, this.chunkZ);
++        } else {
++            if (this.lightcone$isIdle()) {
++                this.registerInRegion(); // 停放中的區塊要先計入切區，才有區域可以處理降級
++            }
++            if (this.registeredInRegion) {
++                this.scheduler.chunkHolderManager.releaseQueue.add(this.chunkX, this.chunkZ);
++            }
+         }
+     }
+ 
+@@ -732,7 +744,140 @@ public final class NewChunkHolder {
+         this.world.regioniser.addChunk(this.chunkX, this.chunkZ);
+         if (this.currentTicketLevel > ChunkHolderManager.FULL_LOADED_TICKET_LEVEL) {
+             this.scheduler.chunkHolderManager.releaseQueue.add(this.chunkX, this.chunkZ);
++        } else if (this.currentTicketLevel == ChunkHolderManager.FULL_LOADED_TICKET_LEVEL && this.lightcone$isIdle()) {
++            this.scheduler.chunkHolderManager.idleQueue.add(this.chunkX, this.chunkZ);
++        }
++    }
++
++    /** 全部存檔時，停放中的區塊也要寫入現在的內容。 */
++    void lightcone$beforeFullSave() {
++        if (this.currentChunk instanceof LevelChunk chunk) {
++            chunk.lightcone$beforeFinalSave();
++        }
++    }
++
++    boolean lightcone$isIdle() {
++        return lightcone.region.IdleChunks.ENABLED && this.currentChunk instanceof LevelChunk chunk && lightcone.region.IdleChunks.isIdle(chunk);
++    }
++
++    /**
++     * 回傳還不能停放的原因，可以停放時回傳 {@code null}。有 POI 的不停放，其餘見 {@link LevelChunk#lightcone$canPark} 與 {@link lightcone.region.IdleChunks#canPark}。
++     * 必須持有票券鎖與排程鎖，並由所屬區域呼叫。
++     */
++    String lightcone$whyNotIdle() {
++        if (this.currentTicketLevel != ChunkHolderManager.FULL_LOADED_TICKET_LEVEL || this.oldTicketLevel != ChunkHolderManager.FULL_LOADED_TICKET_LEVEL
++            || this.pendingFullChunkStatus != FullChunkStatus.FULL || this.currentFullChunkStatus != FullChunkStatus.FULL
++            || this.processingFullStatus || !(this.currentChunk instanceof LevelChunk chunk)) {
++            return "full_status";
++        }
++        return this.lightcone$whyNotEmpty(chunk);
++    }
++
++    /**
++     * 已經離開完整載入的範圍，只因為相鄰的區塊更新光照時會用到，所以還不能卸下。一樣可以停放。
++     * {@link #whyNotDetachable()} 必須剛回傳這個原因。
++     */
++    boolean lightcone$canParkUnloaded() {
++        return lightcone.region.IdleChunks.ENABLED && this.currentChunk instanceof LevelChunk chunk && this.lightcone$whyNotEmpty(chunk) == null;
++    }
++
++    private String lightcone$whyNotEmpty(final LevelChunk chunk) {
++        if (this.entityDataLoadTask != null || this.poiDataLoadTask != null || this.unloadState != null) {
++            return "data_requested";
++        }
++        if (this.lightcone$isIdle()) {
++            return null; // 停放之後內容就不會變，也不可以為了檢查而喚醒
++        }
++        if (this.entityChunk == null || this.entityChunk.isTransient() || this.entityChunk.lightcone$loadFailed) {
++            return "entities";
++        }
++        if (this.poiChunk == null || !this.poiChunk.isLoaded() || !this.poiChunk.isEmpty() || this.poiChunk.lightcone$loadFailed) {
++            return "poi";
++        }
++        if (PlatformHooks.get().forceNoSave(chunk) || !chunk.lightcone$canPark(this.world.getRedstoneGameTime()) || lightcone.region.IdleChunks.hasBlockEvents(this.world, this.chunkX, this.chunkZ)) {
++            return "content";
++        }
++        if (this.vanillaChunkHolder.hasChangesToBroadcast() || this.world.getCurrentWorldData().chunkHoldersToBroadcast.contains(this.vanillaChunkHolder)) {
++            return "broadcast";
+         }
++        if (!lightcone.region.IdleChunks.canPark(this.world, this.entityChunk)) {
++            return "entities";
++        }
++        return null;
++    }
++
++    private boolean lightcone$entitySaveFailed;
++    private final lightcone.region.SaveRetry lightcone$saveRetry = new lightcone.region.SaveRetry();
++
++    /** 停放之前的存檔先前失敗過時，要隔一段時間才再試。 */
++    boolean lightcone$canRetrySave() {
++        return this.lightcone$saveRetry.isDue(System.nanoTime());
++    }
++
++    /** 停放期間不會自動存檔，所以要先存好。實體沒有「改過沒有」的紀錄，只要有實體就要存。 */
++    boolean lightcone$needsSaveBeforePark() {
++        return !this.lightcone$isIdle() && (((LevelChunk)this.currentChunk).lightcone$needsSaveToPark() || this.lightcone$hasUnsavedContent() || !(this.entityChunk.isEmpty() && this.lastEntitySaveNull));
++    }
++
++    /** 區塊與 POI 有沒有還沒存檔的內容，不包含實體。 */
++    private boolean lightcone$hasUnsavedContent() {
++        return ((LevelChunk)this.currentChunk).lightcone$hasUnsavedContent() || this.poiChunk != null && this.poiChunk.isDirty();
++    }
++
++    /**
++     * 停放之前存檔。存檔和 {@link #lightcone$park} 必須在所屬區域的同一段執行裡接著做完，中間不可以執行別的工作，
++     * 否則停放的內容會比硬碟上的新，而且之後不會再存。
++     *
++     * @return 現在的內容都已經存檔
++     */
++    boolean lightcone$saveBeforePark() {
++        if (((LevelChunk)this.currentChunk).persistentDataContainer.dirty()) {
++            ((LevelChunk)this.currentChunk).markUnsaved(); // 只有外掛資料改變時，存檔不會清掉它的標記
++        }
++        this.lightcone$entitySaveFailed = false;
++        this.lightcone$saveRetry.begin();
++        try {
++            this.save(false);
++        } finally {
++            this.lightcone$saveRetry.end(!this.lightcone$entitySaveFailed && !this.lightcone$hasUnsavedContent(), System.nanoTime());
++        }
++        return this.lightcone$saveRetry.isSaved();
++    }
++
++    /** 離開區域的清單，內容從此凍結。必須剛確認過 {@link #lightcone$whyNotIdle()} 或 {@link #lightcone$canParkUnloaded()}。 */
++    void lightcone$park(final java.util.Collection<? super net.minecraft.world.level.block.entity.TickingBlockEntity> tickers) {
++        final LevelChunk chunk = (LevelChunk)this.currentChunk;
++        if (!lightcone.region.IdleChunks.isIdle(chunk)) {
++            if (!chunk.moonrise$isPostProcessingDone() && chunk.lightcone$isPostProcessingTrivial()) {
++                chunk.postProcessGeneration(this.world); // 只是標記完成，傳送給玩家時才不必修改
++            }
++            chunk.lightcone$park(this.world.getCurrentWorldData(), tickers);
++            lightcone.region.IdleChunks.freeze(chunk, this.entityChunk);
++        }
++        this.unregisterFromRegion();
++    }
++
++    /** 由位置的主人呼叫：重新計入切區並回到區域的清單。回來之後就可以修改。 */
++    public void lightcone$wake() {
++        TickThread.ensureTickThread(this.world, this.chunkX, this.chunkZ, "Cannot wake idle chunk off-main");
++        final ReentrantAreaLock.Node ticketLock = this.scheduler.chunkHolderManager.ticketLockArea.lock(this.chunkX, this.chunkZ);
++        try {
++            this.registerInRegion();
++            if (this.currentTicketLevel == ChunkHolderManager.FULL_LOADED_TICKET_LEVEL) {
++                this.scheduler.chunkHolderManager.idleQueue.remove(this.chunkX, this.chunkZ); // 重新計時
++                this.scheduler.chunkHolderManager.idleQueue.add(this.chunkX, this.chunkZ);
++            }
++        } finally {
++            this.scheduler.chunkHolderManager.ticketLockArea.unlock(ticketLock);
++        }
++        final LevelChunk chunk = (LevelChunk)this.currentChunk;
++        lightcone.region.IdleChunks.thaw(chunk);
++        final io.papermc.paper.threadedregions.RegionizedWorldData worldData = this.world.getCurrentWorldData();
++        if (this.currentFullChunkStatus.isOrAfter(FullChunkStatus.FULL)) {
++            worldData.addChunk(chunk);
++            this.scheduler.chunkHolderManager.ensureInAutosave(this);
++        }
++        chunk.lightcone$unpark(worldData, this.entityChunk);
+     }
+ 
+     // 必須持有票券鎖
+@@ -763,6 +908,8 @@ public final class NewChunkHolder {
+             && this.requestedGenStatus != ChunkStatus.FULL;
+     }
+ 
++    static final String FULL_NEIGHBOUR = "full_neighbour";
++
+     /** 回傳還不能卸下資料的原因，可以卸下時回傳 {@code null}。 */
+     String whyNotDetachable() {
+         if (!this.isFullStatusSettledBelowFull()) {
+@@ -797,7 +944,7 @@ public final class NewChunkHolder {
+             for (int dx = -1; dx <= 1; ++dx) {
+                 final NewChunkHolder neighbour = this.scheduler.chunkHolderManager.getChunkHolder(this.chunkX + dx, this.chunkZ + dz);
+                 if (neighbour != null && neighbour.currentTicketLevel <= ChunkHolderManager.FULL_LOADED_TICKET_LEVEL) {
+-                    return "full_neighbour";
++                    return FULL_NEIGHBOUR;
+                 }
+             }
+         }
+@@ -1024,6 +1171,7 @@ public final class NewChunkHolder {
+             if (chunk instanceof LevelChunk levelChunk) {
+                 levelChunk.setLoaded(false);
+                 PlatformHooks.get().chunkUnloadFromWorld(levelChunk);
++                levelChunk.lightcone$beforeFinalSave(); // LightCone - 停放閒置的區塊
+             }
+ 
+             final Completable<CompoundTag>[] chunkWrite = new Completable[1];
+@@ -1378,6 +1526,7 @@ public final class NewChunkHolder {
+             return ret;
+         }
+ 
++        if (this.pendingFullChunkStatus != this.currentFullChunkStatus && this.lightcone$isIdle()) this.lightcone$wake(); // LightCone - 停放閒置的區塊
+         this.processingFullStatus = true;
+         try {
+             for (;;) {
+@@ -1881,7 +2030,9 @@ public final class NewChunkHolder {
+         if (forceNoSaveChunk) lightcone.world.LoadFailures.chunkNotSaved(this.world, chunk); // LightCone - 載入失敗的內容不可以寫回硬碟
+ 
+         // can only synchronously save worldgen chunks during shutdown
++        if (shutdown && chunk instanceof LevelChunk full) full.lightcone$beforeFinalSave(); // LightCone - 停放閒置的區塊
+         boolean canSaveChunk = !forceNoSaveChunk && (chunk != null && ((shutdown || chunk instanceof LevelChunk) && chunk.isUnsaved()));
++        if (canSaveChunk && this.lightcone$saveRetry.isSaving()) canSaveChunk = ((LevelChunk)chunk).lightcone$needsSaveToPark(); // LightCone - 停放閒置的區塊：排程只因為時間經過而不同時不必重寫
+         boolean canSavePOI = !forceNoSaveChunk && (poi != null && poi.isDirty());
+         boolean canSaveEntities = entities != null;
+ 
+@@ -1926,6 +2077,7 @@ public final class NewChunkHolder {
+             PlatformHooks.get().chunkSyncSave(this.world, chunk, chunkData);
+ 
+             chunk.tryMarkSaved();
++            if (lightcone.region.IdleChunks.ENABLED && chunk instanceof LevelChunk full) full.lightcone$freeze.saved(this.lightcone$saveRetry.isSaving()); // LightCone - 停放閒置的區塊
+ 
+             final Completable<CompoundTag> completable = new Completable<>();
+ 
+@@ -1960,6 +2112,7 @@ public final class NewChunkHolder {
+                 chunkSave[0] = completable;
+             }
+         } catch (final Throwable thr) {
++            if (this.lightcone$saveRetry.shouldReport()) // LightCone - 停放閒置的區塊
+             LOGGER.error("Failed to save chunk data (" + this.chunkX + "," + this.chunkZ + ") in world '" + WorldUtil.getWorldName(this.world) + "'", thr);
+         }
+ 
+@@ -2029,6 +2182,8 @@ public final class NewChunkHolder {
+                 entitySave[0] = Completable.completed(save);
+             }
+         } catch (final Throwable thr) {
++            this.lightcone$entitySaveFailed = true; // LightCone - 停放閒置的區塊
++            if (this.lightcone$saveRetry.shouldReport()) // LightCone - 停放閒置的區塊
+             LOGGER.error("Failed to save entity data (" + this.chunkX + "," + this.chunkZ + ") in world '" + WorldUtil.getWorldName(this.world) + "'", thr);
+         }
+ 
+diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+index cfa5a9c5dac0af34722be1de18b397defabd126f..354c1951b6199ac97c58ca1c6e9ed5e0a1594dee 100644
+--- a/io/papermc/paper/threadedregions/RegionizedWorldData.java
++++ b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+@@ -807,6 +807,13 @@ public final class RegionizedWorldData {
+         if (!TickThread.isTickThreadFor(this.world, entity.chunkPosition())) {
+             throw new IllegalArgumentException("Entity " + entity + " is not under this region's control");
+         }
++        // LightCone start - 停放閒置的區塊
++        this.lightcone$restoreEntity(entity);
++    }
++
++    /** 放回停放中的實體。登記的區塊必須屬於目前的區域；實體自己記錄的位置可能不同，所以不檢查。 */
++    public void lightcone$restoreEntity(final Entity entity) {
++        // LightCone end - 停放閒置的區塊
+         if (this.allEntities.add(entity)) {
+             if (entity instanceof ServerPlayer player) {
+                 this.localPlayers.add(player);
+@@ -861,6 +868,17 @@ public final class RegionizedWorldData {
+         this.blockEvents.add(blockEventData);
+     }
+ 
++    // LightCone start - 停放閒置的區塊
++    public boolean lightcone$hasBlockEvents(final long chunkKey) {
++        for (final BlockEventData event : this.blockEvents) {
++            if (CoordinateUtils.getChunkKey(event.pos()) == chunkKey) {
++                return true;
++            }
++        }
++        return false;
++    }
++    // LightCone end - 停放閒置的區塊
++
+     public void pushBlockEvents(final Collection<? extends BlockEventData> blockEvents) {
+         for (final BlockEventData blockEventData : blockEvents) {
+             this.pushBlockEvent(blockEventData);
+@@ -906,7 +924,42 @@ public final class RegionizedWorldData {
+ 
+     public void setTickingBlockEntities(final boolean to) {
+         this.tickingBlockEntities = to;
++        if (!to && !this.lightcone$wokenTickers.isEmpty()) this.lightcone$flushWokenTickers(); // LightCone - 停放閒置的區塊
++    }
++
++    // LightCone start - 停放閒置的區塊
++    private static final java.util.concurrent.atomic.AtomicLong LIGHTCONE_CLOCKS = new java.util.concurrent.atomic.AtomicLong();
++    /** 每份資料不同。合併時保留接收的那一份，它的時間不會跳動，所以相同時兩個時刻可以直接相減。 */
++    public final long lightcone$clock = LIGHTCONE_CLOCKS.incrementAndGet();
++    // 執行方塊實體的途中才回到這個區域的，等這一輪結束再放回清單
++    private final List<TickingBlockEntity> lightcone$wokenTickers = new ArrayList<>();
++
++    public boolean lightcone$isTickingBlockEntities() {
++        return this.tickingBlockEntities;
++    }
++
++    /** 不可以在執行方塊實體的途中呼叫。 */
++    public void lightcone$removeTickers(final Set<TickingBlockEntity> tickers) {
++        if (!tickers.isEmpty()) {
++            this.blockEntityTickers.removeIf(tickers::contains);
++            this.pendingBlockEntityTickers.removeIf(tickers::contains);
++        }
++    }
++
++    /** 放回原本的執行順序，結果和一直留在清單裡相同。 */
++    public void lightcone$restoreTickers(final java.util.Collection<? extends TickingBlockEntity> tickers) {
++        if (!tickers.isEmpty()) {
++            this.lightcone$wokenTickers.addAll(tickers);
++            if (!this.tickingBlockEntities) this.lightcone$flushWokenTickers();
++        }
++    }
++
++    private void lightcone$flushWokenTickers() {
++        this.lightcone$wokenTickers.sort(java.util.Comparator.comparingLong(TickingBlockEntity::lightcone$tickOrder));
++        lightcone.region.TickOrder.merge(this.blockEntityTickers, this.lightcone$wokenTickers, TickingBlockEntity::lightcone$tickOrder);
++        this.lightcone$wokenTickers.clear();
+     }
++    // LightCone end - 停放閒置的區塊
+ 
+     public List<TickingBlockEntity> getBlockEntityTickers() {
+         return this.blockEntityTickers;
+diff --git a/io/papermc/paper/threadedregions/ThreadedRegionizer.java b/io/papermc/paper/threadedregions/ThreadedRegionizer.java
+index b23073f5ae6adec52ca03f2cd892ebd5e759aa54..f2b1897e3fcec833c3bafd367af1f815f1f29d3a 100644
+--- a/io/papermc/paper/threadedregions/ThreadedRegionizer.java
++++ b/io/papermc/paper/threadedregions/ThreadedRegionizer.java
+@@ -979,6 +979,16 @@ public final class ThreadedRegionizer<R extends ThreadedRegionizer.ThreadedRegio
+         private boolean isBlocked() {
+             return this.reservedSections != 0 || !this.mergeIntoLater.isEmpty() || !this.expectingMergeFrom.isEmpty();
+         }
++
++        /** {@code other} 正在等著併入本區域。 */
++        public boolean lightcone$isExpecting(final ThreadedRegion<R, S> other) {
++            this.regioniser.acquireReadLock();
++            try {
++                return this.expectingMergeFrom.contains(other);
++            } finally {
++                this.regioniser.releaseReadLock();
++            }
++        }
+         // LightCone end - 切區計入工作參照
+ 
+         public ThreadedRegion(final ThreadedRegionizer<R, S> regioniser) {
+diff --git a/net/minecraft/server/level/ChunkHolder.java b/net/minecraft/server/level/ChunkHolder.java
+index cd5a325d37f617431ceb568a655701601618198f..1d304f2b5e96544b21f3a0b7f6a5ed3d9be6bfab 100644
+--- a/net/minecraft/server/level/ChunkHolder.java
++++ b/net/minecraft/server/level/ChunkHolder.java
+@@ -65,16 +65,20 @@ public class ChunkHolder extends GenerationChunkHolder implements ca.spottedleaf
+ 
+     @Override
+     public final void moonrise$addReceivedChunk(final ServerPlayer player) {
++        synchronized (this.playersSentChunkTo) { // LightCone - 停放的區塊可能同時傳送給不同區域的玩家
+         if (!this.playersSentChunkTo.add(player)) {
+             throw new IllegalStateException("Already sent chunk " + this.pos + " in world '" + ca.spottedleaf.moonrise.common.util.WorldUtil.getWorldName(this.getChunkMap().level) + "' to player " + player);
+         }
++        } // LightCone - 停放的區塊可能同時傳送給不同區域的玩家
+     }
+ 
+     @Override
+     public final void moonrise$removeReceivedChunk(final ServerPlayer player) {
++        synchronized (this.playersSentChunkTo) { // LightCone - 停放的區塊可能同時傳送給不同區域的玩家
+         if (!this.playersSentChunkTo.remove(player)) {
+             throw new IllegalStateException("Already sent chunk " + this.pos + " in world '" + ca.spottedleaf.moonrise.common.util.WorldUtil.getWorldName(this.getChunkMap().level) + "' to player " + player);
+         }
++        } // LightCone - 停放的區塊可能同時傳送給不同區域的玩家
+     }
+ 
+     @Override
+@@ -84,12 +88,15 @@ public class ChunkHolder extends GenerationChunkHolder implements ca.spottedleaf
+ 
+     @Override
+     public final boolean moonrise$hasChunkBeenSent(final ServerPlayer to) {
++        synchronized (this.playersSentChunkTo) { // LightCone - 停放的區塊可能同時傳送給不同區域的玩家
+         return this.playersSentChunkTo.contains(to);
++        } // LightCone - 停放的區塊可能同時傳送給不同區域的玩家
+     }
+ 
+     @Override
+     public final List<ServerPlayer> moonrise$getPlayers(final boolean onlyOnWatchDistanceEdge) {
+         final List<ServerPlayer> ret = new java.util.ArrayList<>();
++        synchronized (this.playersSentChunkTo) { // LightCone - 停放的區塊可能同時傳送給不同區域的玩家
+         final ServerPlayer[] raw = this.playersSentChunkTo.getRawDataUnchecked();
+         for (int i = 0, len = this.playersSentChunkTo.size(); i < len; ++i) {
+             final ServerPlayer player = raw[i];
+@@ -98,6 +105,7 @@ public class ChunkHolder extends GenerationChunkHolder implements ca.spottedleaf
+             }
+             ret.add(player);
+         }
++        } // LightCone - 停放的區塊可能同時傳送給不同區域的玩家
+ 
+         return ret;
+     }
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index a4c610a56d607fc1dc192435f91ff2bafc989dba..9ca891647dc91bcdb01ccf16abd4550ce361bcb5 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -561,6 +561,12 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         // Paper end - rewrite chunk system
+     }
+ 
++    // LightCone start - 停放閒置的區塊
++    public final int lightcone$viewDistance(final ServerPlayer player) {
++        return this.getPlayerViewDistance(player);
++    }
++    // LightCone end - 停放閒置的區塊
++
+     private int getPlayerViewDistance(final ServerPlayer player) {
+         return ca.spottedleaf.moonrise.common.PlatformHooks.get().getSendViewDistance(player); // Paper - rewrite chunk system
+     }
+@@ -1677,6 +1683,12 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             return ChunkMap.this.level.getServer().getScaledTrackingDistance(range);
+         }
+ 
++        // LightCone start - 停放閒置的區塊
++        public final int lightcone$range() {
++            return this.getEffectiveRange();
++        }
++        // LightCone end - 停放閒置的區塊
++
+         private int getEffectiveRange() {
+             // Paper start - optimise entity tracker
+             final Entity entity = this.entity;
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index ea305c181bdf679452cbe7a33ef7a71d9dd1bc67..03d5deb3e1236b6a3a2b4c633d99c2041309a7b1 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -604,6 +604,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+                 // Paper end - per player mob spawning backoff
+             }
+             spawnCookie = NaturalSpawner.createState(chunkCount, this.level, this::getFullChunk, null, true);
++            lightcone.entity.PlayerMobCaps.countParked(this.level); // LightCone - 停放中的區塊離開了區域的清單，裡面的生物仍要計入每人的上限
+         } else {
+             spawnCookie = NaturalSpawner.createState(chunkCount, this.level, this::getFullChunk, !this.level.paperConfig().entities.spawning.perPlayerMobSpawns ? new LocalMobCapCalculator(this.chunkMap) : null, false);
+         }
+@@ -731,6 +732,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+     public void onLightUpdate(final LightLayer layer, final SectionPos pos) {
+         Runnable run = () -> { // Folia - region threading
+             ChunkHolder chunk = this.getVisibleChunkIfPresent(pos.chunk().pack());
++            lightcone.region.IdleChunks.beforeChange(this.level, pos.x(), pos.z()); // LightCone - 停放閒置的區塊
+             if (chunk != null && chunk.sectionLightChanged(layer, pos.y())) {
+                 ServerChunkCache.this.level.getCurrentWorldData().chunkHoldersToBroadcast.add(chunk); // Folia - region threading
+             }
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 3f2ef2e00a44acf14ab28d705d919db9fca6acbe..a35d5d6396b3af53305771aecdd6ec60ea3e35c9 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -460,6 +460,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+                 onEachLoad.accept(chunk);
+             }
+             if (loadedChunks.incrementAndGet() == requiredChunks) {
++                lightcone.region.WideActions.whenOwned(this, chunk != null ? chunk.getPos() : new ChunkPos(minChunkX, minChunkZ), minChunkX, minChunkZ, maxChunkX, maxChunkZ, ret.size() == requiredChunks, () -> { // LightCone - 停放閒置的區塊：等到整個範圍屬於同一個區域
+                 try {
+                     if (onLoad != null) {
+                         onLoad.accept(java.util.Collections.unmodifiableList(ret));
+@@ -471,6 +472,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+                         chunkHolderManager.removeTicketAtLevel(ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkTaskScheduler.CHUNK_LOAD, chunkPos, ticketLevel, holderIdentifier);
+                     }
+                 }
++                }); // LightCone - 停放閒置的區塊：等到整個範圍屬於同一個區域
+             }
+         };
+ 
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 7c847b5110c2451646728a99832d542a49211217..743b6618256656464918a8023f89ac8ea6786b44 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -628,6 +628,7 @@ public abstract class Entity
+     // LightCone end - 移動中的實體跨過區域邊界
+     // Folia start - region ticking
+     public long lightcone$tickOrder; // LightCone - 合併後維持執行順序
++    public volatile boolean lightcone$parked; // LightCone - 停放閒置的區塊，不在任何區域的清單上
+ 
+     public void updateTicks(long fromTickOffset, long fromRedstoneTimeOffset) {
+         if (this.activatedTick != Integer.MIN_VALUE) {
+@@ -6036,6 +6037,7 @@ public abstract class Entity
+ 
+     @Override
+     public void onSyncedDataUpdated(final EntityDataAccessor<?> accessor) {
++        if (this.lightcone$parked) lightcone.region.IdleChunks.beforeChange(this); // LightCone - 停放閒置的區塊
+         if (DATA_POSE.equals(accessor)) {
+             this.refreshDimensions();
+         }
+diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
+index 526ceb99fcd2c5038a7b2b1ff49db04b3c37b469..45b1077f7ad7f4a18420a974c7561b80b10ba2c0 100644
+--- a/net/minecraft/world/entity/LivingEntity.java
++++ b/net/minecraft/world/entity/LivingEntity.java
+@@ -330,6 +330,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+     protected LivingEntity(final EntityType<? extends LivingEntity> type, final Level level) {
+         super(type, level);
+         this.attributes = new AttributeMap(DefaultAttributes.getSupplier(type));
++        this.attributes.lightcone$owner = this; // LightCone - 停放閒置的區塊
+         this.craftAttributes = new org.bukkit.craftbukkit.attribute.CraftAttributeMap(this.attributes); // CraftBukkit
+         // CraftBukkit - this.setHealth(this.getMaxHealth()) inlined and simplified to skip the instanceof check for Player, as getBukkitEntity() is not initialized in constructor
+         this.entityData.set(LivingEntity.DATA_HEALTH_ID, this.getMaxHealth());
+diff --git a/net/minecraft/world/entity/ai/attributes/AttributeMap.java b/net/minecraft/world/entity/ai/attributes/AttributeMap.java
+index 79f9491df1ef25718cb24bfd00f5d703deb1d9c8..69f983c54d2b15a9a651ef20bdad43700b7e5ba3 100644
+--- a/net/minecraft/world/entity/ai/attributes/AttributeMap.java
++++ b/net/minecraft/world/entity/ai/attributes/AttributeMap.java
+@@ -28,7 +28,10 @@ public class AttributeMap {
+         this.supplier = supplier;
+     }
+ 
++    public net.minecraft.world.entity.@Nullable LivingEntity lightcone$owner; // LightCone - 停放閒置的區塊
++
+     private void onAttributeModified(final AttributeInstance attributeInstance) {
++        if (this.lightcone$owner != null && this.lightcone$owner.lightcone$parked) lightcone.region.IdleChunks.beforeChange(this.lightcone$owner); // LightCone - 停放閒置的區塊
+         // LightCone start - 外掛可能在背景修改屬性
+         if (lightcone.plugin.AsyncReads.mayApply()) {
+             Set<AttributeInstance> changed = this.lightcone$changed;
+diff --git a/net/minecraft/world/level/Level.java b/net/minecraft/world/level/Level.java
+index 5b5960965ce70763c4326290f551427cd586de6d..c01fc6ef51352b547d3f365bdccea214b5d94016 100644
+--- a/net/minecraft/world/level/Level.java
++++ b/net/minecraft/world/level/Level.java
+@@ -2154,7 +2154,7 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+             && lightcone.plugin.RegionAccess.heldWorldData((ServerLevel)this) == null;
+     }
+ 
+-    private long lightcone$worldTime() {
++    public long lightcone$worldTime() {
+         final io.papermc.paper.threadedregions.RegionizedServer.WorldLevelData data = this.tickData;
+         return data == null ? this.getLevelData().getGameTime() : data.nonRedstoneGameTime();
+     }
+diff --git a/net/minecraft/world/level/block/entity/BlockEntity.java b/net/minecraft/world/level/block/entity/BlockEntity.java
+index 9b7975622e881cf31f1bc4aee4bb568c93076144..48196d8d29dfbbc49419d66a3dd477be261bc9b9 100644
+--- a/net/minecraft/world/level/block/entity/BlockEntity.java
++++ b/net/minecraft/world/level/block/entity/BlockEntity.java
+@@ -74,6 +74,11 @@ public abstract class BlockEntity implements DebugValueSource, TypedInstance<Blo
+                     lightcone.plugin.RegionAccess.beforeRead(world, BlockEntity.this.worldPosition.getX() >> 4, BlockEntity.this.worldPosition.getZ() >> 4);
+                 }
+             }
++
++            @Override
++            protected void lightcone$beforeChange() {
++                lightcone.region.IdleChunks.beforeChange(BlockEntity.this); // LightCone - 停放閒置的區塊
++            }
+         };
+         // LightCone end - 排隊執行的外掛
+     }
+diff --git a/net/minecraft/world/level/chunk/BulkSectionAccess.java b/net/minecraft/world/level/chunk/BulkSectionAccess.java
+index 84733ae2f3543089a675d82542e77123044de477..8debb82410b04f89edfa2d9024660811117c4900 100644
+--- a/net/minecraft/world/level/chunk/BulkSectionAccess.java
++++ b/net/minecraft/world/level/chunk/BulkSectionAccess.java
+@@ -26,6 +26,7 @@ public class BulkSectionAccess implements AutoCloseable {
+             if (this.lastSection == null || this.lastSectionKey != sectionKey) {
+                 this.lastSection = this.acquiredSections.computeIfAbsent(sectionKey, key -> {
+                     ChunkAccess chunk = this.level.getChunk(SectionPos.blockToSectionCoord(pos.getX()), SectionPos.blockToSectionCoord(pos.getZ()));
++                    if (chunk instanceof LevelChunk full) lightcone.region.IdleChunks.beforeChange(full); // LightCone - 停放閒置的區塊
+                     LevelChunkSection result = chunk.getSection(sectionIndex);
+                     result.acquire();
+                     return result;
+diff --git a/net/minecraft/world/level/chunk/ChunkAccess.java b/net/minecraft/world/level/chunk/ChunkAccess.java
+index 11a5ad248f4db7330c75bc793f0d4b33ab749ea7..295a3448145caa73005369422f93523de3365986 100644
+--- a/net/minecraft/world/level/chunk/ChunkAccess.java
++++ b/net/minecraft/world/level/chunk/ChunkAccess.java
+@@ -573,6 +573,7 @@ public abstract class ChunkAccess implements LightChunk, StructureAccess, BiomeR
+ 
+     // CraftBukkit start
+     public void setNoiseBiome(int quartX, int quartY, int quartZ, Holder<Biome> biome) {
++        if (this instanceof LevelChunk chunk) lightcone.region.IdleChunks.beforeBiomeChange(chunk); // LightCone - 停放閒置的區塊
+         try {
+             int quartMinY = QuartPos.fromBlock(this.getMinY());
+             int quartMaxY = quartMinY + QuartPos.fromBlock(this.getHeight()) - 1;
+@@ -589,6 +590,7 @@ public abstract class ChunkAccess implements LightChunk, StructureAccess, BiomeR
+     // CraftBukkit end
+ 
+     public void fillBiomesFromNoise(final BiomeResolver biomeResolver) {
++        if (this instanceof LevelChunk chunk) lightcone.region.IdleChunks.beforeChange(chunk); // LightCone - 停放閒置的區塊
+         ChunkPos pos = this.getPos();
+         int quartMinX = QuartPos.fromBlock(pos.getMinBlockX());
+         int quartMinZ = QuartPos.fromBlock(pos.getMinBlockZ());
+diff --git a/net/minecraft/world/level/chunk/LevelChunk.java b/net/minecraft/world/level/chunk/LevelChunk.java
+index 9a9a3216e9dbcfb43ce3cb7bb5ea67100c709e0f..93e57e05dd2a9b59b7f0787bfeb9b21fe4ee2bf0 100644
+--- a/net/minecraft/world/level/chunk/LevelChunk.java
++++ b/net/minecraft/world/level/chunk/LevelChunk.java
+@@ -104,6 +104,103 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+     public boolean mustNotSave;
+     public boolean needsDecoration;
+     public long lightcone$timeOffset; // LightCone - 這個區塊的時間減去所在區域的時間，見 Level#lightcone$localTime
++    // LightCone start - 停放閒置的區塊
++    public final lightcone.region.FreezeGate lightcone$freeze = new lightcone.region.FreezeGate(); // 只由 IdleChunks 使用
++
++    private lightcone.region.@Nullable ParkedClock lightcone$parkedAt; // 只在停放期間有值
++    public volatile int lightcone$trackReach; // 停放期間：玩家在幾個區塊以內會看到裡面的實體
++    public volatile int @Nullable [] lightcone$countedMobs; // 停放期間：計入生怪上限的生物，依種類各有幾隻
++    public final java.util.concurrent.atomic.AtomicBoolean lightcone$wakeRequested = new java.util.concurrent.atomic.AtomicBoolean();
++
++    /**
++     * 內容在停放期間不動，結果和超出模擬距離時相同。
++     *
++     * <p>不可以停放的：會接收遊戲事件的方塊（振動不管模擬距離）、正在被打開的容器、還沒到期的排程。
++     */
++    public final boolean lightcone$canPark(final long redstoneTime) {
++        if (!this.loaded || !((LevelChunkTicks<Block>)this.blockTicks).lightcone$isOverdue(redstoneTime) || !((LevelChunkTicks<Fluid>)this.fluidTicks).lightcone$isOverdue(redstoneTime)) {
++            return false;
++        }
++        for (final GameEventListenerRegistry listeners : this.gameEventListenerRegistrySections.values()) {
++            if (!listeners.isEmpty()) {
++                return false;
++            }
++        }
++        for (final BlockEntity blockEntity : this.blockEntities.values()) {
++            if (blockEntity instanceof final net.minecraft.world.Container container && !container.getViewers().isEmpty()) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    /** 載入後沒有還要處理的工作，傳送給玩家時不必修改內容。 */
++    public final boolean lightcone$isPostProcessingTrivial() {
++        if (!this.pendingBlockEntities.isEmpty() || !this.upgradeData.isEmpty()) {
++            return false;
++        }
++        for (final ShortList positions : this.postProcessing) {
++            if (positions != null && !positions.isEmpty()) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    /** 之後沒有機會再存，或要求全部存檔時，在存檔之前呼叫。原因見 {@link lightcone.region.FreezeGate#saved}。 */
++    public final void lightcone$beforeFinalSave() {
++        if (this.lightcone$freeze.owesSave()) {
++            super.markUnsaved();
++        }
++    }
++
++    /** 有沒有還沒存檔的內容。有排程的區塊過了一個 tick 就算沒存檔，這裡不計算那種差異。 */
++    public final boolean lightcone$hasUnsavedContent() {
++        return super.isUnsaved() || ((LevelChunkTicks<Block>)this.blockTicks).lightcone$isDirty() || ((LevelChunkTicks<Fluid>)this.fluidTicks).lightcone$isDirty();
++    }
++
++    /** 停放之前要不要存檔。還欠一次存檔的區塊可能被不會通知的方式改過，所以每次都交給寫入的執行緒比對，內容不同才會寫。 */
++    public final boolean lightcone$needsSaveToPark() {
++        return this.lightcone$hasUnsavedContent() || this.lightcone$freeze.owesSave();
++    }
++
++    /** 離開區域的清單。{@code tickers} 收集要從執行清單移除的方塊實體，由呼叫者一次移除。 */
++    public final void lightcone$park(final io.papermc.paper.threadedregions.RegionizedWorldData worldData, final java.util.Collection<? super TickingBlockEntity> tickers) {
++        this.lightcone$parkedAt = lightcone.region.ParkedClock.now(worldData);
++        worldData.removeChunk(this);
++        this.unregisterTickContainerFromLevel(worldData.world);
++        tickers.addAll(this.tickersInLevel.values());
++    }
++
++    /** 回到目前的區域，補上停放期間經過的時間。 */
++    public final void lightcone$unpark(final io.papermc.paper.threadedregions.RegionizedWorldData worldData, final ca.spottedleaf.moonrise.patches.chunk_system.level.entity.ChunkEntitySlices entities) {
++        final lightcone.region.ParkedClock now = lightcone.region.ParkedClock.now(worldData);
++        final long redstoneOffset = this.lightcone$parkedAt.redstoneOffset(now);
++        final long tickOffset = this.lightcone$parkedAt.tickOffset(now);
++        this.lightcone$parkedAt = null;
++        this.lightcone$timeOffset -= redstoneOffset;
++        ((LevelChunkTicks<Block>)this.blockTicks).offsetTicks(redstoneOffset);
++        ((LevelChunkTicks<Fluid>)this.fluidTicks).offsetTicks(redstoneOffset);
++        this.registerTickContainerInLevel(worldData.world);
++        for (final TickingBlockEntity ticker : this.tickersInLevel.values()) {
++            final BlockEntity blockEntity = ticker.getTileEntity();
++            if (blockEntity != null) {
++                try {
++                    blockEntity.updateTicks(tickOffset, redstoneOffset);
++                } catch (final Exception ex) {
++                    LOGGER.error("停放的方塊實體 {}（{}）沒有完全恢復，已略過", blockEntity.getNameForReporting(), blockEntity.getBlockPos(), ex);
++                }
++            }
++        }
++        worldData.lightcone$restoreTickers(this.tickersInLevel.values());
++        lightcone.region.IdleChunks.restoreEntities(worldData, entities, tickOffset, redstoneOffset);
++    }
++
++    /** 停放中的區塊現在的時間，停止伺服器時沒有所屬區域也能使用。 */
++    public final long lightcone$parkedTime() {
++        return this.lightcone$parkedAt.redstoneTimeAt(this.level.lightcone$worldTime());
++    }
++    // LightCone end - 停放閒置的區塊
+     // CraftBukkit end
+ 
+     // Paper start
+@@ -253,6 +350,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+     @Override
+     public void markUnsaved() {
+         super.markUnsaved(); // Folia - region threading - unsavedListener is not really use
++        lightcone.region.IdleChunks.saveAgain(this); // LightCone - 停放閒置的區塊
+     }
+ 
+     @Override
+@@ -378,6 +476,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+     @Override
+     public @Nullable BlockState setBlockState(final BlockPos pos, final BlockState state, final @Block.UpdateFlags int flags) {
+         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this.level, pos, "Updating block asynchronously"); // Folia - region threading
++        lightcone.region.IdleChunks.beforeChange(this); // LightCone - 停放閒置的區塊
+         int y = pos.getY();
+         LevelChunkSection section = this.getSection(this.getSectionIndex(y));
+         boolean wasEmpty = section.hasOnlyAir();
+@@ -482,6 +581,16 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+     }
+ 
+     public @Nullable BlockEntity getBlockEntity(final BlockPos pos, final LevelChunk.EntityCreationType creationType) {
++        // LightCone start - 停放閒置的區塊：拿到方塊實體的人可以直接改內容，所以交出去之前先回到區域
++        if (lightcone.region.IdleChunks.isIdle(this)) {
++            if (!this.blockEntities.containsKey(pos) && !this.pendingBlockEntities.containsKey(pos) && !this.getBlockState(pos).hasBlockEntity()) {
++                return null;
++            }
++            if (!lightcone.region.IdleChunks.wakeIfOwned(this)) {
++                return this.blockEntities.get(pos);
++            }
++        }
++        // LightCone end - 停放閒置的區塊
+         // CraftBukkit start
+         BlockEntity blockEntity = lightcone.plugin.RegionAccess.readsAsync() ? null : this.level.lightcone$worldDataFor(pos).capturedTileEntities.get(pos); // Folia - region threading // LightCone - 外掛直接呼叫時可能沒有目前區域
+         if (blockEntity == null) {
+@@ -539,6 +648,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+ 
+     @Override
+     public void setBlockEntity(final BlockEntity blockEntity) {
++        lightcone.region.IdleChunks.beforeChange(this); // LightCone - 停放閒置的區塊
+         BlockPos pos = blockEntity.getBlockPos();
+         BlockState blockState = this.getBlockState(pos);
+         if (!blockState.hasBlockEntity()) {
+@@ -575,7 +685,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+ 
+     @Override
+     public @Nullable CompoundTag getBlockEntityNbtForSaving(final BlockPos blockPos, final HolderLookup.Provider registryAccess) {
+-        BlockEntity blockEntity = this.getBlockEntity(blockPos);
++        BlockEntity blockEntity = lightcone.region.IdleChunks.isIdle(this) ? this.blockEntities.get(blockPos) : this.getBlockEntity(blockPos); // LightCone - 停放的區塊只讀取
+         if (blockEntity != null && !blockEntity.isRemoved()) {
+             CompoundTag result = blockEntity.saveWithFullMetadata(this.level.registryAccess());
+             result.putBoolean("keepPacked", false);
+@@ -593,6 +703,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+ 
+     @Override
+     public void removeBlockEntity(final BlockPos pos) {
++        lightcone.region.IdleChunks.beforeChange(this); // LightCone - 停放閒置的區塊
+         if (this.isInLevel()) {
+             BlockEntity removeThis = this.blockEntities.remove(pos);
+             // CraftBukkit start - SPIGOT-5561: Also remove from pending map
+@@ -703,6 +814,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+ 
+     @Override
+     public boolean isUnsaved() {
++        if (lightcone.region.IdleChunks.isIdle(this)) return this.lightcone$hasUnsavedContent() || ((LevelChunkTicks<Block>)this.blockTicks).lightcone$isCounting() || ((LevelChunkTicks<Fluid>)this.fluidTicks).lightcone$isCounting(); // LightCone - 停止伺服器時，停放的區塊沒有所屬區域可以取得時間
+         // Paper start - rewrite chunk system
+         final long gameTime = this.level.getRedstoneGameTime(); // Folia - region threading
+         if (((ca.spottedleaf.moonrise.patches.chunk_system.ticks.ChunkSystemLevelChunkTicks)this.blockTicks).moonrise$isDirty(gameTime)
+@@ -710,7 +822,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+             return true;
+         }
+ 
+-        return super.isUnsaved();
++        return super.isUnsaved() || this.lightcone$freeze.owesSave(); // LightCone - 停放閒置的區塊
+         // Paper end - rewrite chunk system
+     }
+ 
+@@ -775,6 +887,7 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+     }
+ 
+     public void postProcessGeneration(final ServerLevel level) {
++        lightcone.region.IdleChunks.beforeChange(this); // LightCone - 停放閒置的區塊
+         ChunkPos chunkPos = this.getPos();
+ 
+         for (int sectionIndex = 0; sectionIndex < this.postProcessing.length; sectionIndex++) {
+diff --git a/net/minecraft/world/level/chunk/storage/RegionFile.java b/net/minecraft/world/level/chunk/storage/RegionFile.java
+index 50dd6c4b11106659c0191d84f22b79fb86892636..4481226edca138a8da849fb9f29b54924233f954 100644
+--- a/net/minecraft/world/level/chunk/storage/RegionFile.java
++++ b/net/minecraft/world/level/chunk/storage/RegionFile.java
+@@ -53,6 +53,7 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
+     private static final net.minecraft.nbt.CompoundTag EXTERNAL_STUB_COMPOUND = new net.minecraft.nbt.CompoundTag();
+ 
+     private final java.util.concurrent.atomic.AtomicInteger recalculateCount = new java.util.concurrent.atomic.AtomicInteger();
++    public final lightcone.region.SavedContent lightcone$saved = new lightcone.region.SavedContent(); // LightCone - 內容和上次寫入的相同就不重寫
+ 
+     private static long roundToSectors(final long bytes) {
+         return (bytes + 4095L) >>> 12;
+@@ -333,6 +334,7 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
+ 
+         synchronized (this) {
+             this.recalculateCount.getAndIncrement();
++            this.lightcone$saved.forgetAll(); // LightCone - 內容和上次寫入的相同就不重寫
+ 
+             LOGGER.warn("Corrupt regionfile header detected! Attempting to re-calculate header offsets for regionfile {}", this.path.toAbsolutePath(), new Throwable());
+ 
+@@ -933,6 +935,7 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
+     }
+ 
+     public synchronized void clear(final ChunkPos pos) throws IOException { // Paper - rewrite chunk system; synchronize header modification
++        this.lightcone$saved.forget(pos.x(), pos.z()); // LightCone - 內容和上次寫入的相同就不重寫
+         this.lightcone$checkWritable(pos); // LightCone - 改寫標頭之前一定要先備份成功
+         int offsetIndex = getOffsetIndex(pos);
+         int offset = this.offsets.get(offsetIndex);
+@@ -946,6 +949,7 @@ public class RegionFile implements AutoCloseable, ca.spottedleaf.moonrise.patche
+     }
+ 
+     protected synchronized void write(final ChunkPos pos, final ByteBuffer data) throws IOException {
++        this.lightcone$saved.forget(pos.x(), pos.z()); // LightCone - 內容和上次寫入的相同就不重寫
+         this.lightcone$checkWritable(pos); // LightCone - 改寫標頭之前一定要先備份成功
+         int offsetIndex = getOffsetIndex(pos);
+         int offset = this.offsets.get(offsetIndex);
+diff --git a/net/minecraft/world/level/chunk/storage/SerializableChunkData.java b/net/minecraft/world/level/chunk/storage/SerializableChunkData.java
+index f549d97f1a5365a8b258743e5bf7b27c1c807e53..8cf3750811acd15b3ad1a64b0ac7cd078944798f 100644
+--- a/net/minecraft/world/level/chunk/storage/SerializableChunkData.java
++++ b/net/minecraft/world/level/chunk/storage/SerializableChunkData.java
+@@ -492,7 +492,7 @@ public record SerializableChunkData(
+             heightmaps.put(entry.getKey(), (long[])data.clone());
+         }
+ 
+-        ChunkAccess.PackedTicks ticksForSerialization = chunk.getTicksForSerialization(level.getCurrentWorldData() == null && chunk instanceof ProtoChunk ? 0L : level.getRedstoneGameTime()); // Folia - region threading // LightCone - 沒有區域時也會儲存未完成的區塊，它的排程不使用時間
++        ChunkAccess.PackedTicks ticksForSerialization = chunk.getTicksForSerialization(chunk instanceof LevelChunk full && lightcone.region.IdleChunks.isIdle(full) ? full.lightcone$parkedTime() : level.getCurrentWorldData() == null && chunk instanceof ProtoChunk ? 0L : level.getRedstoneGameTime()); // Folia - region threading // LightCone - 沒有區域時也會儲存未完成或停放中的區塊，它們的排程不使用時間
+         ShortList[] postProcessingSections = Arrays.stream(chunk.getPostProcessing())
+             .map(shorts -> shorts != null && !shorts.isEmpty() ? new ShortArrayList(shorts) : null)
+             .toArray(ShortList[]::new);
+diff --git a/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java b/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
+index abc24f0c143e13a26a4e389fd10c121541824328..8ceb9f5b94fb129a5b560ffb8c081ba8b1a7bb5e 100644
+--- a/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
++++ b/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
+@@ -66,6 +66,7 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+     }
+ 
+     private void addAndRun(final BlockPos pos, final CollectingNeighborUpdater.NeighborUpdates update) {
++        if (!lightcone.region.IdleChunks.isBesideOwn(this.level, pos)) // LightCone - 停放閒置的區塊：執行時會交給下一個區域
+         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this.level, pos, "Adding block without owning region"); // Folia - region threading
+         boolean runningAlready = this.count > 0;
+         boolean tooManyUpdates = this.maxChainedNeighborUpdates >= 0 && this.count >= this.maxChainedNeighborUpdates;
+@@ -118,7 +119,7 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+         public boolean runNext(final Level level) {
+             // LightCone start - 等待過就用目前的方塊，不可以用等待前讀到的狀態
+             BlockState state = this.state;
+-            if (lightcone.plugin.ActionHold.waitedSince(this.mark)) {
++            if (lightcone.plugin.ActionHold.waitedSince(this.mark) || lightcone.region.IdleChunks.isBesideOwn(level, this.pos)) {
+                 state = lightcone.region.BoundaryUpdates.stateFor(level, this.pos);
+                 if (state == null) {
+                     lightcone.region.BoundaryUpdates.defer(level, this.pos, lightcone.region.BoundaryUpdates.UPDATE_REACH, () -> level.neighborChanged(this.pos, this.block, this.orientation));
+diff --git a/net/minecraft/world/ticks/LevelChunkTicks.java b/net/minecraft/world/ticks/LevelChunkTicks.java
+index fad6a537846f96dc23a068363d71f9f11188478b..3ac0f00e742c7c3fc564ef1dcb41255f8d3a692e 100644
+--- a/net/minecraft/world/ticks/LevelChunkTicks.java
++++ b/net/minecraft/world/ticks/LevelChunkTicks.java
+@@ -67,6 +67,28 @@ public class LevelChunkTicks<T> implements TickContainerAccess<T>, SerializableT
+     }
+     // Folia end - region threading
+ 
++    // LightCone start - 停放閒置的區塊
++    /** 內容和上次存檔時不同，不考慮時間經過造成的差異。 */
++    public final boolean lightcone$isDirty() {
++        return this.dirty;
++    }
++
++    /** 有沒有會隨時間變化的排程。還沒展開的不算，它們記錄的是剩餘時間，區塊開始執行時才計時。 */
++    public final boolean lightcone$isCounting() {
++        return !this.tickQueue.isEmpty();
++    }
++
++    /** 會隨時間變化的排程是否全部都已經到期，只等區塊開始執行。 */
++    public final boolean lightcone$isOverdue(final long now) {
++        for (final ScheduledTick<T> tick : this.tickQueue) {
++            if (tick.triggerTick() > now) {
++                return false;
++            }
++        }
++        return true;
++    }
++    // LightCone end - 停放閒置的區塊
++
+     public LevelChunkTicks() {
+     }
+ 
+diff --git a/net/minecraft/world/ticks/LevelTicks.java b/net/minecraft/world/ticks/LevelTicks.java
+index 5152ada4f76ff96b833d4b4bdb311b84f1ec99ee..7f20efdf24755f1536e84e38477828c5c1d78791 100644
+--- a/net/minecraft/world/ticks/LevelTicks.java
++++ b/net/minecraft/world/ticks/LevelTicks.java
+@@ -128,6 +128,7 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
+     @Override
+     public void schedule(final ScheduledTick<T> tick) {
+         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this.world, tick.pos(), "Cannot schedule tick for another region!"); // Folia - region threading
++        lightcone.region.IdleChunks.beforeChange(this.world, tick.pos()); // LightCone - 停放閒置的區塊
+         long chunkKey = ChunkPos.pack(tick.pos());
+         LevelChunkTicks<T> tickContainer = this.allContainers.get(chunkKey);
+         if (tickContainer == null) {
+@@ -265,6 +266,7 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
+ 
+     @Override
+     public boolean hasScheduledTick(final BlockPos pos, final T block) {
++        lightcone.region.IdleChunks.wakeIfOwned(this.world, pos.getX() >> 4, pos.getZ() >> 4); // LightCone - 停放閒置的區塊
+         LevelChunkTicks<T> tickContainer = this.allContainers.get(ChunkPos.pack(pos));
+         return tickContainer != null && tickContainer.hasScheduledTick(pos, block);
+     }
+@@ -289,6 +291,7 @@ public class LevelTicks<T> implements LevelTickAccess<T> {
+ 
+         for (int x = xMin; x <= xMax; x++) {
+             for (int z = zMin; z <= zMax; z++) {
++                lightcone.region.IdleChunks.wakeIfOwned(this.world, x, z); // LightCone - 停放閒置的區塊
+                 long containerPos = ChunkPos.pack(x, z);
+                 LevelChunkTicks<T> container = this.allContainers.get(containerPos);
+                 if (container != null) {

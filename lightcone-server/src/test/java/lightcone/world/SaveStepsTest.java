@@ -11,12 +11,15 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Timeout(30)
 class SaveStepsTest {
@@ -32,6 +35,8 @@ class SaveStepsTest {
         final Map<String, Runnable[]> waiting = new LinkedHashMap<>();
         final BlockingQueue<String> asked = new LinkedBlockingQueue<>();
         final AtomicBoolean closed = new AtomicBoolean();
+        final LongArrayList parked = new LongArrayList();
+        final List<Long> savedParked = new ArrayList<>();
         LongArrayList current;
         int parallel = 4;
 
@@ -73,6 +78,19 @@ class SaveStepsTest {
                 work.run();
                 this.current = null;
             });
+        }
+
+        @Override
+        public LongArrayList parked() {
+            return this.parked;
+        }
+
+        @Override
+        public void saveParked(final long section) {
+            if (section == 13L) {
+                throw new IllegalStateException("測試用的失敗");
+            }
+            this.savedParked.add(section);
         }
 
         @Override
@@ -124,6 +142,48 @@ class SaveStepsTest {
         task.run();
         assertEquals(List.of(), result.get(5L, TimeUnit.SECONDS));
         assertEquals(List.of(), server.savedRegions);
+    }
+
+    /** 停放的區段接上玩家的區域時只存自己，不會把整個區域再存一次；同時進行的數量有上限，一個失敗不影響其他的。 */
+    @Test
+    void 停放的區段各存一次() throws Exception {
+        final Server server = new Server();
+        final LongArrayList region = server.region(1000L);
+        for (long section = 0L; section < 50L; section++) {
+            server.parked.add(section);
+        }
+        final CompletableFuture<List<String>> result = server.start(5000L);
+        server.next().run();
+        region.addAll(server.parked);
+        for (int i = 0; i < 50; i++) {
+            final Runnable task = server.next();
+            assertTrue(server.tasks.size() < SaveSteps.PARKED_AT_ONCE);
+            task.run();
+        }
+        assertEquals(List.of(), result.get(5L, TimeUnit.SECONDS));
+        assertEquals(1, server.savedRegions.size());
+        assertEquals(LongStream.range(0L, 50L).filter(section -> section != 13L).boxed().toList(), server.savedParked.stream().sorted().toList());
+    }
+
+    /** 開始時停放的區段，在附近的區域存完之後才被喚醒：不在開始時的區域清單裡，最後也不再停放。 */
+    @Test
+    void 途中被喚醒的停放區段仍會存檔() throws Exception {
+        final Server server = new Server();
+        server.parallel = 1;
+        final LongArrayList first = server.region(1000L);
+        server.region(2000L);
+        server.parked.add(5L);
+        final CompletableFuture<List<String>> result = server.start(5000L);
+        final Runnable task = server.next();
+        server.parked.clear();
+        task.run();
+        first.add(5L);
+        server.next().run();
+        final Runnable woken = server.next();
+        assertNotNull(woken);
+        woken.run();
+        assertEquals(List.of(), result.get(5L, TimeUnit.SECONDS));
+        assertEquals(List.of(5L), server.savedParked);
     }
 
     @Test

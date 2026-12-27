@@ -25,7 +25,7 @@ class CanvasDefaultsTest {
         "plugins.legacy-scheduler", "commands.wait-for-targets", "events.check-unheard", "worlds.stop-to-create");
 
     /** 可以分世界設定的項目。 */
-    private static final List<String> WORLD_KEYS = List.of("special-mobs-per-world", "vanilla-respawn-search", "mob-cap-whole-world", "mob-despawn-whole-world");
+    private static final List<String> WORLD_KEYS = List.of("special-mobs-per-world", "vanilla-respawn-search", "mob-cap-whole-world", "mob-cap-full-range", "mob-despawn-whole-world");
 
     @TempDir
     private Path dir;
@@ -44,7 +44,7 @@ class CanvasDefaultsTest {
 
     private static List<Boolean> worldValues(final String... names) {
         final WorldSettings world = LightConeConfig.get().world(names);
-        return List.of(world.specialMobsPerWorld, world.vanillaRespawnSearch, world.mobCapWholeWorld, world.despawnWholeWorld);
+        return List.of(world.specialMobsPerWorld, world.vanillaRespawnSearch, world.mobCapWholeWorld, world.mobCapFullRange, world.despawnWholeWorld);
     }
 
     private static boolean respawnSearch(final String... names) {
@@ -149,6 +149,26 @@ class CanvasDefaultsTest {
             assertEquals(Stream.iterate(0, n -> n + 1).limit(WORLD_KEYS.size()).map(n -> n == chosen).toList(), worldValues("minecraft:the_nether", "world_nether"), WORLD_KEYS.get(i));
             assertEquals(WORLD_KEYS.stream().map(key -> false).toList(), worldValues("minecraft:overworld", "world"));
         }
+    }
+
+    private static List<Boolean> mobCap(final String... names) {
+        final WorldSettings world = LightConeConfig.get().world(names);
+        return List.of(world.mobCapFullRange, world.mobCapCanvasRange);
+    }
+
+    /** 這一項的 auto 不是單純關閉：CanvasMC 計入的範圍和 Folia 不同。 */
+    @Test
+    void 生怪上限照CanvasMC的範圍() throws IOException {
+        this.load(CANVAS, "");
+        assertEquals(List.of(false, true), mobCap("minecraft:overworld", "world"));
+        this.load(null, "");
+        assertEquals(List.of(true, false), mobCap("minecraft:overworld", "world"));
+        this.load(CANVAS, "compat:\n  canvas-config: false\n");
+        assertEquals(List.of(true, false), mobCap("minecraft:overworld", "world"));
+        this.load(CANVAS, "world-settings:\n  default:\n    mob-cap-full-range: false\n  minecraft:the_nether:\n    mob-cap-full-range: auto\n  minecraft:the_end:\n    mob-cap-full-range: true\n");
+        assertEquals(List.of(false, false), mobCap("minecraft:overworld", "world"));
+        assertEquals(List.of(false, true), mobCap("minecraft:the_nether", "world_nether"));
+        assertEquals(List.of(true, false), mobCap("minecraft:the_end", "world_the_end"));
     }
 
     @Test

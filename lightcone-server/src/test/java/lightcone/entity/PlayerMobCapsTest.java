@@ -3,7 +3,9 @@ package lightcone.entity;
 import ca.spottedleaf.moonrise.common.list.ReferenceList;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
@@ -16,6 +18,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import sun.misc.Unsafe;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -89,8 +92,54 @@ class PlayerMobCapsTest {
         }
     }
 
+    /** @param square 照 CanvasMC 的範圍：8 個區塊內的玩家都加，和 {@code ChunkMap.updatePlayerMobTypeMap} 相同 */
+    private static void spawn(final List<Player> players, final ChunkPos pos, final int count, final boolean square) {
+        if (!square) {
+            spawn(players, pos, count);
+            return;
+        }
+        for (final Player player : players) {
+            if (player.within(pos, 8)) {
+                player.mobCounts[MobCategory.MONSTER.ordinal()] += count;
+            }
+        }
+    }
+
     private static int left(final List<Player> players, final ChunkPos pos) {
         return PlayerMobCaps.left(map, near(players, pos, true), near(players, pos, false), pos, MobCategory.MONSTER, LIMIT);
+    }
+
+    /** 區塊停放之後，生物不在區域的清單裡。不管哪些區塊停放，每位玩家數到的都要和全部沒有停放時相同。 */
+    @Test
+    void 停放中的生物也算進上限() throws ReflectiveOperationException {
+        final Random random = new Random(20261227L);
+        for (int trial = 0; trial < 4_000; ++trial) {
+            final boolean square = (trial & 1) != 0;
+            final List<Player> players = new ArrayList<>();
+            final List<Player> expected = new ArrayList<>();
+            for (int i = random.nextInt(1, 4); i > 0; --i) {
+                final double x = random.nextDouble(-200.0, 200.0);
+                final double z = random.nextDouble(-200.0, 200.0);
+                final boolean spectator = random.nextInt(5) == 0;
+                players.add(Player.of(x, z, 4, spectator));
+                expected.add(Player.of(x, z, 4, spectator));
+            }
+            final Map<ChunkPos, int[]> parked = new HashMap<>();
+            for (int i = 0; i < 60; ++i) {
+                final ChunkPos pos = new ChunkPos(random.nextInt(-24, 24), random.nextInt(-24, 24));
+                final int count = random.nextInt(1, 5);
+                spawn(expected, pos, count, square);
+                if (random.nextBoolean()) {
+                    parked.computeIfAbsent(pos, ignored -> new int[MobCategory.values().length])[MobCategory.MONSTER.ordinal()] += count;
+                } else {
+                    spawn(players, pos, count, square);
+                }
+            }
+            for (int i = 0; i < players.size(); ++i) {
+                PlayerMobCaps.countParked(map, players.get(i), square, (chunkX, chunkZ) -> parked.get(new ChunkPos(chunkX, chunkZ)));
+                assertArrayEquals(expected.get(i).mobCounts, players.get(i).mobCounts);
+            }
+        }
     }
 
     @Test
@@ -117,6 +166,35 @@ class PlayerMobCapsTest {
         final ChunkPos pos = new ChunkPos(6, 6);
         spawn(players, pos, LIMIT);
         assertEquals(0, left(players, pos));
+    }
+
+    /** 不管誰讓區塊運作，外掛取消一次生成，這個區塊的名額就少一個；沒有參與計算的人不受影響。 */
+    @Test
+    void 生成被取消時名額會變少() throws ReflectiveOperationException {
+        final Random random = new Random(20261227L);
+        int tested = 0;
+        int fromNear = 0;
+        for (int trial = 0; trial < 4_000; ++trial) {
+            final List<Player> players = new ArrayList<>();
+            for (int i = random.nextInt(1, 5); i > 0; --i) {
+                players.add(Player.of(random.nextDouble(-150.0, 150.0), random.nextDouble(-150.0, 150.0), random.nextInt(4, 9), random.nextInt(3) == 0));
+            }
+            final ChunkPos pos = new ChunkPos(random.nextInt(-10, 10), random.nextInt(-10, 10));
+            final int before = left(players, pos);
+            PlayerMobCaps.fail(map, near(players, pos, true), near(players, pos, false), pos, MobCategory.MONSTER);
+            final int failures = players.stream().mapToInt(player -> player.mobBackoffCounts[MobCategory.MONSTER.ordinal()]).sum();
+            if (before == Integer.MAX_VALUE) {
+                assertEquals(0, failures);
+                continue;
+            }
+            ++tested;
+            assertEquals(before - 1, left(players, pos));
+            assertTrue(players.stream().noneMatch(player -> player.spectator && player.mobBackoffCounts[MobCategory.MONSTER.ordinal()] != 0));
+            if (near(players, pos, true).size() != 0 && players.stream().noneMatch(player -> !player.spectator && player.within(pos, player.simulation))) {
+                ++fromNear;
+            }
+        }
+        assertTrue(tested > 1_000 && fromNear > 50, tested + " " + fromNear);
     }
 
     @Test

@@ -8,6 +8,7 @@ import io.papermc.paper.threadedregions.TickRegionScheduler;
 import io.papermc.paper.threadedregions.TickRegions;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,6 +22,7 @@ import java.util.function.BooleanSupplier;
 import lightcone.config.LightConeConfig;
 import lightcone.plugin.ExclusiveCommands;
 import lightcone.plugin.PluginContext;
+import lightcone.region.IdleChunks;
 import lightcone.schedule.SyncCalls;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.chat.Component;
@@ -210,6 +212,22 @@ public final class FullSave {
                 regions.add(sections);
             });
             return regions;
+        }
+
+        @Override
+        public LongArrayList parked() {
+            final LongOpenHashSet sections = new LongOpenHashSet();
+            if (this.chunks) {
+                final int shift = this.level.moonrise$getRegionChunkShift();
+                IdleChunks.unsaved(this.level).forEach((long chunk) ->
+                    sections.add(CoordinateUtils.getChunkKey(CoordinateUtils.getChunkX(chunk) >> shift, CoordinateUtils.getChunkZ(chunk) >> shift)));
+            }
+            return new LongArrayList(sections);
+        }
+
+        @Override
+        public void saveParked(final long section) {
+            this.level.moonrise$getChunkTaskScheduler().chunkHolderManager.lightcone$saveSection(CoordinateUtils.getChunkX(section), CoordinateUtils.getChunkZ(section));
         }
 
         private int chunkX(final long section) {

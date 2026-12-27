@@ -18,15 +18,16 @@ public final class PlayerRegionHold {
     private int maxX;
     private int maxZ;
 
-    public void update(final ServerLevel world, final int chunkX, final int chunkZ) {
+    public void update(final ServerLevel world, final int chunkX, final int chunkZ, final int tickViewDistance, final int loadViewDistance) {
         if (!CompactRegions.enabled()) {
             return;
         }
         final int shift = world.moonrise$getRegionChunkShift();
-        final int newMinX = (chunkX - RADIUS_CHUNKS) >> shift;
-        final int newMinZ = (chunkZ - RADIUS_CHUNKS) >> shift;
-        final int newMaxX = (chunkX + RADIUS_CHUNKS) >> shift;
-        final int newMaxZ = (chunkZ + RADIUS_CHUNKS) >> shift;
+        final int radius = IdleChunks.ENABLED ? IdleChunks.holdRadius(tickViewDistance, loadViewDistance) : RADIUS_CHUNKS;
+        final int newMinX = (chunkX - radius) >> shift;
+        final int newMinZ = (chunkZ - radius) >> shift;
+        final int newMaxX = (chunkX + radius) >> shift;
+        final int newMaxZ = (chunkZ + radius) >> shift;
         if (this.held && newMinX == this.minX && newMinZ == this.minZ && newMaxX == this.maxX && newMaxZ == this.maxZ) {
             return;
         }

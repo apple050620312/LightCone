@@ -4,6 +4,7 @@ import ca.spottedleaf.moonrise.common.util.TickThread;
 import lightcone.config.LightConeConfig;
 import lightcone.event.TravelEvents;
 import lightcone.region.CompactRegions;
+import lightcone.region.IdleChunks;
 import io.papermc.paper.event.inventory.PlayerBundleItemSelectEvent;
 import io.papermc.paper.event.player.PlayerLecternPageChangeEvent;
 import io.papermc.paper.plugin.configuration.PluginMeta;
@@ -221,6 +222,7 @@ public final class SharedInventories {
 
     /** 外掛透過 API 取用任何物品欄之前呼叫。 */
     public static void beforeAccess(final Container container) {
+        IdleChunks.beforeChange(container);
         if (!PluginTiers.isActive()) {
             return;
         }

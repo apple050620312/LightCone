@@ -40,12 +40,14 @@ public final class LightConeConfig {
      * @param skipFailedTasks 核心排定的工作碰到別的區域時只放棄那一件
      * @param earlyChunkTasks 外掛在等區塊載入時，在 tick 之間就執行那個區域的區塊工作
      * @param waitForChunks 動作範圍超出目前的區域時，先載入整個範圍再執行
+     * @param parkIdleChunks 外圈沒有東西會動的區塊不計入切區
+     * @param parkDelayTicks 停放之前要等多久
      * @param tasksBetweenTicks 玩家的操作與區域的工作不等下一個 tick
      * @param spreadTicks 把各區域執行 tick 的時間錯開
      */
     public record Regions(boolean compact, int sectionExponent, int bufferSections, int mergeRadius, int releaseDelayTicks,
                           boolean preciseBorders, boolean earlySplit, boolean skipFailedTasks, boolean earlyChunkTasks, boolean waitForChunks,
-                          boolean tasksBetweenTicks, boolean spreadTicks) {}
+                          boolean parkIdleChunks, int parkDelayTicks, boolean tasksBetweenTicks, boolean spreadTicks) {}
 
     /**
      * 外掛相容層。
@@ -313,6 +315,8 @@ public final class LightConeConfig {
             bool(yaml, "regions.skip-failed-tasks", true, "伺服器排定的工作碰到別的區域時，記錄後只放棄那一件；登入與傳送做到一半時會收拾好，必要時請玩家重新連線。關閉時和 Folia 相同，整台伺服器會停止。"),
             bool(yaml, "regions.early-chunk-tasks", true, "外掛等待區塊載入時，在兩個 tick 之間就處理那個區塊，和 Paper 相同。沒有外掛在等的時候不影響排程。關閉時與 Folia 相同，每個區塊要等大約三個 tick。只在伺服器啟動時讀取。"),
             bool(yaml, "regions.wait-for-chunks", true, "結構方塊與拼圖方塊的範圍超出目前的區域時，先載入整個範圍再執行，會晚幾個 tick。關閉時和 Folia 相同，立刻執行，範圍太遠時會失敗。"),
+            bool(yaml, "regions.park-idle-chunks", false, "實驗中。載入範圍外圈的區塊，裡面沒有任何東西會動時不影響區域大小，玩家靠得更近也能各自執行。有東西要改變它時才恢復。precise-borders 關閉時沒有作用。"),
+            integer(yaml, "regions.park-delay-ticks", 1_200, 0, 12_000, "park-idle-chunks 開啟時，區塊進入外圈後等幾個 tick 才停放。太短的話，玩家經過的區塊會一直停放又恢復，多用 CPU。只在伺服器啟動時讀取。"),
             boolOrAuto(yaml, "regions.tasks-between-ticks", true, "玩家的操作（移動、點擊、攻擊等）與區域的工作一到就處理，不等下一個 tick，和 Paper、CanvasMC 相同。關閉時與 Folia 預設的 EDF 相同，每個操作平均多等 25 毫秒，傳送與載入區塊要多等幾個 tick。paper-global.yml 的 threaded-regions.scheduler 是 WORK_STEALING 時本來就會這樣做，這一項沒有作用。只在伺服器啟動時讀取。先前版本寫的 auto 和 true 相同。"),
             bool(yaml, "regions.spread-ticks", true, "把各區域執行 tick 的時間錯開。從同一個區域分出來的區域，每 50 毫秒會一起開始，互相搶快取與記憶體，每一個都變慢；錯開之後比較省 CPU。正在挪動的區域暫時是 19.9 TPS，不擠了就停在那裡；間隔與每個 tick 做的事都不變。關閉時和 Folia 相同，照原本的時間一起開始。")
         );
@@ -495,6 +499,11 @@ public final class LightConeConfig {
             @Override
             public boolean readAuto(final String key, final String comment) {
                 return this.read(key, !LightConeConfig.this.compat.likeCanvas(), comment);
+            }
+
+            @Override
+            public boolean adoptsCanvas(final String key) {
+                return LightConeConfig.this.compat.likeCanvas() && !(this.chosen(key) instanceof Boolean);
             }
         });
     }

@@ -21,6 +21,8 @@
 | `release-delay-ticks` | `60` | 區塊離開範圍後，等幾個 tick 才卸下。太短會反覆分合。範圍 0 到 12000。 |
 | `precise-borders` | `true` | 區域邊界只看區塊實際屬於誰，旁邊沒有區域的位置不會變成隱形牆，已載入的範圍內傳送都當場完成。關閉時照 Folia 的方式多留幾個區塊。 |
 | `early-split` | `true` | 兩邊遠到不會再合併時就分開。關閉時和 Folia 一樣，要多離開一段緩衝的距離才分開。 |
+| `park-idle-chunks` | `false` | 實驗中。已載入、但在模擬距離以外的區塊，裡面沒有東西會改變時不影響區域大小，玩家靠得更近也能各自執行；要改變裡面的東西時才恢復。開啟後，存檔的寫入量會增加，玩家移動時也會多用一點 CPU。`precise-borders` 關閉時沒有作用。只在伺服器啟動時讀取。見[設計 4.7](design.zh-TW.md#47-停放閒置的區塊實驗)。 |
+| `park-delay-ticks` | `1200` | `park-idle-chunks` 開啟時，區塊進入模擬距離以外的外圈後，等幾個 tick 才停放。太短的話，玩家經過的區塊會一直停放又恢復，多用 CPU。只在伺服器啟動時讀取。範圍 0 到 12000。 |
 | `skip-failed-tasks` | `true` | 伺服器排定的工作碰到別的區域時，記錄後只放棄那一件；登入與傳送做到一半時會收拾好，必要時請玩家重新連線。關閉時與 Folia 相同，整台伺服器會停止。 |
 | `early-chunk-tasks` | `true` | 外掛等待區塊載入時，在兩個 tick 之間就處理那個區塊，和 Paper 相同。沒有外掛在等的時候不影響排程。關閉時與 Folia 相同，每個區塊要等大約三個 tick。只在伺服器啟動時讀取。 |
 | `tasks-between-ticks` | `true` | 玩家的操作與交給區域的工作，在兩個 tick 之間就處理，不必等到下一個 tick（最久 50 毫秒）。關閉時與 Folia 預設的 `EDF` 排程相同。`threaded-regions.scheduler` 是 `WORK_STEALING` 時本來就這樣做，這一項沒有作用。舊設定檔裡的 `auto` 等於 `true`。只在伺服器啟動時讀取。 |
@@ -280,7 +282,7 @@ world-settings:
 | `instant-ender-pearls` | `true` | 終界珍珠命中的當下就傳送玩家，和平難度不生成終界蟎，和原版相同。關閉時一律晚一個遊戲刻才傳送。 |
 | `instant-pet-teleports` | `true` | 寵物追上主人時當下就傳送，和原版相同。關閉時一律晚一個遊戲刻。 |
 | `mob-cap-whole-world` | `auto` | Paper 的 `per-player-mob-spawns` 關閉時，生怪上限以整個世界計算，和原版相同。關閉時每個區域各有一份上限，怪物總數會隨區域數量增加。`auto` 平常是 `true`；從 CanvasMC 換過來時是 `false`，和原本相同。 |
-| `mob-cap-full-range` | `true` | Paper 的 `per-player-mob-spawns` 開啟時，每位玩家的生怪上限計入 128 格內的生物，旁觀者不算，和原版的範圍相同。關閉時與 Paper、Folia 相同，只計入 `simulation-distance` 以內的；距離設得比 8 小時，走到外面停住的生物不算數，總數會超過上限。 |
+| `mob-cap-full-range` | `auto` | Paper 的 `per-player-mob-spawns` 開啟時，每位玩家的生怪上限計入 128 格內的生物，旁觀者不算，區塊每個 tick 以隨機的順序生怪，和原版相同。關閉時與 Paper、Folia 相同，只計入 `simulation-distance` 以內的；距離設得比 8 小時，走到外面停住的生物不算數，相鄰的玩家也各有一份上限，總數會超過原版。`auto` 平常是 `true`；從 CanvasMC 換過來時用它的算法，計入 8 個區塊內的生物，名額只看 `simulation-distance` 以內的玩家，怪物的數量和原本相同。 |
 | `mob-despawn-whole-world` | `auto` | 怪物要不要消失，看的是整個世界最近的玩家，和原版相同。關閉時，附近沒有玩家的區域裡，怪物永遠不會消失。`auto` 平常是 `true`；從 CanvasMC 換過來時是 `false`，和原本相同。 |
 | `spawners-see-all-players` | `true` | 啟動範圍超過 32 格的生怪磚看得到其他區域的玩家。關閉時只看得到同一個區域的玩家。 |
 | `redstone-across-regions` | `true` | 紅石、鐵軌、絆線與其他方塊更新走到區域邊緣或還沒載入的位置時，交給隔壁處理，不會遺失。關閉時直接丟棄，紅石機器可能卡住。 |

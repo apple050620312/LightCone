@@ -147,6 +147,19 @@ The fully loaded areas of two regions never overlap. All chunks and entities a p
 - After a merge or a split, entities and block entities still run in the order in which they were originally added. If the order changed, two hopper minecarts competing for the same item, or the push from a series of TNT, would give different results.
 - The speed of objects does not decide whether regions merge. Speed does not reveal an object that is only accelerated within the same tick, or updates that spread without movement. And expanding in all directions by the highest speed would merge many regions that the object never passes through.
 
+### 4.7 Parking idle chunks (experimental)
+
+With `regions.park-idle-chunks` on, a fully loaded chunk outside the simulation distance is "parked" when nothing in it can change: it leaves the lists of its region and no longer counts when regions are split. In a flat world with view distance 7 and simulation distance 4, two players who stand still normally have to be 25 chunks apart to be in separate regions. With parking, 17 chunks are enough. It is off by default.
+
+- The content of a parked chunk is frozen. Every region may read it, and none may change it. A region that needs to change it acquires that place first and takes the chunk back ("wakes" it) before the change.
+- Chunks that can still change on their own, or that are in use, are not parked. That includes chunks with scheduled ticks that are not due yet, villager workstations and beds (POI), blocks that listen for vibrations, containers that are open, and mobs that a player can see or that are leashed, ridden, trading or part of a raid.
+- A chunk is saved before it is parked, and is not rewritten when the content is the same. It is not auto-saved while parked, because it matches what is on disk. `/save-all` and stopping the server check again for changes that were missed.
+- Parked mobs can still be found, and still count towards the mob cap of each player. Waking a chunk makes up for the time it was parked, so the result is the same as if it had stayed outside the simulation distance.
+
+Parking and waking both cost time, so a chunk is parked only after it has stayed at the edge for `regions.park-delay-ticks` (1200 by default, which is 60 seconds). With a delay of only 3 seconds, chunks that players pass are parked and then woken as they come closer: with 13 players walking on normal terrain, CPU time rose by 12–19%. With 60 seconds it rose by 2–3%. More is also written to disk: 22–25% more was measured with the 3-second delay.
+
+The number of regions barely changes while players keep moving. The benefit comes when they stay in one place, so this suits servers where players spend most of their time at bases and farms. Turn it on only when it helps.
+
 ## 5. Interaction across regions
 
 The buffer only covers mechanics whose reach has a limit. Other mechanics have to be handled at the moment they cross the border. A wider buffer does not help.
@@ -514,6 +527,7 @@ In principle, every change that differs from Folia has a switch, listed in [Conf
 | When a queued plugin uses `getChunkAtAsync` for a chunk that is already loaded, the request finishes at once, as on Paper | If the plugin then waits for the result, two regions wait for each other and the server hangs |
 | When a plugin searches an area as large as a whole world, the existing regions are walked instead | The server runs out of memory |
 | When the server itself searches an area for entities, the part outside the current region is skipped | It reads entities that another region is modifying, or two regions write to the same cache at the same time |
+| Raids skip places in other regions when they choose where to appear | Raiders appear in another region, and two regions change the same data at the same time |
 | Finding out which structure a position belongs to does not require owning the chunk where the structure starts | After a world is reopened from disk, the server may stop when players come near a structure |
 | When one step of the world tick touches another region, only that step is skipped and logged | The whole server stops |
 | After a plugin moves a mob far away directly, the paths and targets it still remembers but can no longer read are cleared | The mob fails on every tick and stays where it is |

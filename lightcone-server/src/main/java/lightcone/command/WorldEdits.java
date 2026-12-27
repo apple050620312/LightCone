@@ -13,6 +13,7 @@ import lightcone.event.TravelEvents;
 import lightcone.plugin.ExclusiveCommands;
 import lightcone.plugin.PluginTeleports;
 import lightcone.plugin.RegionAccess;
+import lightcone.region.IdleChunks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.Vec3i;
@@ -174,9 +175,10 @@ public final class WorldEdits {
         if (!ExclusiveCommands.isHeld()) {
             return false;
         }
+        IdleChunks.unsaved(level).forEach((long chunk) -> RegionAccess.claim(level, ChunkPos.getX(chunk), ChunkPos.getZ(chunk))); // 先讓它們有所屬的區域
         final int regions = countRegions(level);
         if (regions == 0) {
-            // 每個載入中的區塊都屬於某個區域，沒有區域就沒有要儲存的區塊；但先前卸載的區塊可能還在寫入
+            // 不屬於任何區域的區塊都已經存檔，沒有區域就沒有要儲存的區塊；但先前卸載的區塊可能還在寫入
             chunks.saveAllChunksRegionised(flush, false, false, false, true, true, true);
         }
         final int visited = eachRegion(level, index -> chunks.saveAllChunksRegionised(flush, false, false, false, index == 0, index == regions - 1, true));

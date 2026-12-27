@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:34:01 +0800
+Subject: [PATCH] Spawn mobs in a random chunk order again
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+每人生怪上限開啟時，Paper 不再打亂生怪區塊的先後，因為每位玩家的名額只由自己範圍內的區塊使用。mob-cap-full-range 計入 128 格內
+的生物之後，相鄰的玩家共用名額，順序固定會讓排在前面的區塊一直先用掉，另一位玩家附近的生物越來越少。開啟時每個 tick 打亂一次，和原版
+相同；這個 tick 沒有要生的種類時不打亂。
+
+從 CanvasMC 換過來的伺服器（auto）改用它的算法：計入 8 個區塊內的生物，名額只看讓區塊運作的玩家，順序不打亂。怪物的數量不會因為換核心
+而改變。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index c90dabb763b1e2a0792bf24a6548f21d560b8ad7..71c3445b12c580f1818ac238556f78488558e353 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -256,7 +256,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+         final int index = entity.getType().getCategory().ordinal();
+         final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> inRange =
+-            this.level.moonrise$getNearbyPlayers().getPlayers(entity.chunkPosition(), ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.TICK_VIEW_DISTANCE);
++            this.level.moonrise$getNearbyPlayers().getPlayers(entity.chunkPosition(), this.level.lightcone$settings.mobCapCanvasRange ? ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.SPAWN_RANGE : ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.TICK_VIEW_DISTANCE); // LightCone - 從 CanvasMC 換過來時照它的範圍
+         if (inRange == null) {
+             return;
+         }
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index 03d5deb3e1236b6a3a2b4c633d99c2041309a7b1..52e18a16356323df33c85115b872b351c2c3471e 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -640,7 +640,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+             profiler.popPush("shuffleSpawningChunks");
+             // Paper start - chunk tick iteration optimisation
+             this.shuffleRandom.setSeed(this.level.getRandom().nextLong());
+-            if (!this.level.paperConfig().entities.spawning.perPlayerMobSpawns) Util.shuffle(spawningChunks, this.level.getRandom()); // Paper - Optional per player mob spawns; do not need this when per-player is enabled
++            if (!this.level.paperConfig().entities.spawning.perPlayerMobSpawns || this.level.lightcone$settings.mobCapFullRange && !spawningCategories.isEmpty()) Util.shuffle(spawningChunks, this.level.getRandom()); // Paper - Optional per player mob spawns; do not need this when per-player is enabled // LightCone - 附近的玩家共用名額，順序固定的話，排在前面的區塊會一直先用掉
+             // Paper end - chunk tick iteration optimisation
+             profiler.popPush("tickSpawningChunks");
+ 

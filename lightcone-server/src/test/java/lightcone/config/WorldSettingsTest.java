@@ -33,6 +33,11 @@ class WorldSettingsTest {
         assertEquals(written, again);
     }
 
+    /** 每個設定鍵自己的欄位。{@code mobCapCanvasRange} 是 mob-cap-full-range 寫 auto 時的第三種結果，沒有自己的鍵，由 CanvasDefaultsTest 測試。 */
+    private static java.util.List<Field> ownFields() {
+        return java.util.Arrays.stream(WorldSettings.class.getFields()).filter(field -> !field.getName().equals("mobCapCanvasRange")).toList();
+    }
+
     @Test
     void eachKeyControlsItsOwnField() throws IllegalAccessException {
         final java.util.List<String> keys = new java.util.ArrayList<>();
@@ -41,11 +46,11 @@ class WorldSettingsTest {
             return fallback;
         });
         assertEquals(keys.size(), new java.util.HashSet<>(keys).size());
-        assertEquals(WorldSettings.class.getFields().length, keys.size());
+        assertEquals(ownFields().size(), keys.size());
         for (final String off : keys) {
             final WorldSettings settings = new WorldSettings((key, fallback, comment) -> !key.equals(off));
             int disabled = 0;
-            for (final Field field : WorldSettings.class.getFields()) {
+            for (final Field field : ownFields()) {
                 if (!field.getBoolean(settings)) {
                     ++disabled;
                 }

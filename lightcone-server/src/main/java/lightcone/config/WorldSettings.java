@@ -15,6 +15,11 @@ public final class WorldSettings {
         default boolean readAuto(final String key, final String comment) {
             return this.read(key, true, comment);
         }
+
+        /** 這一項寫 auto，而且伺服器是從 CanvasMC 換過來的。它的做法不是單純開或關的項目才需要。 */
+        default boolean adoptsCanvas(final String key) {
+            return false;
+        }
     }
 
     /** 流浪商人、巡邏隊、夜魅、貓、圍村以整個世界計時 */
@@ -44,6 +49,8 @@ public final class WorldSettings {
     public final boolean mobCapWholeWorld;
     /** 每位玩家的生怪上限計入 128 格內的生物 */
     public final boolean mobCapFullRange;
+    /** 每位玩家的生怪上限照 CanvasMC 的範圍：計入 8 個區塊內的生物，名額只看讓區塊運作的玩家 */
+    public final boolean mobCapCanvasRange;
     /** 消失距離看整個世界的玩家 */
     public final boolean despawnWholeWorld;
     /** 生怪磚看得到其他區域的玩家 */
@@ -81,7 +88,8 @@ public final class WorldSettings {
         this.instantPearls = source.read("instant-ender-pearls", true, "終界珍珠命中的當下就傳送玩家，和平難度不生成終界蟎，和原版相同。關閉時一律晚一個遊戲刻才傳送。");
         this.instantPets = source.read("instant-pet-teleports", true, "寵物追上主人時當下就傳送，和原版相同。關閉時一律晚一個遊戲刻。");
         this.mobCapWholeWorld = source.readAuto("mob-cap-whole-world", "Paper 的 per-player-mob-spawns 關閉時，生怪上限以整個世界計算，和原版相同。關閉時每個區域各有一份上限，怪物總數會隨區域數量增加。auto 平常是 true；從 CanvasMC 換過來時是 false，和原本相同。");
-        this.mobCapFullRange = source.read("mob-cap-full-range", true, "Paper 的 per-player-mob-spawns 開啟時，每位玩家的生怪上限計入 128 格內的生物，旁觀者不算，和原版的範圍相同。關閉時與 Paper、Folia 相同，只計入 simulation-distance 以內的；距離設得比 8 小時，走到外面停住的生物不算數，總數會超過上限。");
+        this.mobCapFullRange = source.readAuto("mob-cap-full-range", "Paper 的 per-player-mob-spawns 開啟時，每位玩家的生怪上限計入 128 格內的生物，旁觀者不算，區塊每個 tick 以隨機的順序生怪，和原版相同。關閉時與 Paper、Folia 相同，只計入 simulation-distance 以內的；距離設得比 8 小時，走到外面停住的生物不算數，相鄰的玩家也各有一份上限，總數會超過原版。auto 平常是 true；從 CanvasMC 換過來時用它的算法，計入 8 個區塊內的生物，名額只看 simulation-distance 以內的玩家，怪物的數量和原本相同。");
+        this.mobCapCanvasRange = source.adoptsCanvas("mob-cap-full-range");
         this.despawnWholeWorld = source.readAuto("mob-despawn-whole-world", "怪物要不要消失，看的是整個世界最近的玩家，和原版相同。關閉時，附近沒有玩家的區域裡，怪物永遠不會消失。auto 平常是 true；從 CanvasMC 換過來時是 false，和原本相同。");
         this.spawnersSeeAllPlayers = source.read("spawners-see-all-players", true, "啟動範圍超過 32 格的生怪磚看得到其他區域的玩家。關閉時只看得到同一個區域的玩家。");
         this.borderUpdates = source.read("redstone-across-regions", true, "紅石、鐵軌、絆線與其他方塊更新走到區域邊緣或還沒載入的位置時，交給隔壁處理，不會遺失。關閉時直接丟棄，紅石機器可能卡住。");

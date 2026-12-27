@@ -2,6 +2,8 @@ package lightcone.plugin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ca.spottedleaf.concurrentutil.map.SWMRLong2ObjectHashTable;
@@ -15,16 +17,21 @@ import io.papermc.paper.threadedregions.ThreadedRegionizer;
 import io.papermc.paper.threadedregions.TickRegions.TickRegionData;
 import io.papermc.paper.threadedregions.TickRegions.TickRegionSectionData;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
+import lightcone.region.FreezeGate;
+import lightcone.region.NotOwnedException;
 import lightcone.region.OwnedQueries;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import org.junit.jupiter.api.AfterEach;
@@ -45,6 +52,7 @@ class SearchHoldTest {
     private ServerLevel world;
     private ThreadedRegionizer<TickRegionData, TickRegionSectionData> regions;
     private volatile boolean operating;
+    private SWMRLong2ObjectHashTable<EntityLookup.ChunkSlicesRegion> loaded;
 
     enum Case {
         /** 外掛已經換到別的區域，只查那裡。 */
@@ -78,18 +86,19 @@ class SearchHoldTest {
         this.world = (ServerLevel)unsafe.allocateInstance(ServerLevel.class);
         this.regions = new ThreadedRegionizer<>(8, 0.0, 1, 1, 1, 1, this.world, new Callbacks());
         unsafe.putObject(this.world, unsafe.objectFieldOffset(ServerLevel.class.getField("regioniser")), this.regions);
+        final var dragonParts = ServerLevel.class.getDeclaredField("dragonParts");
+        unsafe.putObject(this.world, unsafe.objectFieldOffset(dragonParts), dragonParts.getType().getConstructor().newInstance());
         // 只標記區塊已經載入，沒有實體
-        final var loaded = new SWMRLong2ObjectHashTable<EntityLookup.ChunkSlicesRegion>(128, 0.5F);
+        this.loaded = new SWMRLong2ObjectHashTable<>(128, 0.5F);
         for (final int chunkX : new int[] {0, FAR}) {
             this.regions.addChunk(chunkX, 0);
-            final ChunkEntitySlices slices = (ChunkEntitySlices)unsafe.allocateInstance(ChunkEntitySlices.class);
-            slices.status = FullChunkStatus.FULL;
+            final ChunkEntitySlices slices = new ChunkEntitySlices(this.world, chunkX, 0, FullChunkStatus.FULL, null, 0, 1);
             final EntityLookup.ChunkSlicesRegion area = new EntityLookup.ChunkSlicesRegion();
             area.add(chunkX & 31, slices);
-            loaded.put(CoordinateUtils.getChunkKey(chunkX >> 5, 0), area);
+            this.loaded.put(CoordinateUtils.getChunkKey(chunkX >> 5, 0), area);
         }
         final Object lookup = unsafe.allocateInstance(ServerEntityLookup.class);
-        unsafe.putObject(lookup, unsafe.objectFieldOffset(EntityLookup.class.getDeclaredField("regions")), loaded);
+        unsafe.putObject(lookup, unsafe.objectFieldOffset(EntityLookup.class.getDeclaredField("regions")), this.loaded);
         unsafe.putObject(this.world, unsafe.objectFieldOffset(Level.class.getDeclaredField("entityLookup")), lookup);
     }
 
@@ -122,11 +131,108 @@ class SearchHoldTest {
     @EnumSource(Case.class)
     void 對方做到一半時要先等(final Case test) throws Exception {
         for (int round = 0; round < ROUNDS; ++round) {
-            this.round(test);
+            this.round(test, false);
         }
     }
 
-    private void round(final Case test) throws Exception {
+    /** 範圍內另外有停放、沒有主人的區塊時，也要先停住對方才開始讀。 */
+    @ParameterizedTest
+    @EnumSource(Case.class)
+    void 有停放的區塊時也要先等(final Case test) throws Exception {
+        this.addParked(50, new FreezeGate());
+        this.addParked(FAR + 10, new FreezeGate());
+        for (int round = 0; round < ROUNDS; ++round) {
+            this.round(test, true);
+        }
+    }
+
+    /** 等同停放開啟時外掛的範圍查詢。 */
+    @SuppressWarnings("unchecked")
+    private static List<Entity> search(final ServerLevel world, final AABB box) {
+        try {
+            final var method = OwnedQueries.class.getDeclaredMethod("search", ServerLevel.class, Entity.class, AABB.class, String.class, boolean.class);
+            method.setAccessible(true);
+            return (List<Entity>)method.invoke(null, world, null, box, "test", true);
+        } catch (final java.lang.reflect.InvocationTargetException thrown) {
+            if (thrown.getCause() instanceof final RuntimeException cause) {
+                throw cause;
+            }
+            throw new AssertionError(thrown.getCause());
+        } catch (final ReflectiveOperationException thrown) {
+            throw new AssertionError(thrown);
+        }
+    }
+
+    /** 停放、沒有主人的區塊，裡面有一個掉落物。 */
+    private Entity addParked(final int chunkX, final FreezeGate gate) throws Exception {
+        final ItemEntity item = (ItemEntity)unsafe.allocateInstance(ItemEntity.class);
+        item.setId(10_000 + chunkX);
+        item.setBoundingBox(new AABB(chunkX * 16 + 1, 1, 1, chunkX * 16 + 2, 2, 2));
+        final ChunkEntitySlices slices = new ChunkEntitySlices(this.world, chunkX, 0, FullChunkStatus.FULL, null, 0, 1);
+        slices.addEntity(item, 0);
+        gate.freeze();
+        slices.lightcone$parked = gate;
+        final long key = CoordinateUtils.getChunkKey(chunkX >> 5, 0);
+        EntityLookup.ChunkSlicesRegion area = this.loaded.get(key);
+        if (area == null) {
+            this.loaded.put(key, area = new EntityLookup.ChunkSlicesRegion());
+        }
+        area.add(chunkX & 31, slices);
+        return item;
+    }
+
+    private List<Entity> searchAsQueuedPlugin(final AABB box, final AtomicReference<Integer> references) throws Exception {
+        final AtomicReference<Object> result = new AtomicReference<>();
+        final Thread thread = new TickThread(() -> {
+            final ThreadedRegion<TickRegionData, TickRegionSectionData> mine = this.at(0);
+            RegionAccess.beginRegion(mine, mine);
+            final PluginContext context = PluginContext.current();
+            context.region = mine;
+            PluginCalls.GATE.enter("外掛");
+            ++context.depth;
+            try {
+                result.set(search(this.world, box));
+            } catch (final Throwable thrown) {
+                result.set(thrown);
+            }
+            references.set(context.references.size());
+            --context.depth;
+            PluginCalls.GATE.exit();
+            finish(context, mine);
+        }, "SearchHoldTest");
+        thread.start();
+        thread.join(10_000L);
+        if (result.get() instanceof final Throwable thrown) {
+            throw new AssertionError(thrown);
+        }
+        @SuppressWarnings("unchecked") final List<Entity> found = (List<Entity>)result.get();
+        return found;
+    }
+
+    /** 停放的實體要查得到，不為它們建立參照，讀完也不可以擋住喚醒。 */
+    @Test
+    void 停放的實體查得到而且不建立參照() throws Exception {
+        final FreezeGate gate = new FreezeGate();
+        final Entity near = this.addParked(20, gate);
+        final Entity far = this.addParked(-250, new FreezeGate());
+        this.addParked(400, new FreezeGate());
+        final AtomicReference<Integer> references = new AtomicReference<>();
+        assertEquals(Set.of(near, far), Set.copyOf(this.searchAsQueuedPlugin(new AABB(-5000, 0, -5000, 1000, 10, 5000), references)));
+        assertEquals(0, references.get());
+        gate.thaw();
+    }
+
+    /** 正在喚醒的讀不到，要明確拒絕，不可以當成沒有。 */
+    @Test
+    void 讀不到停放的實體時拒絕() throws Exception {
+        final FreezeGate gate = new FreezeGate();
+        this.addParked(20, gate);
+        gate.thaw();
+        final AssertionError thrown = assertThrows(AssertionError.class, () -> this.searchAsQueuedPlugin(new AABB(-10, 0, -10, 1000, 10, 10), new AtomicReference<>()));
+        assertInstanceOf(NotOwnedException.class, thrown.getCause());
+    }
+
+    private void round(final Case test, final boolean parked) throws Exception {
         final ThreadedRegion<TickRegionData, TickRegionSectionData> mine = this.at(0);
         final ThreadedRegion<TickRegionData, TickRegionSectionData> other = this.at(FAR);
         final ReentrantLock lock = new ReentrantLock();
@@ -165,11 +271,18 @@ class SearchHoldTest {
             this.take(context, other);
             lock.lock();
             lock.unlock();
-            OwnedQueries.mustClip(this.world, test.box());
-            early.set(this.operating);
-            --context.depth;
-            PluginCalls.GATE.exit();
-            finish(context, mine);
+            try {
+                if (parked) {
+                    search(this.world, test.box());
+                } else {
+                    OwnedQueries.mustClip(this.world, test.box());
+                }
+                early.set(this.operating);
+            } finally { // 失敗時也要歸還，才不會影響後面的測試
+                --context.depth;
+                PluginCalls.GATE.exit();
+                finish(context, mine);
+            }
         }, "SearchHoldTest 1");
         for (final Thread thread : new Thread[] {first, second}) {
             thread.setDaemon(true);

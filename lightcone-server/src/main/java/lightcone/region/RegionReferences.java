@@ -57,12 +57,15 @@ public final class RegionReferences {
     }
 
     /**
-     * 這張票券是否要同時留住區域。低於完整載入等級的票券不會讓區塊計入切區，所以要另外持有參照。
+     * 這張票券是否要同時留住區域。低於完整載入等級的票券不會讓區塊計入切區，所以要另外持有參照。停放中的區塊剛好在完整載入的
+     * 等級，再加一張同等級的票券也不會讓它回來，所以開啟停放時這個等級也要持有參照。只有參照時區塊仍然停放，要改內容的人
+     * 擁有位置之後才喚醒。
      *
      * <p>預設都要留住，只排除確定不需要的。新增票券時忘了處理，頂多讓區域大一點，不會讓區域在途中消失。
      */
     public static boolean isHeldByTicket(final TicketType type, final int level) {
-        return level > ChunkHolderManager.FULL_LOADED_TICKET_LEVEL && CompactRegions.enabled()
+        return (level > ChunkHolderManager.FULL_LOADED_TICKET_LEVEL || IdleChunks.ENABLED && level == ChunkHolderManager.FULL_LOADED_TICKET_LEVEL)
+            && CompactRegions.enabled()
             // 視野外圈的預先載入，沒有回呼。玩家周圍由 PlayerRegionHold 留住
             && type != RegionizedPlayerChunkLoader.PLAYER_TICKET
             && type != RegionizedPlayerChunkLoader.PLAYER_TICKET_DELAYED

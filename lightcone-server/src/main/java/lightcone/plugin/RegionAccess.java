@@ -4,6 +4,7 @@ import ca.spottedleaf.moonrise.common.util.CoordinateUtils;
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import lightcone.command.Functions;
 import lightcone.config.LightConeConfig;
+import lightcone.region.IdleChunks;
 import lightcone.region.RegionReferences;
 import lightcone.schedule.GlobalTurns;
 import lightcone.world.WorldUnloadedException;
@@ -369,6 +370,7 @@ public final class RegionAccess {
         if (PluginTiers.isActive() && PluginContext.inPluginCode() && !TickThread.isTickThreadFor(entity)) {
             claim(entity);
         }
+        IdleChunks.beforeChange(entity);
     }
 
     /** 外掛拿著先前取得的物品欄操作時，目前區域可能已經換掉。 */
@@ -562,6 +564,30 @@ public final class RegionAccess {
         } finally {
             TickRegionScheduler.lightcone$switchRegion(region, worldData);
         }
+    }
+
+    /**
+     * 取得停放的區塊並喚醒，獨占保留到工作單位結束。不換目前區域。
+     *
+     * @return 現在不能取得別的區域時回傳 {@code false}
+     */
+    public static boolean wake(final ServerLevel world, final int chunkX, final int chunkZ) {
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> region = TickRegionScheduler.getCurrentRegion();
+        final RegionizedWorldData worldData = TickRegionScheduler.getCurrentRegionizedWorldData();
+        if (!claimAwake(world, chunkX, chunkZ)) {
+            return false;
+        }
+        TickRegionScheduler.lightcone$switchRegion(region, worldData);
+        return true;
+    }
+
+    /** 和 {@link #claim(ServerLevel, int, int)} 相同，停放中的區塊同時回到取得的區域，裡面的實體才會在它的名單上。 */
+    static boolean claimAwake(final ServerLevel world, final int chunkX, final int chunkZ) {
+        if (!claim(world, chunkX, chunkZ)) {
+            return false;
+        }
+        IdleChunks.wakeIfOwned(world, chunkX, chunkZ);
+        return true;
     }
 
     /**

@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:00:40 +0800
+Subject: [PATCH] Keep raid spawns inside the region that runs the raid
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+突襲會記住這一波的出生點。記下之後區域可能分開，那個位置就屬於別的區域，生物會出現在別人正在處理的地方。每次使用之前先確認
+位置還屬於目前的區域，不是就重新找；重新找時也略過別的區域的位置。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/raid/Raid.java b/net/minecraft/world/entity/raid/Raid.java
+index c779fbd96bdff72264945a24121b9ca4df95fdb2..790e09822a8c81e04f58a7e2b39d7724b752e1fc 100644
+--- a/net/minecraft/world/entity/raid/Raid.java
++++ b/net/minecraft/world/entity/raid/Raid.java
+@@ -344,7 +344,7 @@ public class Raid {
+                     } else {
+                         boolean hasCachedWaveSpawnPos = this.waveSpawnPos.isPresent();
+                         boolean shouldTryToFindSpawnPos = !hasCachedWaveSpawnPos && this.raidCooldownTicks % 5 == 0;
+-                        if (hasCachedWaveSpawnPos && !level.isPositionEntityTicking(this.waveSpawnPos.get())) {
++                        if (hasCachedWaveSpawnPos && (!level.isPositionEntityTicking(this.waveSpawnPos.get()) || !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, this.waveSpawnPos.get()))) { // LightCone - 別的區域的位置不能當出生點
+                             shouldTryToFindSpawnPos = true;
+                         }
+ 
+@@ -404,7 +404,7 @@ public class Raid {
+                 int attempt = 0;
+ 
+                 while (this.shouldSpawnGroup()) {
+-                    BlockPos spawnPos = this.waveSpawnPos.orElseGet(() -> this.findRandomSpawnPos(level, 20));
++                    BlockPos spawnPos = this.waveSpawnPos.filter(pos -> ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, pos)).orElseGet(() -> this.findRandomSpawnPos(level, 20)); // LightCone - 別的區域的位置不能當出生點
+                     if (spawnPos != null) {
+                         this.started = true;
+                         this.spawnGroup(level, spawnPos);
+@@ -726,6 +726,7 @@ public class Raid {
+             float angle = startAngle + (float) Math.PI * i / 8.0F;
+             int spawnX = this.center.getX() + Mth.floor(Mth.cos(angle) * 32.0F * howFar) + this.random.nextInt(3) * Mth.floor(howFar);
+             int spawnZ = this.center.getZ() + Mth.floor(Mth.sin(angle) * 32.0F * howFar) + this.random.nextInt(3) * Mth.floor(howFar);
++            if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, spawnX >> 4, spawnZ >> 4)) continue; // LightCone - 別的區域的位置不能當出生點
+             int spawnY = level.getHeight(Heightmap.Types.WORLD_SURFACE, spawnX, spawnZ);
+             if (Mth.abs(spawnY - this.center.getY()) <= 96) {
+                 spawnPos.set(spawnX, spawnY, spawnZ);

@@ -27,7 +27,7 @@ Last updated: 2026-12-24.
 | --- | --- | --- |
 | How large a region is | Looks at the fastest object in a chunk. It only expands when that object moves more than 16 blocks per tick, and never past the edge of the loaded area (4) | Fully loaded chunks plus a fixed buffer of 2 chunks. Speed is ignored |
 | When regions join | When the loaded areas of two players overlap. The goal is one spacetime per player (4) | At view distance 7, when two players are within about 25 chunks. Folia, the base, needs about 91 |
-| Variable size | Still being simulated at the time of the video (4) | Not done; planned as an [experiment in phase 3](plan.md#phase-3-relaxing-limits-and-long-term-verification) |
+| Variable size | Still being simulated at the time of the video (4) | Experimental and off by default: a chunk outside the simulation distance does not count towards a region while nothing in it can change ([design 4.7](design.md#47-parking-idle-chunks-experimental)) |
 | Very fast objects | Uses the highest speed to work out where the object will be in the next tick (4) | Hands the object over to the other region when it reaches the border, and loads the chunks it needs on the way |
 
 Speed is ignored because an object at rest can be pushed within the same tick, and its current speed does not show that. The cost is that regions are larger than the ones LogoCat describes. See [section 4 of the design](design.md#4-splitting-the-world-into-regions).

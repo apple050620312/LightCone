@@ -27,7 +27,7 @@ public final class RegionReleaseQueue {
         this(coordinateShift, LightConeConfig.get().regions.releaseDelayTicks());
     }
 
-    RegionReleaseQueue(final int coordinateShift, final int delayTicks) {
+    public RegionReleaseQueue(final int coordinateShift, final int delayTicks) {
         this.coordinateShift = coordinateShift;
         this.delayNanos = delayTicks * NANOS_PER_TICK;
     }
@@ -60,6 +60,14 @@ public final class RegionReleaseQueue {
             section.earliest = deadline;
         }
         section.deadlines.putIfAbsent(CoordinateUtils.getChunkKey(chunkX, chunkZ), deadline);
+    }
+
+    /** 和 {@link #retryLater(int, int)} 相同，但自訂等待時間，也不計入重試次數。 */
+    public void retryLater(final int chunkX, final int chunkZ, final int ticks) {
+        final Section section = this.sections.get(this.sectionKey(chunkX, chunkZ));
+        if (section != null) {
+            section.deadlines.replace(CoordinateUtils.getChunkKey(chunkX, chunkZ), System.nanoTime() + ticks * NANOS_PER_TICK);
+        }
     }
 
     public void retryLater(final int chunkX, final int chunkZ) {

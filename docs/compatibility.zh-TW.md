@@ -60,7 +60,7 @@
 - 區域的大小和 CanvasMC 相同（`regions.compact`）。標示支援區域執行緒的外掛直接讀寫別的區域時，也和原本一樣丟出例外（`plugins.borrow-regions`）。
 - 主控台或外掛代發的指令，例如給玩家物品、傳送玩家、修改計分板，不會停住其他區域（`commands.wait-for-targets`）。標示支援區域執行緒的外掛呼叫 `BukkitScheduler` 時丟出例外（`plugins.legacy-scheduler`）；在錯誤的執行緒觸發沒有外掛監聽的事件時，當作沒有發生（`events.check-unheard`）。這些也和原本相同。
 - 外掛在執行中建立世界時，其他區域照常執行，和原本相同（`worlds.stop-to-create`）。裝了需要排隊執行的外掛之後，建立世界期間會停住所有區域。
-- 流浪商人這類特殊生物出現的頻率、生怪上限與怪物消失的範圍，和原本一樣以每個區域計算（`world-settings` 的 `special-mobs-per-world`、`mob-cap-whole-world`、`mob-despawn-whole-world`）。
+- 流浪商人這類特殊生物出現的頻率、生怪上限與怪物消失的範圍，和原本一樣以每個區域計算（`world-settings` 的 `special-mobs-per-world`、`mob-cap-whole-world`、`mob-despawn-whole-world`）。每位玩家的生怪上限也用 CanvasMC 的算法（`mob-cap-full-range`）。
 - 以上這些在[設定說明](configuration.zh-TW.md)裡是 `auto`，啟動時主控台會列出來。想改用原版或 Paper 的做法，就把那一項寫成 `true`。用較早的 LightCone 開過的資料夾，設定檔裡已經寫了 `true`，會當成自己選的，啟動時也會列出來；要和 CanvasMC 相同，請改成 `auto`。
 - 確認外掛都正常之後，可以把 `regions.compact` 寫成 `true`，換成 LightCone 比較小的區域，散開的玩家更容易分到不同的核心。在 CanvasMC 屬於同一個區域的兩處可能因此分開；外掛直接讀寫另一邊時，會暫時停住其他區域讓它做完，經常這樣做的外掛很多時會變慢。
 - 外掛用 `getState()` 讀取箱子、告示牌這類方塊時，CanvasMC 預設直接給世界裡的那一個，Paper 給的是副本。資料夾裡有 `config/canvas-server.yml` 時，LightCone 照它的設定。

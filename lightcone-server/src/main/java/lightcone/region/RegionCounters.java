@@ -19,5 +19,10 @@ public final class RegionCounters {
     /** 區塊降級後暫時不能移出切區、稍後重試的次數。同一個區塊可能重試多次。 */
     public static final LongAdder RELEASE_RETRIES = new LongAdder();
 
+    /** 閒置的區塊停放的次數。 */
+    public static final LongAdder PARKED = new LongAdder();
+    /** 停放的區塊因為要修改或升降級而喚醒的次數。 */
+    public static final LongAdder WOKEN = new LongAdder();
+
     private RegionCounters() {}
 }

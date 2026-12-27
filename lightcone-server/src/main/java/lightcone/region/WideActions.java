@@ -114,6 +114,31 @@ public final class WideActions {
         });
     }
 
+    /**
+     * 整個範圍的區塊都載入完成、而且都留著票券之後，等它們屬於同一個區域才執行。各區塊由各自的區域載入，最後一個完成時，區域可能
+     * 還沒合併。停放關閉時，已載入又相連的區塊一定屬於同一個區域，所以照原本的做法立刻執行。
+     *
+     * @param complete 每個區塊都載入成功。少了任何一個就不保證會合併，所以不等
+     */
+    public static void whenOwned(
+        final ServerLevel world, final ChunkPos at, final int minX, final int minZ, final int maxX, final int maxZ, final boolean complete, final Runnable run
+    ) {
+        if (complete) {
+            whenOwned(world, at, new Span(minX, minZ, maxX, maxZ), run, 1);
+        } else {
+            run.run();
+        }
+    }
+
+    private static void whenOwned(final ServerLevel world, final ChunkPos at, final Span span, final Runnable run, final int count) {
+        if (!IdleChunks.ENABLED || count > MAX_ATTEMPTS || TickThread.isShutdownThread()
+            || TickThread.isTickThreadFor(world, span.minX, span.minZ, span.maxX, span.maxZ)) {
+            run.run();
+            return;
+        }
+        RegionizedServer.getInstance().taskQueue.queueTickTaskQueue(world, at.x(), at.z(), () -> whenOwned(world, at, span, run, count + 1));
+    }
+
     /** 動作連同外圍需要的區塊。 */
     record Span(int minX, int minZ, int maxX, int maxZ) {
 

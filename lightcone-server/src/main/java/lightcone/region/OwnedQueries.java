@@ -1,9 +1,11 @@
 package lightcone.region;
 
+import ca.spottedleaf.moonrise.common.PlatformHooks;
 import ca.spottedleaf.moonrise.common.util.CoordinateUtils;
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.entity.ChunkEntitySlices;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup;
+import com.google.common.base.Predicates;
 import com.mojang.logging.LogUtils;
 import io.papermc.paper.plugin.configuration.PluginMeta;
 import io.papermc.paper.threadedregions.ThreadedRegionizer.ThreadedRegion;
@@ -33,7 +35,7 @@ import org.slf4j.Logger;
 /**
  * 範圍超出目前區域的查詢，只處理屬於目前區域的部分。
  *
- * <p>範圍外沒有區域的位置不會有已載入的實體，略過的結果和原版相同。範圍外是別的區域時結果會少，所以要留下記錄。
+ * <p>範圍外沒有區域的位置只可能有停放的實體，沒有的話，略過的結果和原版相同。結果會少的時候要留下記錄。
  */
 public final class OwnedQueries {
 
@@ -63,14 +65,106 @@ public final class OwnedQueries {
     private OwnedQueries() {}
 
     /**
-     * 外掛查詢實體之前呼叫。排隊的外掛會先停住範圍內其他的區域，結果和 Paper 相同。
+     * 外掛查詢附近的實體。能不能查詢見 {@link #ensureSearchable}。
+     *
+     * <p>沒有區域的位置有停放的實體時也會回傳，不必先取得那裡，所以成本只和停放的區塊數有關。排隊的外掛使用它們時會自動取得；標示支援的
+     * 外掛不能直接使用，所以同時請區域喚醒，之後再查就屬於區域了。
+     */
+    public static List<Entity> search(final ServerLevel world, final Entity except, final AABB box, final String reason) {
+        return search(world, except, box, reason, IdleChunks.ENABLED);
+    }
+
+    static List<Entity> search(final ServerLevel world, final Entity except, final AABB box, final String reason, final boolean withParked) {
+        for (int round = 0; round < MAX_ROUNDS; ++round) {
+            ensureSearchable(world, box, reason);
+            if (!withParked) {
+                return world.getEntities(except, box, Predicates.alwaysTrue());
+            }
+            final List<Entity> found = new ArrayList<>();
+            if (collect(world, except, box, found)) {
+                PlatformHooks.get().addToGetEntities(world, except, box, Predicates.alwaysTrue(), found);
+                return found;
+            }
+        }
+        throw new NotOwnedException(reason);
+    }
+
+    /**
+     * 收集範圍內可以讀取的實體，包含停放、沒有主人的。必須剛通過 {@link #ensureSearchable}。
+     *
+     * @return 途中有區域或停放的區塊改變時回傳 {@code false}，要重新確認能不能查詢
+     */
+    private static boolean collect(final ServerLevel world, final Entity except, final AABB box, final List<Entity> into) {
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> region = currentRegion(world);
+        final boolean claim = RegionAccess.mayClaim();
+        final int waits = RegionAccess.waits();
+        final boolean[] missed = new boolean[1];
+        final List<ChunkEntitySlices> own = new ArrayList<>();
+        final List<ChunkEntitySlices> unowned = new ArrayList<>();
+        final boolean changed = visitLoaded(world, box, (slices, chunkX, chunkZ, owner) -> {
+            final int before = into.size();
+            if (owner == null || !claim && owner != region && !isOthers(slices, owner, region)) {
+                final FreezeGate gate = slices.lightcone$parked;
+                if (gate == null) {
+                    return world.regioniser.getRegionAtUnsynchronised(chunkX, chunkZ) != null; // 剛被喚醒
+                }
+                if (!gate.tryRead()) {
+                    return true;
+                }
+                try {
+                    slices.lightcone$read(except, box, into);
+                } finally {
+                    gate.endRead();
+                }
+                if (!claim && into.size() != before) {
+                    unowned.add(slices);
+                }
+            } else if (owner == region || claim && RegionAccess.hold(world, chunkX, chunkZ)) {
+                slices.lightcone$read(except, box, into);
+                if (slices.lightcone$parked != null && into.size() != before) {
+                    own.add(slices);
+                }
+            } else {
+                missed[0] = true;
+            }
+            return false;
+        });
+        if (changed || waits != RegionAccess.waits()) {
+            return false;
+        }
+        // 全部看完才喚醒。喚醒會改變旁邊的區塊屬於哪個區域，走訪途中就喚醒的話，後面的會被當成別人的
+        for (final ChunkEntitySlices slices : own) {
+            IdleChunks.wakeIfOwned(world, slices.chunkX, slices.chunkZ);
+        }
+        for (final ChunkEntitySlices slices : unowned) {
+            IdleChunks.requestWake(world, slices.chunkX, slices.chunkZ);
+        }
+        if (missed[0]) {
+            logMissed("entities", world, box);
+        }
+        return true;
+    }
+
+    /**
+     * 這個區塊屬於別的區域。喚醒自己的區塊時，旁邊可能會先另外建立一個區域，等目前的區域做完這個 tick 才合併；那裡停放的實體和
+     * 沒有主人時一樣可以讀。
+     */
+    private static boolean isOthers(
+        final ChunkEntitySlices slices, final ThreadedRegion<TickRegionData, TickRegionSectionData> owner,
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> region
+    ) {
+        return owner != null && owner != region && (slices.lightcone$parked == null || region == null || !region.lightcone$isExpecting(owner));
+    }
+
+    /**
+     * 外掛查詢實體之前的檢查。排隊的外掛會先停住範圍內其他的區域，結果和 Paper 相同。
      *
      * <p>標示支援的外掛只查得到目前區域的實體。別的區域在範圍內沒有已載入的區塊時，結果仍然完整；有的話結果會少，所以只在查詢中心屬於
      * 目前區域時放行，並記錄是哪個外掛。這裡的區域比 Folia 小，同樣的查詢在 Folia 上通常不會跨區，不該因此丟例外。
      *
      * @throws NotOwnedException 查詢的是別的區域，或目前執行緒沒有這個世界的區域
      */
-    public static void ensureSearchable(final ServerLevel world, final AABB box, final String reason) {
+    private static void ensureSearchable(final ServerLevel world, final AABB box, final String reason) {
         final ThreadedRegion<TickRegionData, TickRegionSectionData> region = currentRegion(world);
         if (RegionAccess.mayClaim()) {
             if (isAlone(world, box, region) || holdOthers(world, box)) {
@@ -106,7 +200,7 @@ public final class OwnedQueries {
     private static boolean reachesOthers(
         final ServerLevel world, final AABB box, final ThreadedRegion<TickRegionData, TickRegionSectionData> region
     ) {
-        return visitLoaded(world, box, (slices, chunkX, chunkZ, owner) -> owner != null && owner != region);
+        return visitLoaded(world, box, (slices, chunkX, chunkZ, owner) -> isOthers(slices, owner, region));
     }
 
     /**
@@ -143,11 +237,15 @@ public final class OwnedQueries {
             return false;
         }
         final ThreadedRegion<TickRegionData, TickRegionSectionData> region = currentRegion(world);
-        if (RegionAccess.mayClaim()) {
+        for (int round = 0; round < MAX_ROUNDS && RegionAccess.mayClaim() && wakeParked(world, box, region); ++round) {
             if (isAlone(world, box, region)) {
                 return true; // 不必停住任何人，但別的區域隨時可能在範圍內載入新的區塊，所以仍要過濾
             }
-            if (holdOthers(world, box)) {
+            if (!holdOthers(world, box)) {
+                break;
+            }
+            // 停住之前，別的區域可能又停放了區塊
+            if (!hasParked(world, box)) {
                 return false;
             }
         }
@@ -191,6 +289,29 @@ public final class OwnedQueries {
         }
     }
 
+    /** 範圍內有沒有停放、又沒有主人的實體。 */
+    private static boolean hasParked(final ServerLevel world, final AABB box) {
+        return visitLoaded(world, box, (slices, chunkX, chunkZ, owner) -> owner == null && slices.lightcone$parked != null);
+    }
+
+    /**
+     * 排隊的外掛觸發核心的查詢時，核心會直接修改查到的實體，所以停放的要先取得並喚醒。
+     *
+     * @return 範圍內沒有停放、又沒有主人的實體了。現在不能取得別的區域時回傳 {@code false}
+     */
+    private static boolean wakeParked(
+        final ServerLevel world, final AABB box, final ThreadedRegion<TickRegionData, TickRegionSectionData> region
+    ) {
+        if (!hasParked(world, box)) {
+            return true;
+        }
+        if (region != null && !RegionAccess.confirm(region)) {
+            return false;
+        }
+        return !visitLoaded(world, box, (slices, chunkX, chunkZ, owner) ->
+            owner == null && slices.lightcone$parked != null && !RegionAccess.wake(world, chunkX, chunkZ));
+    }
+
     /** 只查詢屬於目前區域的區塊。{@code type} 是 null 時不限種類。 */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static <T extends Entity> void getEntities(
@@ -206,7 +327,7 @@ public final class OwnedQueries {
         final boolean[] missed = new boolean[1];
         final boolean full = visitLoaded(world, box, (slices, chunkX, chunkZ, owner) -> {
             if (owner != region) {
-                missed[0] |= owner != null;
+                missed[0] |= owner != null || slices.lightcone$parked != null && missesParked(world, slices, chunkX, chunkZ, type, except, box);
                 return false;
             }
             if (type instanceof final EntityType<?> exact) {
@@ -220,6 +341,31 @@ public final class OwnedQueries {
         if (missed[0] && !full) {
             logMissed("entities", world, box);
         }
+    }
+
+    /**
+     * 核心的查詢不交出停放、沒有主人的實體，因為核心會直接修改。範圍內真的有這種實體時請區域喚醒，之後的查詢就看得到。
+     *
+     * <p>不執行查詢的條件，因為條件可能會使用實體。
+     */
+    private static boolean missesParked(
+        final ServerLevel world, final ChunkEntitySlices slices, final int chunkX, final int chunkZ, final EntityTypeTest<Entity, ?> type,
+        final Entity except, final AABB box
+    ) {
+        final FreezeGate gate = slices.lightcone$parked;
+        if (gate != null && gate.tryRead()) {
+            final List<Entity> found = new ArrayList<>();
+            try {
+                slices.getEntities(except, box, found, entity -> type == null || type.tryCast(entity) != null);
+            } finally {
+                gate.endRead();
+            }
+            if (found.isEmpty()) {
+                return false;
+            }
+        }
+        IdleChunks.requestWake(world, chunkX, chunkZ);
+        return true;
     }
 
     @FunctionalInterface

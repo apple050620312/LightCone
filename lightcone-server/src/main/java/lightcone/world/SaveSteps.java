@@ -4,6 +4,8 @@ import com.mojang.logging.LogUtils;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -19,6 +21,8 @@ import org.slf4j.Logger;
 final class SaveSteps<P> {
 
     private static final Logger LOGGER = LogUtils.getLogger();
+    /** 同時存檔的停放區段上限。每一段都要暫時接上附近的區域，同時太多會把玩家的區域連在一起。 */
+    static final int PARKED_AT_ONCE = 16;
 
     interface World {
 
@@ -35,6 +39,14 @@ final class SaveSteps<P> {
 
         /** 儲存目前區域的玩家與區塊。 */
         void save();
+
+        /** 不屬於任何區域、但裡面有停放的區塊要存檔的區段。在 {@link #regions} 之前與之後各呼叫一次。 */
+        default LongArrayList parked() {
+            return new LongArrayList();
+        }
+
+        /** 只儲存這個區段的區塊。執行時已經接上附近的區域，那個區域會另外儲存，不必重存。 */
+        default void saveParked(final long section) {}
     }
 
     interface Players<P> {
@@ -73,7 +85,10 @@ final class SaveSteps<P> {
     /** @return 時間內沒有存到的玩家；關閉伺服器時沒有做完時是 null */
     @Nullable List<P> run(final List<? extends World> worlds) {
         final Semaphore slots = new Semaphore(this.parallel);
+        final List<LongSet> allParked = new ArrayList<>(worlds.size());
         for (final World world : worlds) {
+            // 等各區域存檔的時候，停放的區塊可能被喚醒：不在下面的清單裡，最後也不再停放。所以要在取得區域之前先記下來
+            allParked.add(new LongOpenHashSet(world.parked()));
             final List<LongArrayList> regions = world.regions();
             final Sweep sweep = new Sweep(world, slots, regions);
             for (final LongArrayList sections : regions) {
@@ -83,7 +98,20 @@ final class SaveSteps<P> {
                 sweep.next(sections.iterator());
             }
         }
-        if (!this.acquire(slots, this.parallel)) { // 全部歸還就代表都存完了
+        final Semaphore parkedSlots = new Semaphore(PARKED_AT_ONCE);
+        for (int index = 0; index < worlds.size(); ++index) {
+            final World world = worlds.get(index);
+            final LongSet sections = allParked.get(index);
+            sections.addAll(world.parked());
+            final LongIterator parked = sections.iterator();
+            for (int i = 0; i < PARKED_AT_ONCE; ++i) {
+                if (!this.acquire(parkedSlots, 1)) {
+                    return null;
+                }
+                nextParked(world, parked, parkedSlots);
+            }
+        }
+        if (!this.acquire(slots, this.parallel) || !this.acquire(parkedSlots, PARKED_AT_ONCE)) { // 全部歸還就代表都存完了
             return null;
         }
         // 途中換到已經存過的區域，或正在兩個區域、兩個世界之間的玩家，上面都不會存到
@@ -114,6 +142,27 @@ final class SaveSteps<P> {
             }
         }
         return this.await(moving, this.playerLimit) ? List.copyOf(missed) : null;
+    }
+
+    /** 儲存下一個停放的區段。做完一個才接著下一個，同時做的數量不會超過開始時的份數。 */
+    private static void nextParked(final World world, final LongIterator parked, final Semaphore slots) {
+        final long section;
+        synchronized (parked) {
+            if (!parked.hasNext()) {
+                slots.release();
+                return;
+            }
+            section = parked.nextLong();
+        }
+        world.run(section, () -> {
+            try {
+                world.saveParked(section);
+            } catch (final RuntimeException ex) {
+                LOGGER.error("無法儲存停放的區段 {}", section, ex);
+            } finally {
+                nextParked(world, parked, slots);
+            }
+        }, () -> nextParked(world, parked, slots));
     }
 
     /** @return 關閉伺服器時沒有等到時是 false：區域不會再執行 */

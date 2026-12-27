@@ -113,7 +113,7 @@ public final class DirectMoves {
     }
 
     private static boolean claim(final ServerLevel world, final int chunkX, final int chunkZ, final boolean borrows) {
-        return borrows ? NativeAccess.claim(world, chunkX, chunkZ) : RegionAccess.claim(world, chunkX, chunkZ);
+        return borrows ? NativeAccess.claim(() -> RegionAccess.claimAwake(world, chunkX, chunkZ)) : RegionAccess.claimAwake(world, chunkX, chunkZ);
     }
 
     /**

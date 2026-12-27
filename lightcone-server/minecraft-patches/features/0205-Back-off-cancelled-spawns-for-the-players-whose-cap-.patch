@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:00:40 +0800
+Subject: [PATCH] Back off cancelled spawns for the players whose cap is
+ checked
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛取消 PreCreatureSpawnEvent 時，失敗次數要減少這個區塊的名額，才不會每個 tick 都再觸發事件。mob-cap-full-range 開啟時，
+算名額不看旁觀者與 128 格外的玩家，次數卻還記在他們身上，所以沒有作用；旁觀者切回一般模式之後，附近也會有一段時間不生怪。
+改成記在算名額時看的同一群玩家身上。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 9ca891647dc91bcdb01ccf16abd4550ce361bcb5..c90dabb763b1e2a0792bf24a6548f21d560b8ad7 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -272,6 +272,12 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         if (!this.level.paperConfig().entities.spawning.perPlayerMobSpawns) {
+             return;
+         }
++        // LightCone start - 每位玩家的生怪上限計入 128 格內的生物
++        if (this.level.lightcone$settings.mobCapFullRange) {
++            lightcone.entity.PlayerMobCaps.fail(this.level, new ChunkPos(chunkX, chunkZ), mobCategory);
++            return;
++        }
++        // LightCone end - 每位玩家的生怪上限計入 128 格內的生物
+         int idx = mobCategory.ordinal();
+         final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> inRange =
+             this.level.moonrise$getNearbyPlayers().getPlayersByChunk(chunkX, chunkZ, ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.TICK_VIEW_DISTANCE);
