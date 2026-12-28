@@ -25,6 +25,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -79,6 +80,20 @@ class SpawnCostsTest {
         assertNull(possible(MobSpawnSettings.EMPTY, List.of(biome)));
     }
 
+    @Test
+    void 來源或生態域不同時要重算() {
+        final IdMap<Biome> biomes = map(new ArrayList<>(vanilla));
+        final SpawnCosts.Known known = new SpawnCosts.Known(MobSpawnSettings.EMPTY, biomes, biomes.size(), Set.of());
+        assertTrue(known.isFor(MobSpawnSettings.EMPTY, biomes));
+        assertFalse(known.isFor(cost(EntityTypes.BAT), biomes));
+        assertFalse(known.isFor(MobSpawnSettings.EMPTY, map(vanilla)));
+        final List<Biome> growing = new ArrayList<>(vanilla);
+        final IdMap<Biome> live = map(growing);
+        final SpawnCosts.Known before = new SpawnCosts.Known(MobSpawnSettings.EMPTY, live, live.size(), Set.of());
+        growing.add(biome(MobSpawnSettingsModifier.overlay(), cost(EntityTypes.ZOMBIE))); // 外掛執行中新增
+        assertFalse(before.isFor(MobSpawnSettings.EMPTY, live));
+    }
+
     private static MobSpawnSettings cost(final EntityType<?> type) {
         return new MobSpawnSettings.Builder().addMobSpawnCost(type, 0.7, 0.15).build();
     }
@@ -91,7 +106,11 @@ class SpawnCostsTest {
     }
 
     private static Set<EntityType<?>> possible(final MobSpawnSettings base, final List<Biome> biomes) {
-        return SpawnCosts.possibleTypes(base, new IdMap<>() {
+        return SpawnCosts.possibleTypes(base, map(biomes));
+    }
+
+    private static IdMap<Biome> map(final List<Biome> biomes) {
+        return new IdMap<>() {
             @Override
             public int getId(final Biome biome) {
                 return biomes.indexOf(biome);
@@ -111,6 +130,6 @@ class SpawnCostsTest {
             public java.util.Iterator<Biome> iterator() {
                 return biomes.iterator();
             }
-        });
+        };
     }
 }

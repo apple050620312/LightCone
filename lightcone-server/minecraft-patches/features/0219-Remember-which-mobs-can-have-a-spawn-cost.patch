@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 01:05:57 +0800
+Subject: [PATCH] Remember which mobs can have a spawn cost
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+清點生怪上限時，每個區域每個 tick 都重新找出哪些生物可能有生成成本，玩家分散時占全部 CPU 的 2% 以上。
+來源與生態域在世界載入後就固定，改成每個世界記住一次，生態域的數量變了才重算。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index c3faff5ebf0be1ce6024545e17cceaea279ccab6..5a2569e58fe4bde22b0e6be53cebd221937ab5c0 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -732,6 +732,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+     }
+     public final io.papermc.paper.threadedregions.RegionizedTaskQueue.WorldRegionTaskData taskQueueRegionData = new io.papermc.paper.threadedregions.RegionizedTaskQueue.WorldRegionTaskData(this);
+     public final lightcone.schedule.ChunkWaits lightcone$chunkWaits = new lightcone.schedule.ChunkWaits(); // LightCone - tick 之間執行區塊工作
++    public volatile lightcone.entity.SpawnCosts.@Nullable Known lightcone$spawnCosts; // LightCone - 計算自然生成的數量時不查用不到的生態域
+ 
+     public final lightcone.handoff.WorldTransits transits = new lightcone.handoff.WorldTransits(); // LightCone - 移動中的實體跨過區域邊界
+ 

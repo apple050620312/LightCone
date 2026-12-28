@@ -12,5 +12,8 @@ public final class FastPaths {
     /** 實體碰到的方塊沒有記錄任何效果時，不整理效果的清單。 */
     public static final boolean BLOCK_EFFECTS = LightConeConfig.get().performance.blockEffects();
 
+    /** 實體經過的方塊全部不會影響實體時，不逐格檢查。 */
+    public static final boolean HARMLESS_BLOCKS = LightConeConfig.get().performance.harmlessBlocks();
+
     private FastPaths() {}
 }

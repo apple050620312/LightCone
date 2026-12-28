@@ -21,6 +21,17 @@ import org.jspecify.annotations.Nullable;
  */
 public final class SpawnCosts {
 
+    /**
+     * 一個世界算過的結果。來源與生態域在世界載入之後就固定，每個區域每個 tick 都重算的話，玩家分散時會占全部 CPU 的 2% 以上。
+     * 外掛執行中新增生態域時數量會變，就重算一次。
+     */
+    public record Known(MobSpawnSettings base, IdMap<Biome> biomes, int count, @Nullable Set<EntityType<?>> types) {
+
+        boolean isFor(final MobSpawnSettings base, final IdMap<Biome> biomes) {
+            return this.base == base && this.biomes == biomes && this.count == biomes.size();
+        }
+    }
+
     private SpawnCosts() {}
 
     /** @return 在這個世界的某個地方可能有生成成本的種類；null 代表沒有把握，要每一隻都查 */
@@ -29,7 +40,15 @@ public final class SpawnCosts {
             return null;
         }
         final MobSpawnSettings base = level.environmentAttributes().lightcone$valueBeforeBiomes(EnvironmentAttributes.NATURAL_MOB_SPAWNS);
-        return base == null ? null : possibleTypes(base, level.registryAccess().lookupOrThrow(Registries.BIOME));
+        if (base == null) {
+            return null;
+        }
+        final IdMap<Biome> biomes = level.registryAccess().lookupOrThrow(Registries.BIOME);
+        Known known = level.lightcone$spawnCosts; // 幾個區域可能同時算，結果都一樣
+        if (known == null || !known.isFor(base, biomes)) {
+            level.lightcone$spawnCosts = known = new Known(base, biomes, biomes.size(), possibleTypes(base, biomes));
+        }
+        return known.types();
     }
 
     /** @param base 還沒有套用生態域之前的值 */

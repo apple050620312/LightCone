@@ -4,13 +4,21 @@ import ca.spottedleaf.concurrentutil.lock.ReentrantAreaLock;
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import ca.spottedleaf.moonrise.common.util.WorldUtil;
 import ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity;
+import com.mojang.logging.LogUtils;
 import lightcone.config.LightConeConfig;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.CarvedPumpkinBlock;
+import net.minecraft.world.level.block.SpongeBlock;
+import net.minecraft.world.level.block.TntBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import org.slf4j.Logger;
 
 /** 區塊系統的區域鎖，另外記住 tick 執行緒目前持有幾把：協調器查不到這種鎖的擁有者，持有時不可以等待別的區域。 */
 public final class AreaLock {
+
+    private static final Logger LOGGER = LogUtils.getLogger();
 
     /**
      * 外掛會直接讀 {@code ChunkTaskScheduler.schedulingLockArea}，編譯時記下的型別是 {@link ReentrantAreaLock}。
@@ -85,8 +93,13 @@ public final class AreaLock {
      */
     public static void makeRoomForBlock(final BlockState old, final BlockState state) {
         if (old != state) {
-            makeRoom(old.hasBlockEntity() || state.hasBlockEntity() ? REMOVE_LEVELS : BLOCK_LEVELS); // 方塊實體會掉出內容，每一疊都要登記到世界
+            makeRoom(old.hasBlockEntity() || state.hasBlockEntity() || addsEntities(state.getBlock()) ? REMOVE_LEVELS : BLOCK_LEVELS); // 方塊實體會掉出內容，每一疊都要登記到世界
         }
+    }
+
+    /** 放下的當下就可能加入實體的方塊：通電的 TNT 會點燃，雕刻南瓜會組成傀儡，海綿吸水時海帶與海草會掉落。 */
+    private static boolean addsEntities(final Block block) {
+        return block instanceof TntBlock || block instanceof CarvedPumpkinBlock || block instanceof SpongeBlock;
     }
 
     /**
@@ -104,6 +117,18 @@ public final class AreaLock {
     public static void endChecked() {
         if (Thread.currentThread() instanceof TickThread thread) {
             --thread.lightcone$plugins.areaLocks;
+        }
+    }
+
+    /**
+     * 區域的 tick 結束時呼叫，這時一定沒有持有任何一把。少減一次的話，這條執行緒之後不再確認堆疊，也永遠不能存取別的區域，卻沒有地方會
+     * 發現。
+     */
+    public static void afterTick() {
+        if (Thread.currentThread() instanceof TickThread thread && thread.lightcone$plugins.areaLocks != 0) {
+            final int left = thread.lightcone$plugins.areaLocks;
+            thread.lightcone$plugins.areaLocks = 0;
+            LOGGER.error("區域的 tick 結束時，還記著持有 {} 把區塊的鎖，已經歸零。請回報這個問題", left);
         }
     }
 

@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 09:10:01 +0800
+Subject: [PATCH] Recover the neighbour update queue when an update fails
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+鄰居更新執行到一半丟出例外時，數量沒有歸零，那個區域之後的更新都只會排入、不會執行：紅石和水流停住，要重開伺服器才恢復。外掛
+無限呼叫自己、堆疊剛好在這裡用完時會遇到。現在不論停在哪裡都把數量歸零，下一次開始之前清掉沒做完的部分。
+
+和其他先確認堆疊的地方用同一個開關 crash-protection.reserve-stack，關閉時和 Folia 相同。
+
+區域的 tick 結束時檢查有沒有少放開區塊的鎖。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+index b6aa5750f2c8f844e811d8a0543daa3ece333356..8eaf959d8555678e95b8304abc73485313206f35 100644
+--- a/io/papermc/paper/threadedregions/TickRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+@@ -631,6 +631,7 @@ public final class TickRegionScheduler {
+                 if (registered) {
+                     lightcone.plugin.RegionAccess.endRegion();
+                 }
++                lightcone.plugin.AreaLock.afterTick(); // LightCone - 堆疊用完時不可以停在一半
+                 if (turns != null) lightcone.plugin.RegionAccess.globalEnd(turns); // LightCone - 全域 tick 與區域輪流
+             }
+         }
+diff --git a/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java b/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
+index 8ceb9f5b94fb129a5b560ffb8c081ba8b1a7bb5e..c4fd5db47b2aadabdb9c93797a3ec11173c42a8f 100644
+--- a/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
++++ b/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
+@@ -70,6 +70,14 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this.level, pos, "Adding block without owning region"); // Folia - region threading
+         boolean runningAlready = this.count > 0;
+         boolean tooManyUpdates = this.maxChainedNeighborUpdates >= 0 && this.count >= this.maxChainedNeighborUpdates;
++        // LightCone start - 堆疊用完時不可以停在一半：數量沒有歸零的話，這個區域之後的更新都只會排入、不會執行
++        final boolean recover = !runningAlready && lightcone.config.LightConeConfig.get().crashProtection.reserveStack(); // 出錯之後不可以再呼叫別的方法，先查好
++        if (recover && !(this.stack.isEmpty() && this.addedThisLayer.isEmpty())) {
++            this.stack.clear();
++            this.addedThisLayer.clear();
++        }
++        try {
++        // LightCone end - 堆疊用完時不可以停在一半
+         this.count++;
+         if (!tooManyUpdates) {
+             if (runningAlready) {
+@@ -84,6 +92,7 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+         if (!runningAlready) {
+             this.runUpdates();
+         }
++        } finally { if (recover) this.count = 0; } // LightCone - 堆疊用完時不可以停在一半
+     }
+ 
+     private void runUpdates() {

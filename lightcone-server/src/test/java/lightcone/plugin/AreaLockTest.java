@@ -195,6 +195,9 @@ class AreaLockTest {
         final BlockState air = Blocks.AIR.defaultBlockState();
         final BlockState stone = Blocks.STONE.defaultBlockState();
         final BlockState chest = Blocks.CHEST.defaultBlockState();
+        final BlockState tnt = Blocks.TNT.defaultBlockState();
+        final BlockState pumpkin = Blocks.JACK_O_LANTERN.defaultBlockState();
+        final BlockState sponge = Blocks.SPONGE.defaultBlockState();
         final List<Boolean> result = new ArrayList<>();
         StackRoomTest.onTickThread(() -> {
             for (int round = 0; round < 6; ++round) {
@@ -205,6 +208,10 @@ class AreaLockTest {
                     result.add(fits(() -> AreaLock.makeRoomForBlock(air, stone)));
                     result.add(fits(() -> AreaLock.makeRoomForBlock(chest, air)));
                     result.add(fits(() -> AreaLock.makeRoomForBlock(stone, chest)));
+                    result.add(fits(() -> AreaLock.makeRoomForBlock(air, tnt)));
+                    result.add(fits(() -> AreaLock.makeRoomForBlock(air, pumpkin)));
+                    result.add(fits(() -> AreaLock.makeRoomForBlock(air, sponge)));
+                    result.add(fits(() -> AreaLock.makeRoomForBlock(tnt, air)));
                 });
             }
         });
@@ -213,10 +220,10 @@ class AreaLockTest {
 
     @Test
     void 改方塊只要剛好夠用的空間() throws Exception {
-        assertEquals(List.of(true, false, false, false, false), blocks(24), "沒有改變時不確認");
-        assertEquals(List.of(true, true, true, false, false), blocks(41));
-        assertEquals(List.of(true, true, true, false, false), blocks(137), "方塊實體會掉出內容");
-        assertEquals(List.of(true, true, true, true, true), blocks(153));
+        assertEquals(List.of(true, false, false, false, false, false, false, false, false), blocks(24), "沒有改變時不確認");
+        assertEquals(List.of(true, true, true, false, false, false, false, false, true), blocks(41), "拿掉 TNT 不會加入實體");
+        assertEquals(List.of(true, true, true, false, false, false, false, false, true), blocks(137), "方塊實體會掉出內容，TNT 會點燃，南瓜會組成傀儡，海綿吸水時海帶會掉落");
+        assertEquals(List.of(true, true, true, true, true, true, true, true, true), blocks(153));
     }
 
     @Test
@@ -277,6 +284,21 @@ class AreaLockTest {
             }
             assertThrows(StackOverflowError.class, () -> StackRoomTest.whenShort(100, () -> lock.lock(0, 0)));
         });
+    }
+
+    @Test
+    void 區域的tick結束時一定沒有持有() throws Exception {
+        final AreaLock lock = new AreaLock(4);
+        StackRoomTest.onTickThread(() -> {
+            final PluginContext context = PluginContext.current();
+            AreaLock.afterTick();
+            assertEquals(0, context.areaLocks);
+            lock.lock(0, 0); // 沒有放開
+            assertEquals(1, context.areaLocks);
+            AreaLock.afterTick();
+            assertEquals(0, context.areaLocks, "多出來的話，之後永遠不能存取別的區域");
+        });
+        AreaLock.afterTick(); // 不是執行區域的執行緒
     }
 
     @Test

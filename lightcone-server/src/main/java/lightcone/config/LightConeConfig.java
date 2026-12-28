@@ -139,8 +139,9 @@ public final class LightConeConfig {
      * @param biomeLookup 查生態域時直接使用已經完整載入的區塊
      * @param blockEffects 實體碰到的方塊沒有任何效果時不整理清單
      * @param textConversion 外掛的文字和原版文字互相轉換時，常見的內容直接對應
+     * @param harmlessBlocks 實體經過的方塊全部不會影響實體時，不逐格檢查
      */
-    public record Performance(boolean mobCounts, boolean biomeLookup, boolean blockEffects, boolean textConversion) {}
+    public record Performance(boolean mobCounts, boolean biomeLookup, boolean blockEffects, boolean textConversion, boolean harmlessBlocks) {}
 
     /**
      * 傳送。
@@ -405,7 +406,8 @@ public final class LightConeConfig {
             bool(yaml, "performance.mob-counts", true, "計算自然生成的數量時，只有可能有生成成本的種類才查所在的生態域，結果和原版相同。關閉時與 Folia 相同，每一隻都查。"),
             bool(yaml, "performance.biome-lookup", true, "查生態域時直接使用已經完整載入的區塊，結果和原版相同；只有區塊正要卸載的那一小段時間，原版會重新計算，這裡仍用區塊裡存的。關閉時與 Folia 相同，每次都從區塊的載入狀態開始查。"),
             bool(yaml, "performance.block-effects", true, "實體碰到的方塊沒有任何效果時，不整理效果的清單，結果和原版相同。關閉時與 Folia 相同，每次都整理。"),
-            bool(yaml, "performance.text-conversion", true, "外掛的文字（Adventure）和原版文字互相轉換時，純文字、顏色與粗體這類常見的內容直接對應，結果相同。關閉時與 Folia 相同，每次都先編碼成通用的格式再解讀一次。")
+            bool(yaml, "performance.text-conversion", true, "外掛的文字（Adventure）和原版文字互相轉換時，純文字、顏色與粗體這類常見的內容直接對應，結果相同。關閉時與 Folia 相同，每次都先編碼成通用的格式再解讀一次。"),
+            bool(yaml, "performance.harmless-blocks", true, "實體經過的方塊全部不會影響實體時，不再逐格檢查，結果和原版相同。火、壓力板、傳送門與液體這類方塊照常檢查。關閉時與 Folia 相同，每個實體每個 tick 都逐格檢查。")
         );
         this.travel = new Travel(
             auto.read("travel.keep-open-screens", "玩家傳送到同一個世界的其他區域時，true 是開著的畫面、游標與合成格的物品都照原版保留；false 與 Folia 相同，傳送前一律關閉，不通知外掛與用戶端。auto 平常是 true；從 CanvasMC 換過來時照它的做法，傳送到還沒載入的遠處之前關閉，並通知外掛與用戶端。"),

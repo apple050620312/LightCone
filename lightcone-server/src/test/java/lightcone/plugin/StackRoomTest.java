@@ -53,7 +53,7 @@ class StackRoomTest {
 
     /** 在剩下的空間剛好不到 {@code levels} 層的地方執行。只差一點，所以 {@code body} 不會真的用完堆疊。 */
     static void whenShort(final int levels, final Runnable body) {
-        if (StackRoom.has(levels, 0)) {
+        if (StackRoom.has(levels, 1)) { // 每次都真的讀，否則編譯後就不再確認
             whenShort(levels, body);
         } else {
             body.run();
@@ -261,17 +261,29 @@ class StackRoomTest {
     }
 
     @Test
+    void 數字溢位之後仍然會輪到真的讀() {
+        assertTrue(StackRoom.reads(1), "每條執行緒的第一次");
+        for (final int from : new int[] {1, Integer.MAX_VALUE - 40, Integer.MIN_VALUE, -100}) {
+            int count = 0;
+            for (int i = 0; i < 160; ++i) {
+                count += StackRoom.reads(from + i) ? 1 : 0;
+            }
+            assertEquals(10, count, "從 " + from + " 開始");
+        }
+    }
+
+    @Test
     void 留下的空間夠用而且平常不會擋下() throws Exception {
         onSmallStack(() -> {
             for (int i = 0; i < 50_000; ++i) {
                 StackRoom.ensure(i); // 編譯之後才是平常的樣子
             }
             final int limit = deepest();
-            dig(limit * 9 / 10, () -> StackRoom.ensure(0));
+            dig(limit * 9 / 10, () -> StackRoom.ensure(1));
             int frames = limit;
             while (true) {
                 try {
-                    dig(--frames, () -> StackRoom.ensure(1));
+                    dig(--frames, () -> StackRoom.ensure(2));
                     break;
                 } catch (final StackOverflowError expected) {
                     // 再淺一層

@@ -14,7 +14,7 @@ final class StackRoom {
      * 一個框架抵幾層。框架越大，往下的次數越少：處理器只記得最近三十幾次呼叫要回到哪裡，再多就每次都要重新猜，要花的時間多好幾倍。
      */
     private static final int LEVELS_PER_FRAME = 4;
-    /** 每幾次才真的讀 {@link #WORDS}。從來沒有走過的路，編譯時會整段拿掉，框架也就不會變大。 */
+    /** 每幾次才真的讀 {@link #WORDS}，每條執行緒的第一次就讀。從來沒有走過的路，編譯時會整段拿掉，框架也就不會變大。 */
     private static final int READ_EVERY = 16;
     /** 內容永遠是 0。 */
     private static final long[] WORDS = new long[300];
@@ -23,11 +23,11 @@ final class StackRoom {
 
     /** 給不常經過的地方使用。 */
     static void ensure() {
-        ensure(0);
+        ensure(1);
     }
 
     /**
-     * @param turn 同一條執行緒每次都要加一的數字
+     * @param turn 同一條執行緒每次都要加一的數字，從 1 開始
      * @throws StackOverflowError 剩下的空間不夠
      */
     static void ensure(final int turn) {
@@ -36,9 +36,14 @@ final class StackRoom {
 
     /** 外層已經確認過、裡面又會再確認一次時，外層要多要一些，裡面才不會在改到一半時不夠。 */
     static void ensure(final int levels, final int turn) {
-        if (dig((levels + LEVELS_PER_FRAME - 1) / LEVELS_PER_FRAME, WORDS, turn % READ_EVERY == 0) != 0L) {
+        if (dig((levels + LEVELS_PER_FRAME - 1) / LEVELS_PER_FRAME, WORDS, reads(turn)) != 0L) {
             throw new AssertionError(); // 要用到結果，呼叫才不會被編譯器拿掉
         }
+    }
+
+    /** 這一次要不要真的讀。數字加到溢位變成負數之後也要照樣輪到。 */
+    static boolean reads(final int turn) {
+        return (turn & (READ_EVERY - 1)) == 1;
     }
 
     /** 和 {@link #ensure(int, int)} 相同，不夠時回傳 {@code false}。 */

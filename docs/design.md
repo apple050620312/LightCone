@@ -290,6 +290,8 @@ When many mobs are close together, most of the time goes into repeated computati
 - When searching for beds, workstations and bells, a table of fixed size records the area already searched.
 - When threads are idle, some paths are computed in parallel in advance. A path is only used if its preconditions still hold when it is the mob's turn. Otherwise it is computed again the original way.
 
+After an entity moves, vanilla walks along its path and checks every block it touches, so that fire, pressure plates, portals and liquids can affect it. When none of the blocks in the area can affect entities, the check would do nothing, so all of it is skipped (`performance.harmless-blocks`). Players are always checked, because touching any block counts towards advancements. So are entities that move very far, or whose area contains blocks that are not loaded or belong to another region. With 5,000 mobs in one place, each tick takes about 6% less time.
+
 The results are the same as with these settings turned off, with one exception: a mob that stops acting because no player is nearby may keep using an earlier line-of-sight result. The five settings under `entities` and `parallel.pathfinding` can be turned off separately.
 
 In a test with a flat world and one player, with everything turned on compared with everything turned off on the same build, each tick took about 30% less time with 2,000 mobs and about 34 to 37% less with 5,000. Most of the gain comes from doing less repeated work, not from using several cores. With 5,000 mobs a tick still takes about 90 to 170 milliseconds, depending on the machine and how busy it is, which is too slow for 20 TPS.

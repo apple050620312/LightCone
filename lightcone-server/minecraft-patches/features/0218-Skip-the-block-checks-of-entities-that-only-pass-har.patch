@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 01:05:56 +0800
+Subject: [PATCH] Skip the block checks of entities that only pass harmless
+ blocks
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+每個實體每個 tick 都會沿著移動的路徑逐格檢查碰到的方塊，讓火、壓力板、傳送門與液體影響它。多數時候經過的
+全是空氣和一般方塊，什麼都不會發生，這段檢查卻占了生物很多時 CPU 的 5%～8% 與記憶體配置的四分之一以上。
+
+先看移動範圍裡的方塊，全部沒有自己的處理也沒有液體時就整段省下，結果和原版相同。玩家碰到任何方塊都要記錄進度，
+所以照常檢查。可以用 performance.harmless-blocks 關閉。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 20b13c835d98c7c8dc1669f43b88e927c61244b8..9014b442fd46a60d23bedb10f58e82ae9b5cb64a 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -1958,6 +1958,7 @@ public abstract class Entity
+     private void checkInsideBlocks(final List<Entity.Movement> movements, final InsideBlockEffectApplier.StepBasedCollector effectCollector) {
+         if (this.isAffectedByBlocks()) {
+             LongSet visitedBlocks = this.visitedBlocks;
++            if (lightcone.world.FastPaths.HARMLESS_BLOCKS && this.lightcone$passesHarmlessBlocks(movements)) { visitedBlocks.clear(); return; } // LightCone - 經過的方塊都不會影響實體時，不逐格檢查
+ 
+             for (Entity.Movement movement : movements) {
+                 Vec3 pos = movement.from;
+@@ -1991,6 +1992,21 @@ public abstract class Entity
+         }
+     }
+ 
++    // LightCone start - 經過的方塊都不會影響實體時，不逐格檢查
++    private boolean lightcone$passesHarmlessBlocks(final List<Entity.Movement> movements) {
++        if (!lightcone.entity.InsideBlocks.skips(this.getClass()) || !(this.level instanceof ServerLevel serverLevel)
++            || serverLevel.getServer().debugSubscribers().hasAnySubscriberFor(DebugSubscriptions.ENTITY_BLOCK_INTERSECTIONS)) {
++            return false;
++        }
++        final lightcone.entity.InsideBlocks.Reach reach = new lightcone.entity.InsideBlocks.Reach();
++        for (int i = 0, size = movements.size(); i < size; i++) {
++            final Entity.Movement movement = movements.get(i);
++            reach.add(this.makeBoundingBox(movement.to()), movement.from(), movement.to());
++        }
++        return reach.harmless(serverLevel);
++    }
++    // LightCone end - 經過的方塊都不會影響實體時，不逐格檢查
++
+     private int checkInsideBlocks(
+         final Vec3 from,
+         final Vec3 to,
+diff --git a/net/minecraft/world/level/block/state/BlockBehaviour.java b/net/minecraft/world/level/block/state/BlockBehaviour.java
+index 44fcc919a2de54c3ceb0fd0875aadaea083fabad..b8997797e68c3f6b5796bbdb763563c2ead2985e 100644
+--- a/net/minecraft/world/level/block/state/BlockBehaviour.java
++++ b/net/minecraft/world/level/block/state/BlockBehaviour.java
+@@ -464,6 +464,7 @@ public abstract class BlockBehaviour implements FeatureElement {
+         private final boolean replaceable;
+         private BlockBehaviour.BlockStateBase.@Nullable Cache cache;
+         private FluidState fluidState = Fluids.EMPTY.defaultFluidState();
++        public byte lightcone$inside; // LightCone - 會不會影響碰到的實體，第一次用到時才查
+         private boolean isRandomlyTicking;
+         private boolean solidRender;
+         private VoxelShape occlusionShape;
