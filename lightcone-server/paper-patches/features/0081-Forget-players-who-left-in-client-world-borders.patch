@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 15:18:17 +0800
+Subject: [PATCH] Forget players who left in client world borders
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛用 setWorldBorder 讓玩家看到自己建立的邊界時，邊界會記著這位玩家。上游在玩家離開後不移除，外掛一直使用同一個邊界時，離開的玩家全部留在記憶體裡。外掛仍讀得到玩家最後使用的邊界。memory.release-client-borders 關閉時和上游相同。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
+index e7435d27c562d319623525a76029d43d4282f149..6f64f10b5ed30ce6da9c30ea72b7ff362e3466d5 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
+@@ -2488,6 +2488,11 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+     public void disconnect() {
+         this.conversationTracker.abandonAllConversations();
+         this.perm.clearPermissions();
++        // LightCone start - 離開的玩家不留在外掛共用的邊界裡
++        if (this.clientWorldBorder != null && lightcone.config.LightConeConfig.get().memory.releaseClientBorders()) {
++            this.clientWorldBorder.getHandle().removeListener(this.clientWorldBorderListener);
++        }
++        // LightCone end - 離開的玩家不留在外掛共用的邊界裡
+     }
+ 
+     @Override

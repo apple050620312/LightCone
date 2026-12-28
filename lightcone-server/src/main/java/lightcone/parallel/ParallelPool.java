@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
+import lightcone.cpu.ThreadTimes;
 
 /**
  * 把一個區域的唯讀計算分給多條執行緒。
@@ -22,7 +23,36 @@ public final class ParallelPool {
     private static final int SLOTS = 64;
     private static final long SPIN_NANOS = 20_000L;
 
+    /**
+     * 工作者只幫忙同一組的呼叫者，例如綁定核心時的同一組 L3。
+     *
+     * <p>有呼叫者的組可以沒有工作者，那時呼叫者自己做完。
+     */
+    public interface Groups {
+
+        /** 可以和任何一組配合。 */
+        int ANY = -1;
+        Groups NONE = new Groups() {
+            @Override
+            public int worker(int index) {
+                return ANY;
+            }
+
+            @Override
+            public int caller() {
+                return ANY;
+            }
+        };
+
+        /** 第幾個工作者屬於哪一組，建立時決定。 */
+        int worker(int index);
+
+        /** 目前這條執行緒呼叫時屬於哪一組。 */
+        int caller();
+    }
+
     private final ParallelConfig config;
+    private final Groups groups;
     private final AtomicReferenceArray<Batch> slots = new AtomicReferenceArray<>(SLOTS);
     private final Worker[] workers;
     private final ParallelStats stats = new ParallelStats();
@@ -40,7 +70,12 @@ public final class ParallelPool {
      * @param initialWorkerLimit 同時幫忙的工作者總數上限的初始值，之後用 {@link #adjustWorkerLimit} 增減
      */
     public ParallelPool(ParallelConfig config, int initialWorkerLimit) {
+        this(config, initialWorkerLimit, Groups.NONE);
+    }
+
+    public ParallelPool(ParallelConfig config, int initialWorkerLimit, Groups groups) {
         this.config = config;
+        this.groups = groups;
         this.permits = new AtomicInteger(initialWorkerLimit);
         this.workers = new Worker[config.workers()];
         for (int i = 0; i < workers.length; i++) {
@@ -113,9 +148,12 @@ public final class ParallelPool {
      */
     public void adjustWorkerLimit(int delta) {
         int available = permits.addAndGet(delta);
-        if (delta > 0 && available > 0 && registered.get() > 0 && select(0) != null) {
-            int allowed = Math.min(delta, available);
-            wakeWorkers(allowed, allowed);
+        if (delta > 0 && available > 0 && registered.get() > 0) {
+            Batch batch = select(0, Groups.ANY);
+            if (batch != null) {
+                int allowed = Math.min(delta, available);
+                wakeWorkers(allowed, allowed, batch.group);
+            }
         }
     }
 
@@ -185,13 +223,13 @@ public final class ParallelPool {
         long start = System.nanoTime();
         long computeStart = start;
         long waitStart = start;
-        Batch batch = new Batch(region, task, count, chunkSize);
+        Batch batch = new Batch(region, task, count, chunkSize, groups.caller());
         int slot = -1;
         try {
             slot = register(batch);
             if (slot >= 0) {
                 int available = permits.get();
-                int limited = wakeWorkers(Math.min(config.maxWorkersPerRegion(), batch.chunkCount - 1), available);
+                int limited = wakeWorkers(Math.min(config.maxWorkersPerRegion(), batch.chunkCount - 1), available, batch.group);
                 // 名額在喚醒期間變多，代表剛才只是別的工作者還沒交還，不是受上限所限。
                 if (limited > 0 && permits.get() <= available) {
                     batch.limitedHelps.getAndAdd(limited);
@@ -243,14 +281,18 @@ public final class ParallelPool {
         return -1;
     }
 
-    /** 最多喚醒 {@code allowed} 個閒置工作者；回傳想喚醒但超出 {@code allowed} 的閒置工作者數。 */
-    private int wakeWorkers(int wanted, int allowed) {
+    private static boolean canHelp(int worker, int batch) {
+        return worker == batch || worker == Groups.ANY || batch == Groups.ANY;
+    }
+
+    /** 最多喚醒 {@code allowed} 個可以幫忙 {@code group} 的閒置工作者；回傳想喚醒但超出 {@code allowed} 的閒置工作者數。 */
+    private int wakeWorkers(int wanted, int allowed, int group) {
         int limited = 0;
         for (Worker worker : workers) {
             if (wanted <= 0) {
                 break;
             }
-            if (!worker.idle.get()) {
+            if (!canHelp(worker.group, group) || !worker.idle.get()) {
                 continue;
             }
             if (allowed <= 0) {
@@ -278,12 +320,12 @@ public final class ParallelPool {
     }
 
     /** 選出目前工作者最少、還有小包可領的批次；沒有則回傳 {@code null}。 */
-    private Batch select(int start) {
+    private Batch select(int start, int group) {
         Batch best = null;
         int fewest = config.maxWorkersPerRegion();
         for (int i = 0; i < SLOTS; i++) {
             Batch batch = slots.get((start + i) & (SLOTS - 1));
-            if (batch != null && batch.hasUnclaimed()) {
+            if (batch != null && canHelp(group, batch.group) && batch.hasUnclaimed()) {
                 int helpers = batch.region.helpers.get();
                 if (helpers < fewest) {
                     best = batch;
@@ -297,19 +339,27 @@ public final class ParallelPool {
     private final class Worker extends Thread {
 
         final AtomicBoolean idle = new AtomicBoolean();
+        final int group;
+        private final int index;
         private int scanStart;
 
         Worker(int index) {
             super("LightCone Parallel Worker #" + index);
             setDaemon(true);
+            this.index = index;
+            group = groups.worker(index);
             scanStart = index;
         }
 
         @Override
         public void run() {
+            ThreadTimes.track(ThreadTimes.Kind.HELPER, this.index, this::work);
+        }
+
+        private void work() {
             ParallelRegion.Phase phase = ParallelRegion.phase();
             while (!shutdown) {
-                Batch batch = select(scanStart++);
+                Batch batch = select(scanStart++, group);
                 if (batch == null) {
                     awaitWork();
                 } else if (tryAcquirePermit()) {
@@ -344,7 +394,7 @@ public final class ParallelPool {
         private void awaitWork() {
             // 先標示閒置再檢查一次；提交者與提高上限者則是先更新再看閒置標示，兩邊至少有一方會看到對方。
             idle.set(true);
-            if (!shutdown && (permits.get() <= 0 || select(0) == null)) {
+            if (!shutdown && (permits.get() <= 0 || select(0, group) == null)) {
                 LockSupport.park(ParallelPool.this);
             }
             idle.set(false);
@@ -356,6 +406,7 @@ public final class ParallelPool {
 
         final ParallelRegion region;
         final int chunkCount;
+        final int group;
         final AtomicLong workerNanos = new AtomicLong();
         final AtomicInteger limitedHelps = new AtomicInteger();
         private final IntConsumer task;
@@ -368,11 +419,12 @@ public final class ParallelPool {
         private int failedChunk = Integer.MAX_VALUE;
         private Throwable failure;
 
-        Batch(ParallelRegion region, IntConsumer task, int count, int chunkSize) {
+        Batch(ParallelRegion region, IntConsumer task, int count, int chunkSize, int group) {
             this.region = region;
             this.task = task;
             this.count = count;
             this.chunkSize = chunkSize;
+            this.group = group;
             this.chunkCount = Math.ceilDiv(count, chunkSize);
             this.unfinished = new AtomicInteger(chunkCount);
         }

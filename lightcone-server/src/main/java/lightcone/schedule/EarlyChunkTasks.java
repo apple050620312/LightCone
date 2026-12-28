@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import lightcone.cpu.ThreadTimes;
 import org.slf4j.Logger;
 
 /**
@@ -56,7 +57,8 @@ public final class EarlyChunkTasks {
             return;
         }
         for (int i = 0; i < this.count; ++i) {
-            final Thread thread = this.factory.newThread(this::run);
+            final int index = i;
+            final Thread thread = this.factory.newThread(() -> ThreadTimes.track(ThreadTimes.Kind.TASKS, index, this::run));
             thread.setName("Folia Region Chunk Task Thread #" + i);
             this.threads.add(thread);
             thread.start();

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import lightcone.config.LightConeConfig;
+import lightcone.config.TestGlobals;
 import io.papermc.paper.threadedregions.TickRegionScheduler;
 import io.papermc.paper.threadedregions.TickRegionScheduler.SchedulerType;
 import java.io.IOException;
@@ -17,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -75,6 +77,12 @@ class BetweenTicksTest {
         }
     }
 
+    /** 落後超過一個 tick 時會讀 misc.catchup-ticks；主機忙的時候才會走到。 */
+    @BeforeAll
+    static void globals() throws ReflectiveOperationException {
+        TestGlobals.prepare();
+    }
+
     private void load(final String value) throws IOException {
         LightConeConfig.load(Files.writeString(this.dir.resolve("lightcone.yml"), "regions:\n  tasks-between-ticks: " + value + "\n"));
     }
@@ -129,6 +137,28 @@ class BetweenTicksTest {
         this.stop();
         this.load("false");
         assertEquals(1, this.run(this.start(SchedulerType.AFFINITY, TimeUnit.MILLISECONDS.toNanos(500L))));
+    }
+
+    /** 一件工作做太久，讓 tick 落後好幾次之後，後面的 tick 與工作照常進行。 */
+    @Test
+    void 落後之後照常執行() throws Exception {
+        this.load("auto");
+        final Handle handle = this.start(SchedulerType.AFFINITY, TimeUnit.MILLISECONDS.toNanos(50L));
+        handle.tasks.add(() -> {
+            try {
+                Thread.sleep(400L);
+            } catch (final InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        this.scheduler.setHasTasks(handle);
+        final int before = this.run(handle);
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20L);
+        while (handle.ticks.get() < before + 5 && System.nanoTime() - deadline < 0L) {
+            Thread.sleep(10L);
+        }
+        assertTrue(handle.ticks.get() >= before + 5, () -> "tick 停下來了：" + handle.ticks.get());
+        assertTrue(this.run(handle) >= before + 5);
     }
 
     /** 工作一直進來時，不可以漏掉任何一件，也不可以和 tick 同時執行或讓 tick 停下來。 */

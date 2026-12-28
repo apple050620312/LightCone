@@ -317,17 +317,23 @@ public final class NativeAccess {
      *
      * <p>這時不看現在能不能取得：已經放棄或拿著區塊系統的鎖時也要丟出例外。
      */
-    static boolean isCalling() {
+    public static boolean isCalling() {
         return PluginTiers.isActive() && Thread.currentThread() instanceof TickThread && !PluginContext.inPluginCode()
             && LightConeConfig.get().plugins.borrowRegions() && Caller.find() != null;
+    }
+
+    /** 要做的事需要停住所有區域，包括全域區域。@return 不是標示支援的外掛要求的，或現在取不到時是 false */
+    public static boolean claimAll() {
+        return isCalling() && claim(RegionAccess::claimGlobal);
     }
 
     /**
      * 需要的區域都已經取得，由核心替外掛做完一段工作，期間的規則和排隊的外掛相同。工作裡又需要等別的區域而等不到時，
      * 外掛接到的例外和其他存取相同。
      */
-    static <T> T perform(final Supplier<T> work) {
+    public static <T> T perform(final Supplier<T> work) {
         final PluginContext context = PluginContext.current();
+        StackRoom.ensure(++context.turns);
         final boolean suspended = context.suspended;
         final boolean outermost = context.depth == 0;
         context.suspended = false;

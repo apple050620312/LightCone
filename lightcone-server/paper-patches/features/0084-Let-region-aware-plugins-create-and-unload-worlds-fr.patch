@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 18:09:16 +0800
+Subject: [PATCH] Let region-aware plugins create and unload worlds from their
+ own region
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+有些標示支援區域執行緒的外掛看到 Canvas 的類別，就在玩家所在的區域直接呼叫 createWorld 與 unloadWorldAsync；Canvas 只准在全域
+執行緒呼叫。同一個外掛在 Folia 上會自己轉到全域執行緒，所以在 Folia 可以建立世界，在這裡反而失敗。
+plugins.borrow-regions 開啟時，createWorld 先停住其他區域再做完，等不到就丟出例外，什麼都還沒做；unloadWorldAsync 交給全域 tick
+開始，結果和原本一樣在全域 tick 回報。從 CanvasMC 換過來的伺服器預設不代為處理，和 CanvasMC 相同。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+index 8b67168c01e57413130755ed5d4ca40215fe2802..ff4884dcedbd1852ceecf93aec8b513baaf1d183 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftServer.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+@@ -1220,6 +1220,7 @@ public final class CraftServer implements Server {
+                 lightcone.plugin.PluginCalls.exit(held);
+             }
+         }
++        if (lightcone.world.WorldOperations.isBorrowed()) return lightcone.world.WorldOperations.borrow("建立世界", () -> this.createWorld(creator));
+         // LightCone end - Canvas 的外掛 API
+         lightcone.world.WorldOperations.checkCreator(); // LightCone - 執行中建立與卸載世界
+         Preconditions.checkState(this.console.getAllLevels().iterator().hasNext(), "Cannot create additional worlds on STARTUP");
+@@ -1434,6 +1435,10 @@ public final class CraftServer implements Server {
+ 
+     @Override
+     public void unloadWorldAsync(World world, boolean save, Consumer<io.canvasmc.canvas.WorldUnloadResult> callback) {
++        if (lightcone.world.WorldOperations.isBorrowed()) {
++            lightcone.world.AsyncUnload.requestLater(this, ((CraftWorld) world).getHandle(), save, callback);
++            return;
++        }
+         io.papermc.paper.threadedregions.RegionizedServer.ensureGlobalTickThread("Can only unload worlds on global tick");
+         lightcone.world.AsyncUnload.request(this, ((CraftWorld) world).getHandle(), save, callback);
+     }

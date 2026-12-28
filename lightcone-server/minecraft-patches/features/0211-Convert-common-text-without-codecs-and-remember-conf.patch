@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 15:34:29 +0800
+Subject: [PATCH] Convert common text without codecs and remember confirmed
+ regions
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Style 與 MutableComponent 提供直接建立的方法，常見的文字不必經過 codec；區域記下目前停住其他區域的執行緒確認過的號碼。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/ThreadedRegionizer.java b/io/papermc/paper/threadedregions/ThreadedRegionizer.java
+index f2b1897e3fcec833c3bafd367af1f815f1f29d3a..382c4828f7d59f1cc3b3f07797016a16bfe20b1b 100644
+--- a/io/papermc/paper/threadedregions/ThreadedRegionizer.java
++++ b/io/papermc/paper/threadedregions/ThreadedRegionizer.java
+@@ -976,6 +976,9 @@ public final class ThreadedRegionizer<R extends ThreadedRegionizer.ThreadedRegio
+         private boolean borrowed;
+         private boolean activeBeforeBorrow;
+ 
++        /** 上次有人確認可以存取這個區域時的號碼，見 {@code RegionAccess.isConfirmed}。只有停住其他區域的執行緒會讀寫。 */
++        public long lightcone$ticket;
++
+         private boolean isBlocked() {
+             return this.reservedSections != 0 || !this.mergeIntoLater.isEmpty() || !this.expectingMergeFrom.isEmpty();
+         }
+diff --git a/net/minecraft/network/chat/MutableComponent.java b/net/minecraft/network/chat/MutableComponent.java
+index 96b25bac21eef2ed9d9cd41c012c74a808bc121f..722aeab54b65928749a9a48ff31742c73d38d691 100644
+--- a/net/minecraft/network/chat/MutableComponent.java
++++ b/net/minecraft/network/chat/MutableComponent.java
+@@ -21,6 +21,12 @@ public final class MutableComponent implements Component {
+         this.style = style;
+     }
+ 
++    // LightCone start - 直接轉換常見的文字
++    public static MutableComponent lightcone$of(final ComponentContents contents, final List<Component> siblings, final Style style) {
++        return new MutableComponent(contents, siblings, style);
++    }
++    // LightCone end - 直接轉換常見的文字
++
+     public static MutableComponent create(final ComponentContents contents) {
+         return new MutableComponent(contents, Lists.newArrayList(), Style.EMPTY);
+     }
+diff --git a/net/minecraft/network/chat/Style.java b/net/minecraft/network/chat/Style.java
+index 98e5ab27949892550fe9cab2e2a58eac951e614e..bec4e023e51d002c346a2fe1a97b75f5ef9f559b 100644
+--- a/net/minecraft/network/chat/Style.java
++++ b/net/minecraft/network/chat/Style.java
+@@ -17,15 +17,31 @@ public final class Style {
+     public static final int NO_SHADOW = 0;
+     private final @Nullable TextColor color;
+     private final @Nullable Integer shadowColor;
+-    private final @Nullable Boolean bold;
+-    private final @Nullable Boolean italic;
+-    private final @Nullable Boolean underlined;
+-    private final @Nullable Boolean strikethrough;
+-    private final @Nullable Boolean obfuscated;
++    public final @Nullable Boolean bold; // LightCone - 直接轉換常見的文字
++    public final @Nullable Boolean italic; // LightCone - 直接轉換常見的文字
++    public final @Nullable Boolean underlined; // LightCone - 直接轉換常見的文字
++    public final @Nullable Boolean strikethrough; // LightCone - 直接轉換常見的文字
++    public final @Nullable Boolean obfuscated; // LightCone - 直接轉換常見的文字
+     private final @Nullable ClickEvent clickEvent;
+     private final @Nullable HoverEvent hoverEvent;
+     private final @Nullable String insertion;
+-    private final @Nullable FontDescription font;
++    public final @Nullable FontDescription font; // LightCone - 直接轉換常見的文字
++
++    // LightCone start - 直接轉換常見的文字
++    public static Style lightcone$of(
++        final @Nullable TextColor color,
++        final @Nullable Integer shadowColor,
++        final @Nullable Boolean bold,
++        final @Nullable Boolean italic,
++        final @Nullable Boolean underlined,
++        final @Nullable Boolean strikethrough,
++        final @Nullable Boolean obfuscated,
++        final @Nullable String insertion,
++        final @Nullable FontDescription font
++    ) {
++        return new Style(color, shadowColor, bold, italic, underlined, strikethrough, obfuscated, null, null, insertion, font);
++    }
++    // LightCone end - 直接轉換常見的文字
+ 
+     private static Style create(
+         final Optional<TextColor> color,

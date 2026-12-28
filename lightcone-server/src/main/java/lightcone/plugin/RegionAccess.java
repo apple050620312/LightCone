@@ -18,6 +18,7 @@ import io.papermc.paper.threadedregions.TickRegions.TickRegionSectionData;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
@@ -45,6 +46,7 @@ public final class RegionAccess {
     private static final int MAX_WALKED_SECTIONS = 256;
     private static final int MAX_ROUNDS = 8;
     private static volatile boolean closing;
+    private static final AtomicLong TICKETS = new AtomicLong();
 
     private RegionAccess() {}
 
@@ -61,7 +63,15 @@ public final class RegionAccess {
         context.inUnit = true;
         context.missedGoals = false;
         context.midwayWait = NativeAccess.MIDWAY_WAIT_NANOS;
+        context.events = 0; // 最外面那一層也可能因為堆疊用完而沒有設回來
         return true;
+    }
+
+    /**
+     * 這條執行緒正在執行一個區域，不是全域區域，也不是啟動或關閉伺服器。途中換到別的區域，或建立世界時暫時不屬於任何區域，都還算。
+     */
+    public static boolean isRunningRegion() {
+        return Thread.currentThread() instanceof final TickThread thread && thread.lightcone$plugins.home != null;
     }
 
     /** 必須在區域標記為不執行、合併與分割都處理完之後呼叫。 */
@@ -121,6 +131,7 @@ public final class RegionAccess {
         if (context.idle != null) {
             Entrance.settle(context);
         }
+        context.confirmedEra = 0L;
         context.lent = false;
         context.gaveUp = false;
         context.gaveUpAt = null;
@@ -211,7 +222,7 @@ public final class RegionAccess {
     public static void claimShared() {
         if (PluginTiers.isActive() && PluginContext.inPluginCode()) {
             final PluginContext context = PluginContext.current();
-            if (context.areaLocks == 0) {
+            if (context.areaLocks == 0 && !isStopped(context)) {
                 touch(context, null);
             }
         }
@@ -504,9 +515,38 @@ public final class RegionAccess {
 
     /** 外掛讀取區塊之前呼叫。只取得，不換目前區域；沒有區域的位置不會有已載入的區塊，不必取得。 */
     public static void beforeRead(final ServerLevel world, final int chunkX, final int chunkZ) {
-        if (PluginTiers.isActive() && PluginContext.inPluginCode()) {
+        if (PluginTiers.isActive() && PluginContext.inPluginCode() && !isConfirmed(PluginContext.current(), world, chunkX, chunkZ)) {
             acquire(world, chunkX, chunkZ, false);
         }
+    }
+
+    /** 這個工作單位已經停住其他區域，而且到現在都沒有人前進過。 */
+    private static boolean isStopped(final PluginContext context) {
+        return PluginCalls.GATE.isUnchanged(context.confirmedEra);
+    }
+
+    /**
+     * 該位置的區域先前已經停住、確認過可以讀寫，而且到現在都沒有人前進過。這時不必再取得一次：讀取整個世界的清單時，每個實體都要問一遍。
+     * 取得過的區域到工作單位結束前都不會消失，也不會少掉位置。
+     */
+    static boolean isConfirmed(final PluginContext context, final ServerLevel world, final int chunkX, final int chunkZ) {
+        if (!isStopped(context)) {
+            return false;
+        }
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> region = world.regioniser.getRegionAtUnsynchronised(chunkX, chunkZ);
+        return region != null && region.lightcone$ticket == context.ticket;
+    }
+
+    /** @param era 開始確認之前的 {@link PluginGate#era} */
+    private static void confirm(final PluginContext context, final ThreadedRegion<TickRegionData, TickRegionSectionData> region, final long era) {
+        if (era != PluginCalls.GATE.era() || !PluginCalls.GATE.isExclusive()) {
+            return;
+        }
+        if (context.confirmedEra != era) {
+            context.confirmedEra = era;
+            context.ticket = TICKETS.incrementAndGet();
+        }
+        region.lightcone$ticket = context.ticket;
     }
 
     /**
@@ -657,12 +697,20 @@ public final class RegionAccess {
             if (region == null && !create || context.areaLocks != 0) {
                 return null;
             }
+            if (region != null && isStopped(context) && region.lightcone$ticket == context.ticket) {
+                if (create) {
+                    context.latest.put(world, region);
+                }
+                return region;
+            }
             touch(context, region);
+            final long era = PluginCalls.GATE.era();
             if (region != regioniser.getRegionAtUnsynchronised(chunkX, chunkZ)) {
                 continue;
             }
             if (region == null) {
                 final long key = CoordinateUtils.getChunkKey(chunkX, chunkZ);
+                StackRoom.ensure(AreaLock.LOAD_LEVELS, ++context.turns); // 不夠時什麼都還沒改。加了卻沒有記下來的話，就不會移除
                 RegionReferences.add(world, key);
                 context.references.add(new PluginContext.Reference(world, key));
                 continue;
@@ -672,6 +720,7 @@ public final class RegionAccess {
                 context.borrowed.add(region);
             }
             if (result != ThreadedRegionizer.Borrow.RETRY) {
+                confirm(context, region, era);
                 if (create) {
                     context.latest.put(world, region);
                 }

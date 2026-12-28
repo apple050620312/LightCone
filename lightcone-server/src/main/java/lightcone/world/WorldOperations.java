@@ -8,6 +8,7 @@ import lightcone.command.CommandTasks;
 import lightcone.config.LightConeConfig;
 import lightcone.event.CanvasEvents;
 import lightcone.plugin.ExclusiveCommands;
+import lightcone.plugin.NativeAccess;
 import lightcone.plugin.PluginCalls;
 import lightcone.plugin.PluginContext;
 import lightcone.plugin.PluginTeleports;
@@ -117,6 +118,29 @@ public final class WorldOperations {
             LOGGER.warn("沒有建立世界：{}", ex.getMessage()); // 外掛可能沒有顯示這個例外
             throw ex;
         }
+    }
+
+    /**
+     * 標示支援的外掛在自己的區域建立或卸載世界，可以由核心代為取得需要的權利（{@code plugins.borrow-regions}）。Canvas 只准在
+     * 全域執行緒做，但有些外掛看到 Canvas 的類別就在玩家的區域直接呼叫；它們在 Folia 上會自己轉到全域執行緒，所以不代為處理時，
+     * 在 Folia 做得到的事在這裡反而會失敗。建立世界的事件裡也可以再建立另一個。
+     */
+    public static boolean isBorrowed() {
+        final LightConeConfig config = LightConeConfig.get();
+        return config.plugins.canvasApi() && config.worlds.runtimeChanges() && !TickThread.isShutdownThread()
+            && RegionAccess.isRunningRegion() && NativeAccess.isCalling();
+    }
+
+    /**
+     * {@link #isBorrowed} 成立時，停住其他區域並做完。
+     *
+     * @throws IllegalStateException 現在等不到，什麼都還沒做
+     */
+    public static <T> T borrow(final String action, final Supplier<T> work) {
+        if (!NativeAccess.claimAll()) {
+            throw new IllegalStateException("現在不能" + action + "：等不到其他區域停下來，請再試一次");
+        }
+        return NativeAccess.perform(work);
     }
 
     /** 建立世界，除了 {@link #leavesOthersRunning} 之外都先停住其他區域。期間不屬於任何區域，和啟動時載入世界的環境相同。 */

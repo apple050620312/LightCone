@@ -851,6 +851,7 @@ public final class SharedInventories {
         if (PluginTiers.isActive()) {
             stopOtherViewers(container, lock);
         }
+        StackRoom.ensure(); // 物品欄的事件裡又改同一個物品欄時，會一層一層往下
         return new Use(queued, lock.acquire() ? lock : null);
     }
 

@@ -15,11 +15,21 @@ The goal is to support all six kinds below.
 | Bukkit plugins | Work | Take turns |
 | Paper plugins | Work | Take turns |
 | Plugins adapted to Folia | Work | Directly in each region, except a few that [queue by default](#plugins-that-queue-automatically) |
-| Plugins written for Folia | Folia's API is all there, but we have not tested this kind on its own yet | Directly in each region |
+| Plugins written for Folia | Work, [56 of them tried out](#plugins-written-for-folia) | Directly in each region |
 | Plugins adapted to CanvasMC | Work | Directly in each region |
 | Plugins written for CanvasMC | Work, [5 of them tried out](#canvasmcs-plugin-api) | Directly in each region |
 
 The tests below compare with Paper. About a third of the public plugins we tested are marked as supporting Folia.
+
+## Plugins written for Folia
+
+We found 76 public plugins that are marked for Folia only, and put them on Folia 26.3 and on LightCone. Folia can enable 58 of them, and LightCone can enable all of those 58. Most of the others are missing a plugin or a database they need.
+
+We tried out 56: four simulated players in four regions 4,000 blocks apart broke and placed blocks, fought mobs and each other, died, slept, and then used the commands and menus of the plugin. We compared the results with Folia. Every run finished on both sides without a crash. Apart from differences in timing and randomness, what remains comes from things we do differently on purpose:
+
+- Folia does not fire the events for teleports, portals and respawning. LightCone does. For example, blocking teleports during combat or respawning at a random place has no effect on Folia but works on LightCone. A server that already ran Folia does not fire them by default, as on Folia. See [Coming from Folia](#coming-from-folia).
+- The place to respawn is searched for as in vanilla.
+- Some plugins fail a thread check on Folia, while the same action completes on LightCone.
 
 ## CanvasMC's plugin API
 
@@ -75,6 +85,15 @@ If you may want to switch back, note that CanvasMC stores an extra field in ever
 
 - Keep `config/canvas-server.yml`. LightCone adds the field to new worlds only when it sees this file.
 - Older versions of LightCone, without the `compat.canvas-data` setting, lose the field. Before switching back, load every world they opened with a current version and stop the server normally once.
+
+## Coming from Folia
+
+You can keep the same server folder here too: just replace the jar. Stop the server and make a backup first.
+
+- On the first start, if `paper-global.yml` has a `threaded-regions` section, LightCone takes it that the server ran Folia before and writes `events.native-plugins: false`. It also leaves a file named `.lightcone` next to the configuration file, so that it does not check again if you delete the configuration to have it created anew. Please keep it. Plugins that declare support for region threads then do not receive events such as teleports, world changes and respawns, the same as before. Plugins written for Folia often check by themselves whether a player has changed worlds, and would handle the same change twice if they also received the event. In our tests, one plugin that keeps a separate inventory for each world lost items that way.
+- Plugins that also support Paper can do more when they receive these events. Once you know that your plugins cope with them, you can set this to `true`.
+- A new server, or one that ran Paper before, sends these events by default. If you install plugins written for Folia there, we recommend `false`.
+- Everything else that differs from Folia is on as usual. See [Configuration](configuration.md) to turn off a part of it.
 
 ## Basic actions with 502 public plugins
 

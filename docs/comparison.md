@@ -53,7 +53,7 @@ LightCone queues plugins because, in our tests, static analysis could not prove 
 
 | Item | Endrod and other projects by LogoCat | LightCone |
 | --- | --- | --- |
-| Assigning CPUs by load | Yes, by calling the operating system directly (6) | Not done |
+| Assigning CPUs by load | Yes, by calling the operating system directly (6) | Experimental and off by default: heavy regions stay on the same thread where possible, and on physical Linux machines the cores they use can be limited ([design 7](design.md#7-scheduling)) |
 | Parsing containers only when they are read | Yes, LazyContainerAgent (1, 7) | Yes. The items in chests, barrels and shulker boxes are kept compressed and decoded on first use |
 | Less memory for advancements and recipes | Yes, BetterRecipeMemory (3, 7) | Yes. Triggers are shared by all players, and a player's own progress is only created when it is needed. Together with the other memory savings, 200 players online take 185 MB less |
 | A chunk that failed to load does not overwrite good data | Yes, ChunkGuardAgent (7) | Yes, and entities, data shared by the whole world and player data are covered too |
@@ -63,7 +63,7 @@ LightCone queues plugins because, in our tests, static analysis could not prove 
 ## What comes next, in order
 
 1. Fix the remaining differences between plugins on LightCone and on Paper.
-2. Make the light cone variable in size.
-3. Assign cores by load.
+2. Make the light cone of variable size and the assignment of cores by load useful under normal load as well, then decide whether to turn them on by default.
+3. Try running plugins in parallel, step by step ([experiment in phase 3](plan.md#phase-3-relaxing-limits-and-long-term-verification)).
 
 If something here is wrong, please open an issue and we will correct it.

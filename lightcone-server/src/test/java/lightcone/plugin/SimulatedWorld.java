@@ -131,6 +131,8 @@ final class SimulatedWorld {
     final AtomicLong entries = new AtomicLong();
     /** 標示支援的外掛中途取得權利的次數。 */
     final AtomicLong lent = new AtomicLong();
+    /** 靠先前確認過的答案直接存取的次數。 */
+    final AtomicLong reused = new AtomicLong();
     /** 其中權杖在別人手上而短暫等待，以及等到的次數。 */
     final AtomicLong awaited = new AtomicLong();
     final AtomicLong awaitedKept = new AtomicLong();
@@ -453,6 +455,7 @@ final class SimulatedWorld {
     private void exit(boolean reserve) {
         SimThread me = current();
         me.depth--;
+        me.confirmedEra = 0L;
         // 先讀次數再查鎖循環：反過來的話，中間才發生的循環會被當成沒有原因的插隊
         if (me.depth == 0 && entries.get() != me.entryMark && lockTransfers() == me.lockMark) {
             throw threads.fail("插隊：" + me + " 的處理函式還沒結束，別的執行緒就越過了事件呼叫點");
@@ -473,6 +476,7 @@ final class SimulatedWorld {
     /** 歸還獨占之前先收掉為了載入而加的票券，並處理期間累積的合併與分割。 */
     private void finishUnit() {
         SimThread me = current();
+        me.confirmedEra = 0L;
         if (!me.tickets.isEmpty()) {
             gated(gate::checkOwned);
         }
@@ -575,11 +579,37 @@ final class SimulatedWorld {
         check(() -> regions[d.section], what);
     }
 
+    /** 和 RegionAccess 相同：記下這段獨占裡確認過的區域。 */
+    private void remember(SimThread me, Region target) {
+        long era = gate.era();
+        if (target == null || !gate.isExclusive()) {
+            return;
+        }
+        if (me.confirmedEra != era) {
+            me.confirmedEra = era;
+            me.confirmed.clear();
+        }
+        me.confirmed.add(target);
+    }
+
+    /** 這段獨占還沒有變的話，裡面確認過的每個區域都要還能存取。 */
+    private void checkConfirmed() {
+        SimThread me = current();
+        if (gate.isUnchanged(me.confirmedEra)) {
+            for (Region target : me.confirmed) {
+                if (!gate.isSettled(target)) {
+                    throw threads.fail("版本號：" + me + " 以為 " + target + " 還可以存取");
+                }
+            }
+        }
+    }
+
     /** 外掛呼叫的 API 入口：不是自己的區域就要求獨占。回傳先前讀到的狀態是否可能已經改變。 */
     private boolean reach(Supplier<Region> where, int s) {
         SimThread me = current();
         boolean[] moved = {false};
         gated(gate::checkOwned);
+        checkConfirmed();
         while (true) {
             threads.lock();
             Region r = where.get();
@@ -589,7 +619,12 @@ final class SimulatedWorld {
                 return moved[0];
             }
             Region target = r == me.ticking ? null : r;
-            gated(() -> moved[0] |= gate.touchForeign(target));
+            if (target != null && gate.isUnchanged(me.confirmedEra) && me.confirmed.contains(target)) {
+                reused.incrementAndGet();
+            } else {
+                gated(() -> moved[0] |= gate.touchForeign(target));
+                remember(me, target);
+            }
             threads.lock();
             boolean same = where.get() == r;
             threads.unlock();
@@ -728,6 +763,7 @@ final class SimulatedWorld {
         }
         try {
             threads.locked(r.nextBoolean() ? coreLock : pluginLock, threads::step);
+            checkConfirmed();
             if (nested == 0) {
                 reach(s);
             }
@@ -949,6 +985,9 @@ final class SimulatedWorld {
                         return;
                     }
                     if (locks) {
+                        if (r.nextBoolean()) {
+                            reach(r.nextInt(size)); // 先確認過別的區域才卡在鎖上，醒來之後不可以再沿用
+                        }
                         threads.locked(pluginLock, () -> {
                             threads.step();
                             if (r.nextBoolean()) {
@@ -960,6 +999,7 @@ final class SimulatedWorld {
                             }
                         });
                         threads.locked(coreLock, threads::step);
+                        checkConfirmed();
                     }
                     // 剛從鎖上醒來就離開外掛程式碼，權杖可能還在別人手上
                     if (r.nextBoolean()) {

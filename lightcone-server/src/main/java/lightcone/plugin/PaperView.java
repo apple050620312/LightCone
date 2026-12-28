@@ -193,8 +193,9 @@ public final class PaperView extends ClassLoader implements PluginClassLoader.Ad
         return false;
     }
 
-    /** 載入排隊的外掛的類別時呼叫。沒有用到的類別不會重新產生。 */
-    public static byte[] rewrite(final PluginMeta meta, final byte[] bytecode) {
+    /** 載入外掛的類別時呼叫。沒有用到的類別不會重新產生。 */
+    public static byte[] rewrite(final PluginMeta meta, final byte[] original) {
+        final byte[] bytecode = lightcone.cpu.ProcessorCalls.rewrite(original);
         return PluginTiers.isQueued(meta) ? rewrite(meta.getName(), bytecode) : bytecode;
     }
 

@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 01:30:34 +0800
+Subject: [PATCH] Go back to the ticking region after every unit of work
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛在玩家進服時把他傳到別的世界，核心會跟著換到那個世界的區域，做完剩下的
+步驟。原本要等同一輪的工作都結束才換回來，所以接著執行的區塊工作會在別的世界
+的區域裡執行。那件工作剛好是更新區塊的載入狀態時，世界檢查不通過，伺服器會
+停止。現在每件工作做完就換回來，tick 之間執行的工作也一樣。
+
+排程的方塊與流體更新、區塊隨機更新、自然生怪、特殊生怪、突襲與終界龍，每一個
+做完之後也先換回來。這幾種不是每一個後面都有安全點，沒有換回來時，下一個方塊
+排入的更新會放進別的區域，找不到自己的區塊而遺失。
+
+目前區域沒有被換掉時不會有任何動作。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/RegionizedTaskQueue.java b/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
+index 9a9d1b578b560f17690d9eb5d150f94fae656034..28f6fcc85ed0c8bfe4bb1148781bf96379c63914 100644
+--- a/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
++++ b/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
+@@ -304,7 +304,18 @@ public final class RegionizedTaskQueue {
+ 
+             do {
+                 executeTickTasks = executeTickTasks && allowedTickTasks-- > 0 && tickTaskQueue.executeTask();
++                // LightCone start - 每件工作各自是一個單位
++                // 核心可能跟著被外掛移走的玩家換到別的世界的區域，下一件工作要在自己的區域執行
++                if (executeTickTasks) {
++                    lightcone.plugin.RegionAccess.safepoint();
++                }
++                // LightCone end - 每件工作各自是一個單位
+                 executeChunkTasks = executeChunkTasks && allowedChunkTasks-- > 0 && chunkTaskQueue.executeTask();
++                // LightCone start - 每件工作各自是一個單位
++                if (executeChunkTasks) {
++                    lightcone.plugin.RegionAccess.safepoint();
++                }
++                // LightCone end - 每件工作各自是一個單位
+                 executeGlobalTasks = executeGlobalTasks && this.worldRegionTaskData.executeGlobalChunkTask();
+                 lightcone.plugin.RegionAccess.safepoint(); // LightCone - 排隊執行的外掛
+             } while (executeTickTasks | executeChunkTasks | executeGlobalTasks);
+diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/paper/threadedregions/TickRegions.java
+index 5034d56778f1912b73aaf7e9a8cfceea87a22358..1833be94bb92e4d76dec13851b8c30b853bec363 100644
+--- a/io/papermc/paper/threadedregions/TickRegions.java
++++ b/io/papermc/paper/threadedregions/TickRegions.java
+@@ -608,7 +608,9 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+             boolean executePacketTask;
+             do {
+                 executeTickTask = queue.executeTickTask();
++                if (executeTickTask) lightcone.plugin.RegionAccess.safepoint(); // LightCone - 核心可能跟著被外掛移走的玩家換到別的區域，下一件工作要在自己的區域執行
+                 executeChunkTask = (!this.lightcone$early || this.region.lightcone$mayLoadEarly()) && queue.executeChunkTask(); // LightCone - tick 之間執行工作
++                if (executeChunkTask) lightcone.plugin.RegionAccess.safepoint(); // LightCone - 核心可能跟著被外掛移走的玩家換到別的區域，下一件工作要在自己的區域執行
+                 executePacketTask = this.region.drainOnePacket();
+ 
+                 processedChunkTask |= executeChunkTask;
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index 52e18a16356323df33c85115b872b351c2c3471e..1ec1baf454c9b841b485ece1a6716d775d2c2799 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -197,6 +197,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+             try { // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
+             world.tickChunk(lightcone$chunk, randomTickSpeed); // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
+             } catch (final Throwable t) { if (!lightcone.region.NotOwnedException.skip("區塊隨機更新", world, lightcone$chunk.getPos(), t)) throw t; } // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
++            lightcone.plugin.RegionAccess.returnHome(); // LightCone - 核心可能跟著被移走的對象換到別的區域，下一個要在自己的區域處理
+ 
+             // call mid-tick tasks for chunk system
+             if ((i & 7) == 0) {
+@@ -650,6 +651,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+                 try { // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
+                 this.tickSpawningChunk(chunk, spawningCategories, spawnCookie);
+                 } catch (final Throwable t) { if (!lightcone.region.NotOwnedException.skip("自然生怪", this.level, chunk.getPos(), t)) throw t; } // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
++                lightcone.plugin.RegionAccess.returnHome(); // LightCone - 核心可能跟著被移走的對象換到別的區域，下一個要在自己的區域處理
+             }
+             } finally { foliaProfiler.stopTimer(ca.spottedleaf.leafprofiler.LProfilerRegistry.SPAWN_TICK); } // Folia - profiler
+         } finally {
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index a35d5d6396b3af53305771aecdd6ec60ea3e35c9..0704065984385d3f531162bac7f6872daab2b069 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -930,6 +930,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+                 try { // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
+                 this.dragonFight.tick();
+                 } catch (final Throwable t) { if (!lightcone.region.NotOwnedException.skip("終界龍", this, this.dragonFight.origin, t)) throw t; } // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
++                lightcone.plugin.RegionAccess.returnHome(); // LightCone - 核心可能跟著被移走的對象換到別的區域，下一個要在自己的區域處理
+                 profiler.pop();
+                 } else { // Folia start - region threading
+                     // try to load dragon fight
+@@ -1071,6 +1072,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+             final int customSpawnerTimer = profiler.getOrCreateTimerAndStart(() -> "Misc Spawner: ".concat(spawner.getClass().getName())); try { // Folia - profiler
+             spawner.tick(this, spawnEnemies);
+             } finally { profiler.stopTimer(customSpawnerTimer); } // Folia - profiler
++            lightcone.plugin.RegionAccess.returnHome(); // LightCone - 核心可能跟著被移走的對象換到別的區域，下一個要在自己的區域處理
+         }
+     }
+ 
+@@ -1493,6 +1495,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+             try { // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
+             fluidState.tick(this, pos, blockState);
+             } catch (final Throwable t) { if (!lightcone.region.NotOwnedException.skip("流體更新", this, pos, t)) throw t; } // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
++            lightcone.plugin.RegionAccess.returnHome(); // LightCone - 核心可能跟著被移走的對象換到別的區域，下一個要在自己的區域處理
+         }
+         // Paper start - rewrite chunk system
+         if ((++this.tickedBlocksOrFluids & 7L) != 0L) {
+@@ -1521,6 +1524,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+             try { // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
+             state.tick(this, pos, this.random);
+             } catch (final Throwable t) { if (!lightcone.region.NotOwnedException.skip("排程的方塊更新", this, pos, t)) throw t; } // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
++            lightcone.plugin.RegionAccess.returnHome(); // LightCone - 核心可能跟著被移走的對象換到別的區域，下一個要在自己的區域處理
+         }
+         // Paper start - rewrite chunk system
+         if ((++this.tickedBlocksOrFluids & 7L) != 0L) {
+diff --git a/net/minecraft/world/entity/raid/Raids.java b/net/minecraft/world/entity/raid/Raids.java
+index ad741ff101df375dc711f191ee4e509c8432573b..97e521bb65dff34ba5d5346813012fc9ca4d9a5f 100644
+--- a/net/minecraft/world/entity/raid/Raids.java
++++ b/net/minecraft/world/entity/raid/Raids.java
+@@ -104,6 +104,7 @@ public class Raids extends SavedData {
+                 try { // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
+                 raid.tick(level);
+                 } catch (final Throwable t) { if (!lightcone.region.NotOwnedException.skip("突襲", level, raid.getCenter(), t)) throw t; } // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
++                lightcone.plugin.RegionAccess.returnHome(); // LightCone - 核心可能跟著被移走的對象換到別的區域，下一個要在自己的區域處理
+             }
+         }
+ 

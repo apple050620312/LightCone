@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 04:24:12 +0800
+Subject: [PATCH] Check the stack before entities enter, leave or change chunks
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛無限呼叫自己時，堆疊可能在實體加入世界、離開世界或換到另一個區塊的途中用完。實體這時不屬於任何區塊，區域下一次追蹤它就會
+出錯，整台伺服器停止。上游也一樣。
+
+- 加入、離開世界之前，以及座標會換到另一個區塊時，先確認堆疊夠做完整件事，不夠就在什麼都還沒改的時候丟出 StackOverflowError。
+- 換區塊在寫入座標之前確認。寫入之後才確認的話，不再移動的實體會一直登記在舊的區塊。
+- 取出區塊工作時，有工作才確認。區域在每個 tick 裡會問很多次有沒有工作，大多沒有，每次都確認占掉將近 1% 的時間。
+
+和其他確認一樣由 crash-protection.reserve-stack 控制，關閉時與上游相同。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java
+index 32d23508a189bb479372b78128aa81608e2f9f23..fd8337c94da3c14617ab65358e5b3c89c14e9b02 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java
+@@ -442,6 +442,7 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
+         final int sectionY = Mth.clamp(pos.getY() >> 4, WorldUtil.getMinSection(this.world), WorldUtil.getMaxSection(this.world));
+         final int sectionZ = pos.getZ() >> 4;
+         this.checkThread(sectionX, sectionZ, "Cannot add entity off-main thread");
++        lightcone.plugin.AreaLock.makeRoomForEntity(); // LightCone - 堆疊用完時不可以停在一半
+ 
+         // LightCone start - 加入世界之前先取得外掛權杖；通知外掛時同一個區塊的其他實體不能移除，等待期間會被別的外掛重複拿走
+         if (this.lightcone$startsTracking(entity, sectionX, sectionZ) && lightcone.plugin.ActionHold.beforeAction(TRACK_EVENTS) && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.world, sectionX, sectionZ)) {
+diff --git a/io/papermc/paper/threadedregions/RegionizedTaskQueue.java b/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
+index 28f6fcc85ed0c8bfe4bb1148781bf96379c63914..ae180ecc7edf58f556534b785fda6740a5e62bf4 100644
+--- a/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
++++ b/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
+@@ -488,8 +488,22 @@ public final class RegionizedTaskQueue {
+             }
+         }
+ 
++        // LightCone start - 堆疊用完時不可以停在一半
++        /** 核心每個 tick 會問很多次有沒有工作，大多沒有。沒有時不必確認堆疊。 */
++        private boolean lightcone$hasTask() {
++            synchronized (this) {
++                for (final ArrayDeque<ChunkBasedPriorityTask> queue : this.queues) {
++                    if (!queue.isEmpty()) {
++                        return true;
++                    }
++                }
++                return this.isDestroyed; // 由下面照原本的方式丟出例外
++            }
++        }
++        // LightCone end - 堆疊用完時不可以停在一半
++
+         private boolean executeTask() {
+-            lightcone.plugin.AreaLock.makeRoom(); // LightCone - 堆疊用完時不可以停在一半
++            if (!this.lightcone$hasTask()) return false; lightcone.plugin.AreaLock.makeRoom(); // LightCone - 堆疊用完時不可以停在一半
+             final ArrayDeque<ChunkBasedPriorityTask>[] queues = this.queues;
+             final int max = Priority.IDLE.priority;
+             ChunkBasedPriorityTask task = null;
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 7df6aeb7f3853d02b74d5b9f746ab6213682f19b..20b13c835d98c7c8dc1669f43b88e927c61244b8 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -6609,6 +6609,7 @@ public abstract class Entity
+         // Paper end - Block invalid positions and bounding box
+         boolean posChanged = this.position.x != x || this.position.y != y || this.position.z != z;
+         if (posChanged && !lightcone.region.ForeignMoves.prepare(this, x, y, z)) return; // LightCone - 外掛直接把實體移到別的區域；別的區域不可以改實體的位置
++        if (posChanged) lightcone.plugin.AreaLock.makeRoomToCross(this, x, y, z); // LightCone - 堆疊用完時不可以停在一半
+         if (posChanged) { // Folia - region threading
+             synchronized (this.posLock) { // Paper - detailed watchdog information
+             this.position = new Vec3(x, y, z);
+@@ -6780,6 +6781,7 @@ public abstract class Entity
+ 
+     @Override
+     public final void setRemoved(final Entity.RemovalReason reason, org.bukkit.event.entity.EntityRemoveEvent.@Nullable Cause cause) { // CraftBukkit - add Bukkit remove cause
++        lightcone.plugin.AreaLock.makeRoomToRemove(); // LightCone - 堆疊用完時不可以停在一半
+         // Paper start - rewrite chunk system
+         if (!((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel)this.level).moonrise$getEntityLookup().canRemoveEntity((Entity)(Object)this)) {
+             LOGGER.warn("Entity " + this + " is currently prevented from being removed from the world since it is processing section status updates", new Throwable());

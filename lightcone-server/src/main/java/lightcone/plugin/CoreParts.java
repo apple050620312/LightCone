@@ -1,5 +1,7 @@
 package lightcone.plugin;
 
+import com.mojang.logging.LogUtils;
+import io.papermc.paper.plugin.provider.classloader.ConfiguredPluginClassLoader;
 import io.papermc.paper.threadedregions.scheduler.FoliaGlobalRegionScheduler;
 import io.papermc.paper.threadedregions.scheduler.FoliaRegionScheduler;
 import java.util.List;
@@ -8,7 +10,9 @@ import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.scheduler.BukkitWorker;
+import org.slf4j.Logger;
 
 /**
  * 核心自己要用的零件，保留伺服器建立時的那一份。
@@ -20,11 +24,13 @@ import org.bukkit.scheduler.BukkitWorker;
  */
 public final class CoreParts {
 
+    private static final Logger LOGGER = LogUtils.getLogger();
     private static final boolean KEEPS = LightConeConfig.get().crashProtection.keepCoreParts();
 
     private static CraftScheduler scheduler;
     private static FoliaGlobalRegionScheduler globalScheduler;
     private static FoliaRegionScheduler regionScheduler;
+    private static boolean reportedRetired;
 
     private CoreParts() {}
 
@@ -52,10 +58,27 @@ public final class CoreParts {
     public static void cancelTasks(final Plugin plugin) {
         final CraftScheduler own = scheduler();
         own.cancelTasks(plugin);
-        final Object current = Bukkit.getScheduler();
-        if (current != own) {
-            Bukkit.getScheduler().cancelTasks(plugin);
+        final BukkitScheduler current = Bukkit.getScheduler();
+        if (current == own) {
+            return;
         }
+        try {
+            current.cancelTasks(plugin);
+        } catch (final LinkageError | IllegalStateException thrown) {
+            if (!isRetired(current)) {
+                throw thrown;
+            }
+            if (!reportedRetired) {
+                reportedRetired = true;
+                LOGGER.warn("換上排程器的外掛已經停用，取消不了排在那裡的工作（{}）：{}。如果它還在執行，要重新啟動伺服器才會停止", current.getClass().getName(), thrown.toString());
+            }
+        }
+    }
+
+    /** 換上它的外掛已經停用。那個外掛的類別載入器關閉了，還沒載入的類別都載入不到。 */
+    private static boolean isRetired(final Object part) {
+        return part.getClass().getClassLoader() instanceof final ConfiguredPluginClassLoader loader
+            && loader.getPlugin() != null && !loader.getPlugin().isEnabled();
     }
 
     public static List<BukkitWorker> activeWorkers() {

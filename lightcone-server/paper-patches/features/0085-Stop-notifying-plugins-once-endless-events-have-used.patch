@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 21:54:54 +0800
+Subject: [PATCH] Stop notifying plugins once endless events have used up the
+ stack
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛在事件裡做的事又觸發事件，一直重複的話會把堆疊用完。剛好停在核心改到一半的地方時，整台伺服器會停止。
+
+通知外掛前先看目前疊了幾層事件，層數多而且剩下的堆疊不多時就不再往下通知，當成外掛自己丟出 StackOverflowError：
+照樣記錄是哪個事件與外掛，也照樣觸發 ServerExceptionEvent。原本就不會收到的外掛（事件已經取消，而它不接收取消的事件）
+不記錄。可以用 crash-protection.stop-endless-events 關閉。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java b/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java
+index 1634ec15ef7fdbdd83ba72504d84e742162b7969..7983d4ec43e9d1bfeaed1c95cb93dbf16690960e 100644
+--- a/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java
++++ b/src/main/java/io/papermc/paper/plugin/manager/PaperEventManager.java
+@@ -45,6 +45,14 @@ class PaperEventManager {
+         RegisteredListener[] listeners = lightcone.event.CanvasEvents.select(event, lightcone.plugin.TickEvents.select(event, handlers.getRegisteredListeners())); // LightCone - 排隊的外掛每 tick 只收到一次 tick 事件；Canvas 的外掛 API
+         if (listeners.length != 0) lightcone.tracker.TrackerPass.beforePluginCode(); // LightCone - 平行計算實體追蹤
+ 
++        // LightCone start - 事件一直觸發下一個事件
++        final int nested = lightcone.plugin.NestedEvents.enter(event);
++        if (nested < 0) {
++            this.lightcone$notCalled(event, listeners);
++            return;
++        }
++        try {
++        // LightCone end - 事件一直觸發下一個事件
+         // LightCone start - 排隊執行的外掛
+         final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterEvent(event, listeners);
+         int claims = lightcone.plugin.NativeAccess.claims(); // 外掛存取別的區域
+@@ -80,7 +88,26 @@ class PaperEventManager {
+             } finally { if (queued == null) lightcone.plugin.NativeAccess.comeBack(); else lightcone.plugin.PluginCalls.exit(listenerScope); claims = lightcone.plugin.NativeAccess.afterListener(registration, claims); } // LightCone - 排隊執行的外掛
+         }
+         } finally { lightcone.plugin.PluginCalls.exit(queued); } // LightCone - 排隊執行的外掛
++        } finally { lightcone.plugin.NestedEvents.exit(nested); } // LightCone - 事件一直觸發下一個事件
++    }
++
++    // LightCone start - 事件一直觸發下一個事件
++    /** 剩下的堆疊不夠通知外掛。當成每個外掛都丟出例外，處理方式和上面相同。 */
++    private void lightcone$notCalled(final Event event, final RegisteredListener[] listeners) {
++        final StackOverflowError ex = lightcone.plugin.NestedEvents.failure();
++        final boolean cancelled = event instanceof org.bukkit.event.Cancellable cancellable && cancellable.isCancelled();
++        for (final RegisteredListener registration : listeners) {
++            if (!registration.getPlugin().isEnabled() || cancelled && registration.isIgnoringCancelled()) { // 後者本來就不會收到
++                continue;
++            }
++            final String msg = "Could not pass event " + event.getEventName() + " to " + registration.getPlugin().getPluginMeta().getDisplayName();
++            this.server.getLogger().log(Level.SEVERE, msg, ex);
++            if (!(event instanceof ServerExceptionEvent)) {
++                this.callEvent(new ServerExceptionEvent(new ServerEventException(msg, ex, registration.getPlugin(), registration.getListener(), event)));
++            }
++        }
+     }
++    // LightCone end - 事件一直觸發下一個事件
+ 
+     public void registerEvents(@NotNull Listener listener, @NotNull Plugin plugin) {
+         if (!plugin.isEnabled()) {

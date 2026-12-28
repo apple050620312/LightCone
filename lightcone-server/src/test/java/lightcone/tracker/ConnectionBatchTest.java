@@ -17,9 +17,6 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.local.LocalAddress;
 import io.netty.channel.local.LocalChannel;
 import io.netty.channel.local.LocalServerChannel;
-import io.papermc.paper.configuration.GlobalConfiguration;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,6 +27,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.stream.IntStream;
+import lightcone.config.TestGlobals;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketListener;
 import net.minecraft.network.protocol.Packet;
@@ -65,17 +63,7 @@ public class ConnectionBatchTest {
     /** Connection 載入時會讀取全域設定。 */
     @BeforeAll
     public static void configuration() throws ReflectiveOperationException {
-        if (GlobalConfiguration.get() != null) {
-            return;
-        }
-        final Constructor<GlobalConfiguration> constructor = GlobalConfiguration.class.getDeclaredConstructor();
-        constructor.setAccessible(true);
-        final GlobalConfiguration configuration = constructor.newInstance();
-        configuration.misc = configuration.new Misc();
-        configuration.packetLimiter = configuration.new PacketLimiter();
-        final Method set = GlobalConfiguration.class.getDeclaredMethod("set", GlobalConfiguration.class);
-        set.setAccessible(true);
-        set.invoke(null, configuration);
+        TestGlobals.prepare();
     }
 
     @BeforeEach

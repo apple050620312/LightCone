@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 08:02:14 +0800
+Subject: [PATCH] Check the stack before blocks and tracking lists change
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛無限呼叫自己時，堆疊可能正好在這兩件事的途中用完，之後整台伺服器會停止：
+
+- 改方塊。方塊已經改了，分段裡記錄哪些位置要隨機更新的清單卻只改到一半，之後再改同一個位置時就會出錯。
+- 更新玩家看得到哪些實體。清單先減少數量、再移動內容，停在中間又移除一次的話，數量變成負的，區域下一次讀它時就會出錯。
+
+改之前先確認剩下的空間夠不夠。改方塊時光照偶爾要上鎖，原本到那時才確認，方塊改了，光照與方塊實體卻沒有做，比不確認更容易
+發生。現在在最前面確認，途中上鎖時不再照平常的標準。外掛常一次改幾十萬格，所以只要剛好夠用的空間；有方塊實體的方塊會掉出內容，
+要的比較多。
+
+分裂、變身、帶著乘客加入世界、移除時掉出內容，都是連續加入或移除好幾個實體，也在最前面確認一次，才不會只做完前幾個。
+
+走訪實體時提早結束的幾個地方也回到安全點，下一個實體才會在自己的區域處理。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 71c3445b12c580f1818ac238556f78488558e353..a40b29bc52b4ca355a16b9d66083f658d415a7aa 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1620,6 +1620,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         public void removePlayer(final ServerPlayer player) {
+             org.spigotmc.AsyncCatcher.catchOp("player tracker clear"); // Spigot
+             if (this.lightcone$replaced()) return; // LightCone - 排隊執行的外掛
++            if (!this.seenBy.contains(player.connection)) return; lightcone.plugin.AreaLock.makeRoomToTrack(); // LightCone - 堆疊用完時不可以停在一半
+             if (this.seenBy.remove(player.connection)) {
+                 this.serverEntity.removePairing(player);
+                 if (this.seenBy.isEmpty()) {
+@@ -1665,7 +1666,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 }
+                 // CraftBukkit end
+                 if (visibleToPlayer) {
+-                    if (this.seenBy.add(player.connection)) {
++                    if (!this.seenBy.contains(player.connection)) { lightcone.plugin.AreaLock.makeRoomToTrack(); this.seenBy.add(player.connection); // LightCone - 堆疊用完時不可以停在一半
+                         // Paper start - entity tracking events
+                         if (io.papermc.paper.event.player.PlayerTrackEntityEvent.getHandlerList().getRegisteredListeners().length == 0 || this.lightcone$callTrackEvent(player) && (!LIGHTCONE$MAY_LEAVE || this.seenBy.contains(player.connection) && this.entity.moonrise$getTrackedEntity() == this)) { // LightCone - 處理函式可能把玩家或實體移走，這時已經停止追蹤
+                         this.serverEntity.addPairing(player);
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 0704065984385d3f531162bac7f6872daab2b069..c3faff5ebf0be1ce6024545e17cceaea279ccab6 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -961,21 +961,23 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+                                 } catch (final Throwable t) {
+                                     lightcone.world.WorldUnloadedException.rethrow(t);
+                                     if (!lightcone.region.NotOwnedException.keep(entity, t)) throw t;
++                                    lightcone.plugin.RegionAccess.safepoint();
+                                     return;
+                                 }
+                                 // LightCone end - 消失與下車會通知外掛，等待期間牠可能搬到別的區域
+                                 profiler.pop();
+                                 if (entity.isRemoved()) { lightcone.plugin.RegionAccess.safepoint(); return; } // Folia - region threading - if we despawned, DON'T TICK IT! // LightCone - 排隊執行的外掛
+-                                if (lightcone.plugin.ActionHold.waitedSince(lightcone$mark) && lightcone.plugin.MobHold.isLost(entity)) return; // LightCone - 消失與下車會通知外掛，等待期間牠可能搬到別的區域
++                                if (lightcone.plugin.ActionHold.waitedSince(lightcone$mark) && lightcone.plugin.MobHold.isLost(entity)) { lightcone.plugin.RegionAccess.safepoint(); return; } // LightCone - 消失與下車會通知外掛，等待期間牠可能搬到別的區域
+                                 if (true) { // Paper - rewrite chunk system
+                                     Entity vehicle = entity.getVehicle();
+                                     if (vehicle != null) {
+                                         if (!vehicle.isRemoved() && vehicle.hasPassenger(entity)) {
++                                            lightcone.plugin.RegionAccess.safepoint(); // LightCone - 排隊執行的外掛
+                                             return;
+                                         }
+ 
+                                         entity.stopRiding();
+-                                        if (lightcone.plugin.ActionHold.waitedSince(lightcone$mark) && lightcone.plugin.MobHold.isLost(entity)) return; // LightCone - 消失與下車會通知外掛，等待期間牠可能搬到別的區域
++                                        if (lightcone.plugin.ActionHold.waitedSince(lightcone$mark) && lightcone.plugin.MobHold.isLost(entity)) { lightcone.plugin.RegionAccess.safepoint(); return; } // LightCone - 消失與下車會通知外掛，等待期間牠可能搬到別的區域
+                                     }
+ 
+                                     profiler.push("tick");
+diff --git a/net/minecraft/server/level/ThreadedLevelLightEngine.java b/net/minecraft/server/level/ThreadedLevelLightEngine.java
+index 948a8a2b38d8ba3a2ea61cb2c85c3039bb938f2d..cb4ebf820d1b9f71cac6f75591a073c2f2128572 100644
+--- a/net/minecraft/server/level/ThreadedLevelLightEngine.java
++++ b/net/minecraft/server/level/ThreadedLevelLightEngine.java
+@@ -58,7 +58,9 @@ public class ThreadedLevelLightEngine extends LevelLightEngine implements AutoCl
+ 
+         final Long ticketId = Long.valueOf(this.chunkWorkCounter.getAndIncrement());
+         final ChunkPos pos = new ChunkPos(chunkX, chunkZ);
++        lightcone.plugin.AreaLock.beginChecked(); try { // LightCone - 堆疊用完時不可以停在一半
+         ((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel)world).moonrise$getChunkTaskScheduler().chunkHolderManager.addTicketAtLevel(ca.spottedleaf.moonrise.patches.starlight.light.StarLightInterface.CHUNK_WORK_TICKET, pos, ca.spottedleaf.moonrise.patches.starlight.light.StarLightInterface.LIGHT_TICKET_LEVEL, ticketId);
++        } finally { lightcone.plugin.AreaLock.endChecked(); } // LightCone - 堆疊用完時不可以停在一半
+ 
+         scheduledTask.queueOrRunTask(() -> {
+             ((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel)world).moonrise$getChunkTaskScheduler().chunkHolderManager.removeTicketAtLevel(ca.spottedleaf.moonrise.patches.starlight.light.StarLightInterface.CHUNK_WORK_TICKET, pos, ca.spottedleaf.moonrise.patches.starlight.light.StarLightInterface.LIGHT_TICKET_LEVEL, ticketId);
+diff --git a/net/minecraft/world/entity/Mob.java b/net/minecraft/world/entity/Mob.java
+index 00b0b248d7d75aa6d9733960cf6763152cc93cbb..c944a7afc222d7541eff31eeefee00691a6b676f 100644
+--- a/net/minecraft/world/entity/Mob.java
++++ b/net/minecraft/world/entity/Mob.java
+@@ -1563,6 +1563,7 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
+             return null;
+         }
+         // LightCone end - 複製裝備之前先取得外掛權杖；等待期間生物不在了就放棄
++        lightcone.plugin.AreaLock.makeRoomForSeveral(); // LightCone - 堆疊用完時不可以停在一半
+         T newMob = (T)entityType.create(this.level(), spawnReason);
+         if (newMob == null) {
+             return null;
+diff --git a/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java b/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
+index 81109bdfb52f860e46cc09d4a2f1d54d51a13179..697c2374eedd5bfef6af70fb9ab0cb883983bac5 100644
+--- a/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
++++ b/net/minecraft/world/entity/monster/cubemob/AbstractCubeMob.java
+@@ -194,6 +194,7 @@ public abstract class AbstractCubeMob extends AgeableMob {
+                 return;
+             }
+             // LightCone end - 分裂之前先取得外掛權杖；等待期間已經移除就不再分裂一次
++            lightcone.plugin.AreaLock.makeRoomForSeveral(); // LightCone - 堆疊用完時不可以停在一半
+             float width = this.getDimensions(this.getPose()).width();
+             float xzCubeSpawnOffset = width / 2.0F;
+             int halfSize = size / 2;
+diff --git a/net/minecraft/world/entity/vehicle/boat/AbstractChestBoat.java b/net/minecraft/world/entity/vehicle/boat/AbstractChestBoat.java
+index 58b99596b16e1dd8b0c9bcde5d465c6df52cc28b..2bf5de9ffb7c31ca7359365b5b686319278711f4 100644
+--- a/net/minecraft/world/entity/vehicle/boat/AbstractChestBoat.java
++++ b/net/minecraft/world/entity/vehicle/boat/AbstractChestBoat.java
+@@ -70,6 +70,7 @@ public abstract class AbstractChestBoat extends AbstractBoat implements HasCusto
+     @Override
+     public void remove(final Entity.RemovalReason reason, org.bukkit.event.entity.EntityRemoveEvent.@Nullable Cause cause) { // CraftBukkit - add Bukkit remove cause
+         if (!this.level().isClientSide() && reason.shouldDestroy()) {
++            lightcone.plugin.AreaLock.makeRoomForSeveral(); // LightCone - 堆疊用完時不可以停在一半
+             Containers.dropContents(this.level(), this, this);
+         }
+ 
+diff --git a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecartContainer.java b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecartContainer.java
+index d3651110e15e8e1ad530df4bb4c05dbc73a79a63..6d59bafa7a78320248fa1d23120fcb6efde48c08 100644
+--- a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecartContainer.java
++++ b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecartContainer.java
+@@ -76,6 +76,7 @@ public abstract class AbstractMinecartContainer extends AbstractMinecart impleme
+     @Override
+     public void remove(final Entity.RemovalReason reason, org.bukkit.event.entity.EntityRemoveEvent.@Nullable Cause cause) { // CraftBukkit - add Bukkit remove cause
+         if (!this.level().isClientSide() && reason.shouldDestroy()) {
++            lightcone.plugin.AreaLock.makeRoomForSeveral(); // LightCone - 堆疊用完時不可以停在一半
+             Containers.dropContents(this.level(), this, this);
+         }
+ 
+diff --git a/net/minecraft/world/level/ServerLevelAccessor.java b/net/minecraft/world/level/ServerLevelAccessor.java
+index e7fbaf5b0310a530b714071a0c059444b05e4459..78d7ac8832f00a24d9dab3d585e2880b4865e0a1 100644
+--- a/net/minecraft/world/level/ServerLevelAccessor.java
++++ b/net/minecraft/world/level/ServerLevelAccessor.java
+@@ -22,6 +22,7 @@ public interface ServerLevelAccessor extends LevelAccessor {
+     }
+ 
+     default void addFreshEntityWithPassengers(Entity entity, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason) {
++        if (entity.isVehicle()) lightcone.plugin.AreaLock.makeRoomForSeveral(); // LightCone - 堆疊用完時不可以停在一半
+         entity.getSelfAndPassengers().forEach((e) -> this.addFreshEntity(e, reason));
+     }
+ 
+diff --git a/net/minecraft/world/level/chunk/LevelChunk.java b/net/minecraft/world/level/chunk/LevelChunk.java
+index 93e57e05dd2a9b59b7f0787bfeb9b21fe4ee2bf0..1ad61bbe55c48b47361f900c69abac28c0bd885e 100644
+--- a/net/minecraft/world/level/chunk/LevelChunk.java
++++ b/net/minecraft/world/level/chunk/LevelChunk.java
+@@ -476,7 +476,6 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+     @Override
+     public @Nullable BlockState setBlockState(final BlockPos pos, final BlockState state, final @Block.UpdateFlags int flags) {
+         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this.level, pos, "Updating block asynchronously"); // Folia - region threading
+-        lightcone.region.IdleChunks.beforeChange(this); // LightCone - 停放閒置的區塊
+         int y = pos.getY();
+         LevelChunkSection section = this.getSection(this.getSectionIndex(y));
+         boolean wasEmpty = section.hasOnlyAir();
+@@ -487,6 +486,8 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+         int localX = pos.getX() & 15;
+         int localY = y & 15;
+         int localZ = pos.getZ() & 15;
++        lightcone.plugin.AreaLock.makeRoomForBlock(section.getBlockState(localX, localY, localZ), state); // LightCone - 堆疊用完時不可以停在一半
++        lightcone.region.IdleChunks.beforeChange(this); // LightCone - 停放閒置的區塊
+         if (lightcone.entity.EntitySwitches.targetSearch) lightcone.entity.DeferredSight.beforeBlockChange(); // LightCone - 省下的視線檢查
+         BlockState oldState = section.setBlockState(localX, localY, localZ, state);
+         if (oldState == state) {

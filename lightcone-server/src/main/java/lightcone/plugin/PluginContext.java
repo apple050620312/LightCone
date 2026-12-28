@@ -29,6 +29,10 @@ public final class PluginContext {
     int waits;
     /** 取得權杖時的 tick，見 {@link PluginTick}。 */
     int tick;
+    /** 確認過幾次堆疊，見 {@link StackRoom}。 */
+    int turns;
+    /** 目前在第幾層通知外掛的事件裡，見 {@link NestedEvents}。 */
+    int events;
     /** 正在執行的排隊外掛；都結束後是最後一個。只在診斷時使用。 */
     String plugin;
 
@@ -76,6 +80,10 @@ public final class PluginContext {
     final List<ThreadedRegion<TickRegionData, TickRegionSectionData>> borrowed = new ArrayList<>();
     /** 這個工作單位內，每個世界最近一次取得的區域。 */
     final Map<ServerLevel, ThreadedRegion<TickRegionData, TickRegionSectionData>> latest = new Reference2ObjectOpenHashMap<>();
+    /** 上次確認可以存取別的區域時的 {@link PluginGate#era}；0 代表還沒有，見 {@link RegionAccess#isConfirmed}。 */
+    long confirmedEra;
+    /** 那之後確認過的區域，記的都是這個號碼。 */
+    long ticket;
     /** 為了在沒有區域的位置建立區域而加的工作參照。 */
     final List<Reference> references = new ArrayList<>();
 

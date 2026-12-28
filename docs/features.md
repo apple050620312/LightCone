@@ -29,7 +29,7 @@ This page lists what is finished and usable today. For the differences from Pape
 - Plugins can use the scoreboard API, and the locator bar shows players in other regions.
 - Plugins can add advancements while the server is running, and the progress of online players does not go backwards.
 - When a plugin adds many recipes at once, they are indexed only once and the server does not stop. In a test, adding 1,000 recipes went from 1.5 seconds to 0.02 seconds.
-- Plugins can create, load and unload worlds while the server is running, for example multi-world, skyblock and minigame plugins. A plugin that declares support for region threads can create worlds during startup and from the global scheduler; to do it anywhere else, add it to `plugins.queued` first.
+- Plugins can create, load and unload worlds while the server is running, for example multi-world, skyblock and minigame plugins. A plugin that declares support for region threads can create worlds during startup, from the global scheduler and from its own region, for example in a player command or an event. On a server that came from CanvasMC only the first two work, as before (`plugins.borrow-regions`).
 - [CanvasMC's plugin API](compatibility.md#canvasmcs-plugin-api) is provided: events for teleports, portals, respawns and saving, changing the tick rate of a single region, and unloading worlds asynchronously.
 - When you come from CanvasMC, behaviour that differs from it is off by default, such as smaller regions, the events that Folia does not fire, command blocks and data pack functions. See [Compatibility](compatibility.md#coming-from-canvasmc).
 

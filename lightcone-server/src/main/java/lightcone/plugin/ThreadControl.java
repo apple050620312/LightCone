@@ -10,6 +10,7 @@ import java.util.function.BooleanSupplier;
 interface ThreadControl {
 
     long NO_OWNER = -1;
+    String UNKNOWN_LOCK = "不明";
 
     long nanoTime();
 
@@ -32,12 +33,28 @@ interface ThreadControl {
     /** 該執行緒正在等的鎖的類別，只供診斷。 */
     default String lockName(long threadId) {
         ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(threadId);
-        return info == null || info.getLockInfo() == null ? "不明" : info.getLockInfo().getClassName();
+        return info == null || info.getLockInfo() == null ? UNKNOWN_LOCK : info.getLockInfo().getClassName();
     }
 
     ThreadControl SYSTEM = new ThreadControl() {
 
         private final ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+
+        {
+            // JDK 第一次查詢時還要準備一些東西。等到堆疊快用完時才做會失敗，而且之後每次查詢都會失敗。
+            // 鎖的名稱只有查到正在等待的執行緒才會用到，所以要找一條正在等的來查
+            final Thread waiting = Thread.ofPlatform().daemon().name("lightcone-lock-query").start(() -> {
+                while (!Thread.interrupted()) {
+                    LockSupport.park(this);
+                }
+            });
+            final long giveUp = System.nanoTime() + 1_000_000_000L;
+            while (this.lockName(waiting.threadId()).equals(UNKNOWN_LOCK) && System.nanoTime() < giveUp) {
+                Thread.onSpinWait();
+            }
+            this.lockOwner(waiting.threadId());
+            waiting.interrupt();
+        }
 
         @Override
         public long nanoTime() {

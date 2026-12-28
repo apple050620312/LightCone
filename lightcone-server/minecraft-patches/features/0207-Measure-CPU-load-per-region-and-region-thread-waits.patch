@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 11:50:07 +0800
+Subject: [PATCH] Measure CPU load per region and region thread waits
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+登記區域執行緒，讓 /lightcone 可以顯示用掉的 CPU 與等 CPU 的時間。
+每個區域記錄最近 5 秒需要幾顆核心；合併時相加，分割時依實體與區塊數分配。
+由另外的執行緒在兩個 tick 之間處理的工作不算，因為不會占用執行 tick 的執行緒。
+只有觀測，不改變排程。cpu.region-placement 與 cpu.affinity 都關閉時不登記，也不統計。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+index 7e7dfba271d52f9b572d94c2a759df37ace6833c..55e75076f368d59ef625d50f70b555fcd80e84d5 100644
+--- a/io/papermc/paper/threadedregions/TickRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+@@ -70,7 +70,9 @@ public final class TickRegionScheduler {
+ 
+             @Override
+             public Thread newThread(final Runnable run) {
+-                final Thread ret = new TickThreadRunner(this.threadGroup, run, "Folia Region Scheduler Thread #" + this.idGenerator.getAndIncrement());
++                final int lightcone$index = this.idGenerator.getAndIncrement(); // LightCone - 執行緒的 CPU 時間
++                final TickThreadRunner ret = new TickThreadRunner(this.threadGroup, run, "Folia Region Scheduler Thread #" + lightcone$index); // LightCone - 執行緒的 CPU 時間
++                ret.lightcone$index = lightcone$index; // LightCone - 執行緒的 CPU 時間
+                 ret.setUncaughtExceptionHandler(TickRegionScheduler.this::uncaughtException);
+                 return ret;
+             }
+@@ -419,6 +421,16 @@ public final class TickRegionScheduler {
+         public TickThreadRunner(final ThreadGroup group, final Runnable run, final String name) {
+             super(group, run, name);
+         }
++
++        // LightCone start - 執行緒的 CPU 時間
++        /** 第幾條，啟動之前設定。 */
++        private int lightcone$index;
++
++        @Override
++        public void run() {
++            lightcone.cpu.ThreadTimes.track(lightcone.cpu.ThreadTimes.Kind.REGION, this.lightcone$index, super::run);
++        }
++        // LightCone end - 執行緒的 CPU 時間
+     }
+ 
+     public static abstract class RegionScheduleHandle extends SchedulableTick {
+@@ -770,6 +782,10 @@ public final class TickRegionScheduler {
+                 );
+ 
+                 this.addTickTime(time);
++                // LightCone start - 區域的 CPU 負載
++                // tick 之間的工作由另外的執行緒處理時不算，不會占用執行 tick 的執行緒；衝刺時沒有間隔，用掉的時間就是全部
++                if (this.region != null && this.region.lightcone$load != null) this.region.lightcone$load.tick(cpuEnd - cpuStart + (this.scheduler.lightcone$early == null ? intermediateTaskTimeCPU : 0L), lightcone$sprinting ? tickEnd - tickStart : interval);
++                // LightCone end - 區域的 CPU 負載
+                 // LightCone start - 全域 tick 與區域輪流
+                 final lightcone.schedule.GlobalTurns.Turn turn = this.lightcone$turn;
+                 if (turn != null) turn.finished(tickStart);
+diff --git a/io/papermc/paper/threadedregions/TickRegions.java b/io/papermc/paper/threadedregions/TickRegions.java
+index cd22df8286b40d34d7062964d6c38b686621b616..5034d56778f1912b73aaf7e9a8cfceea87a22358 100644
+--- a/io/papermc/paper/threadedregions/TickRegions.java
++++ b/io/papermc/paper/threadedregions/TickRegions.java
+@@ -356,6 +356,7 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+         }
+ 
+         public volatile lightcone.region.SpawnCounts lightcone$spawnCounts; // LightCone - 生怪上限以整個世界計算
++        public final lightcone.cpu.RegionLoad lightcone$load = lightcone.cpu.RegionLoad.create(); // LightCone - 區域的 CPU 負載 - 不需要時是 null
+ 
+         // LightCone start - 排隊執行的外掛
+         /** 必須持有這個區域才能呼叫。 */
+@@ -425,6 +426,7 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+                 ((RegionizedData<Object>)data).getCallback().split(from, shift, regionToData, dataSet);
+                 } catch (final Throwable thrown) { lightcone.region.RegionBookkeeping.failed("分割", from, thrown); } // LightCone - 合併與分割碰到錯誤時仍要做完
+             }
++            lightcone.cpu.LoadSplit.split(this, regions); // LightCone - 區域的 CPU 負載
+ 
+             // LightCone start - Canvas 的外掛 API
+             {
+@@ -478,6 +480,7 @@ public final class TickRegions implements ThreadedRegionizer.RegionCallbacks<Tic
+             // there's not really a great solution to the tick problem, no matter what it'll be messed up
+             // we will pick the greatest time delay so that tps will not exceed TICK_RATE
+             data.tickHandle.updateSchedulingToMax(this.tickHandle);
++            if (data.lightcone$load != null) data.lightcone$load.merge(this.lightcone$load); // LightCone - 區域的 CPU 負載
+             data.lightcone$spawnCounts = lightcone.region.SpawnCounts.sum(data.lightcone$spawnCounts, this.lightcone$spawnCounts); // LightCone - 生怪上限以整個世界計算
+             // just be lazy about this one, it's not very important
+             if (this.hasPackets.getOpaque()) {

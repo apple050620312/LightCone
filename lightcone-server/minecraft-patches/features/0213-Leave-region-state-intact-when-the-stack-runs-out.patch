@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 21:54:53 +0800
+Subject: [PATCH] Leave region state intact when the stack runs out
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛一直呼叫自己時，堆疊可能在任何一步用完。剛好在載入區塊、傳送實體或更動區域的途中用完的話，鎖不會放開、
+更新票券的工作永遠做不完，正在傳送的實體也會消失：
+
+- 換區域時先查好資料再一起換，不會變成目前區域已經換了、資料還是另一個區域的。
+- 載入區塊、更新票券、排入與執行區域的工作、跨區傳送、穿過傳送門與重生之前，先確認堆疊夠做完整件事，
+  不夠就在什麼都還沒改的時候丟出 StackOverflowError。外層確認的空間比裡面每一步都多，才不會停在中間。
+  可以用 crash-protection.reserve-stack 關閉。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkTaskScheduler.java b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkTaskScheduler.java
+index 4296471256e2a2b411762664d0550fd89394b9e0..29de703c75da11212e89d01285133af1c9583488 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkTaskScheduler.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkTaskScheduler.java
+@@ -373,6 +373,7 @@ public final class ChunkTaskScheduler extends lightcone.plugin.AreaLock.Scheduli
+         final Long chunkReference = addTicket ? getNextChunkLoadId() : null;
+         final long chunkKey = CoordinateUtils.getChunkKey(chunkX, chunkZ);
+ 
++        lightcone.plugin.AreaLock.makeRoomToLoad(); // LightCone - 堆疊用完時不可以停在一半
+         if (addTicket) {
+             this.chunkHolderManager.addTicketAtLevel(CHUNK_LOAD, chunkKey, minLevel, chunkReference);
+             this.chunkHolderManager.processTicketUpdates();
+@@ -531,6 +532,7 @@ public final class ChunkTaskScheduler extends lightcone.plugin.AreaLock.Scheduli
+ 
+         final Long ticketId = getNextNonFullLoadId();
+         final int ticketLevel = getTicketLevel(status);
++        lightcone.plugin.AreaLock.makeRoomToLoad(); // LightCone - 堆疊用完時不可以停在一半
+         this.chunkHolderManager.addTicketAtLevel(NON_FULL_CHUNK_LOAD, chunkX, chunkZ, ticketLevel, ticketId);
+         this.chunkHolderManager.processTicketUpdates();
+ 
+@@ -589,6 +591,7 @@ public final class ChunkTaskScheduler extends lightcone.plugin.AreaLock.Scheduli
+         final Long chunkReference = addTicket ? getNextChunkLoadId() : null;
+         final long chunkKey = CoordinateUtils.getChunkKey(chunkX, chunkZ);
+ 
++        lightcone.plugin.AreaLock.makeRoomToLoad(); // LightCone - 堆疊用完時不可以停在一半
+         if (addTicket) {
+             this.chunkHolderManager.addTicketAtLevel(CHUNK_LOAD, chunkKey, minLevel, chunkReference);
+             this.chunkHolderManager.processTicketUpdates();
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ThreadedTicketLevelPropagator.java b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ThreadedTicketLevelPropagator.java
+index 0d0ee290a05ec90a56c01000983b41b9f8a52b31..9d722e39a5d6ccb3d2b34d418dc344abf145d420 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ThreadedTicketLevelPropagator.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ThreadedTicketLevelPropagator.java
+@@ -345,6 +345,7 @@ public abstract class ThreadedTicketLevelPropagator {
+             return false;
+         }
+ 
++        lightcone.plugin.AreaLock.makeRoom(); // LightCone - 堆疊用完時不可以停在一半 - 取得的項目沒有做完的話，之後所有執行緒都會一直等它
+         final long maxOrder = this.updateQueue.getLastOrder();
+ 
+         boolean updated = false;
+diff --git a/io/papermc/paper/threadedregions/RegionizedTaskQueue.java b/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
+index fb87fff19a21dce3585208578d10c9b66b88c876..9a9d1b578b560f17690d9eb5d150f94fae656034 100644
+--- a/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
++++ b/io/papermc/paper/threadedregions/RegionizedTaskQueue.java
+@@ -478,6 +478,7 @@ public final class RegionizedTaskQueue {
+         }
+ 
+         private boolean executeTask() {
++            lightcone.plugin.AreaLock.makeRoom(); // LightCone - 堆疊用完時不可以停在一半
+             final ArrayDeque<ChunkBasedPriorityTask>[] queues = this.queues;
+             final int max = Priority.IDLE.priority;
+             ChunkBasedPriorityTask task = null;
+@@ -644,6 +645,7 @@ public final class RegionizedTaskQueue {
+                     return false;
+                 }
+ 
++                lightcone.plugin.AreaLock.makeRoom(); // LightCone - 堆疊用完時不可以停在一半
+                 final ReferenceCountData referenceCounter = this.world.incrementReference(this.sectionLowerLeftCoord);
+                 if (this.compareAndExchangeReferenceCounter(REFERENCE_COUNTER_NOT_SET, referenceCounter) != REFERENCE_COUNTER_NOT_SET) {
+                     // we don't expect race conditions here, so it is OK if we have to needlessly reference count
+diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+index 58e4f1f425b0eb410e2949dabe4f2be71c81399c..b6aa5750f2c8f844e811d8a0543daa3ece333356 100644
+--- a/io/papermc/paper/threadedregions/TickRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+@@ -221,12 +221,14 @@ public final class TickRegionScheduler {
+                                            final RegionizedWorldData worldData) {
+         final ca.spottedleaf.moonrise.common.util.TickThread thread = (ca.spottedleaf.moonrise.common.util.TickThread)Thread.currentThread();
+         if (lightcone.entity.EntitySwitches.targetSearch && region != getCurrentRegion()) lightcone.entity.DeferredSight.beforeRegionSwitch(getCurrentRegionizedWorldData()); // LightCone - 省下的視線檢查
++        // 先查好再一起換。查到一半堆疊用完的話，會變成目前區域已經換了、資料還是另一個區域的，而且之後不會再換回來
++        final RegionizedWorldData data = worldData != null || region == null ? worldData : region.getData().lightcone$worldData();
+         if (thread instanceof TickThreadRunner runner) {
+             runner.currentTickingRegion = region;
+-            runner.currentTickingWorldRegionizedData = worldData != null || region == null ? worldData : region.regioniser.world.worldRegionData.get();
++            runner.currentTickingWorldRegionizedData = data;
+         } else {
+             thread.lightcone$plugins.region = region;
+-            thread.lightcone$plugins.worldData = worldData != null || region == null ? worldData : region.regioniser.world.worldRegionData.get();
++            thread.lightcone$plugins.worldData = data;
+         }
+     }
+     // LightCone end - 排隊執行的外掛
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index c9e0012f5ce290f72de17eb85f2ace268110781f..ee77265916d669fe8d817265fc772b5e2d15a670 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -1933,6 +1933,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+ 
+         // modified based off PlayerList#respawn
+ 
++        lightcone.plugin.AreaLock.makeRoomToMove(); // LightCone - 堆疊用完時不可以停在一半
+         EntityTreeNode passengerTree = this.makePassengerTree();
+ 
+         this.isChangingDimension = true;
+@@ -2116,6 +2117,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+             this.unlinkVehicle(); // 處理函式可能又讓他坐上別的載具
+             this.detachPassengers(); // 處理函式可能又讓別的實體騎上來，它們留在原地
+         }
++        lightcone.plugin.AreaLock.makeRoomToMove(); // LightCone - 堆疊用完時不可以停在一半
+         final ServerLevel origin = this.level();
+         final EntityTreeNode tree = new EntityTreeNode(null, this);
+         this.lightcone$travel = null;
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 743b6618256656464918a8023f89ac8ea6786b44..7df6aeb7f3853d02b74d5b9f746ab6213682f19b 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -5058,6 +5058,7 @@ public abstract class Entity
+         }
+         // LightCone end - 從 CanvasMC 換過來時，離開區域之前先關閉畫面
+ 
++        lightcone.plugin.AreaLock.makeRoomToMove(); // LightCone - 堆疊用完時不可以停在一半
+         EntityTreeNode passengerTree = this.detachPassengers();
+         List<EntityTreeNode> fullPassengerTree = passengerTree.getFullTree();
+         ServerLevel originWorld = (ServerLevel)this.level;
+@@ -5415,6 +5416,7 @@ public abstract class Entity
+             ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkZ(initialPosition)
+         );
+ 
++        lightcone.plugin.AreaLock.makeRoomToMove(); // LightCone - 堆疊用完時不可以停在一半
+         // first, remove entity/passengers from world
+         EntityTreeNode passengerTree = this.detachPassengers();
+         List<EntityTreeNode> fullPassengerTree = passengerTree.getFullTree();

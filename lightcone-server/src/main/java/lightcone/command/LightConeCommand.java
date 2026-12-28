@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
+import lightcone.cpu.CpuStatus;
 import lightcone.memory.MemoryConfig;
 import lightcone.memory.OfflinePlayers;
 import lightcone.memory.RetentionWatch;
@@ -69,6 +70,10 @@ public final class LightConeCommand extends Command {
             for (final PlayerTps player : players.subList(0, (int)Math.min(slow, LISTED_PLAYERS))) {
                 line(text, "  " + player.name, format(player.tps) + "，上一個 tick 在 " + player.stalledMillis + " ms 前", color(player.tps));
             }
+        }
+        final CpuStatus.Summary cpu = CpuStatus.summary();
+        if (cpu != null) {
+            line(text, "處理器", cpu.text(), cpu.crowded() ? NamedTextColor.YELLOW : NamedTextColor.GREEN);
         }
         final LoadFailures.Status failures = LoadFailures.status();
         line(text, "讀取失敗的區塊", failures.chunks() + " 個" + (failures.chunks() == 0 ? "" : "：" + failures.where())

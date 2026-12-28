@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 16:20:24 +0800
+Subject: [PATCH] Acquire the plugin token before blocks drop themselves
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+鐵軌、中繼器、比較器與紅石線失去支撐時，先掉落物品，再移除方塊。掉落會通知外掛；只有監聽 ItemSpawnEvent、沒有監聽
+BlockPhysicsEvent 的外掛時，途中才開始等待，別的外掛可以在這段時間先拿走方塊，物品就會多出一份。
+
+掉落之前先取得外掛權杖；等待過就用目前的方塊重做這次更新。Alternate Current 把整片紅石線一起計算，所以改成重新確認這一格
+還是紅石線、仍然沒有支撐，才繼續掉落。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/alternate/current/wire/WireNode.java b/alternate/current/wire/WireNode.java
+index 756684e24a6cfdf33ea3bcaac5469ac1cd4c93ef..a531e1bfe392bfeaa808afeb6e6ba0c564128c9f 100644
+--- a/alternate/current/wire/WireNode.java
++++ b/alternate/current/wire/WireNode.java
+@@ -108,6 +108,11 @@ public class WireNode extends Node {
+         }
+ 
+         if (shouldBreak) {
++            // LightCone start - 掉落之前先取得外掛權杖；等待過就重新確認還要不要掉落
++            final BlockState breaking = lightcone.plugin.DropHold.recheck(level, pos, state);
++            if (breaking == null) return false;
++            state = breaking;
++            // LightCone end - 掉落之前先取得外掛權杖；等待過就重新確認還要不要掉落
+             Block.dropResources(state, level, pos);
+             level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+ 
+diff --git a/net/minecraft/world/level/block/BaseRailBlock.java b/net/minecraft/world/level/block/BaseRailBlock.java
+index 4efa741b223997312141040087bb8fc0f04f73e0..c18e6a78df405448d0e9b2ae8fb87ba4bc0ee884 100644
+--- a/net/minecraft/world/level/block/BaseRailBlock.java
++++ b/net/minecraft/world/level/block/BaseRailBlock.java
+@@ -80,6 +80,7 @@ public abstract class BaseRailBlock extends Block implements SimpleWaterloggedBl
+         if (!level.isClientSide() && level.getBlockState(pos).is(this)) {
+             RailShape shape = state.getValue(this.getShapeProperty());
+             if (shouldBeRemoved(pos, level, shape)) {
++                if (lightcone.plugin.DropHold.isRedone(level, pos, block, orientation, movedByPiston)) return; // LightCone - 掉落之前先取得外掛權杖；等待過就用目前的方塊重做
+                 dropResources(state, level, pos);
+                 level.removeBlock(pos, movedByPiston);
+             } else {
+diff --git a/net/minecraft/world/level/block/DiodeBlock.java b/net/minecraft/world/level/block/DiodeBlock.java
+index fc007b164c7fc4e9608d02c64c5cd4dc6934b4e2..6ba7995fbe3e4b334e590ea919ceeb765a70bc85 100644
+--- a/net/minecraft/world/level/block/DiodeBlock.java
++++ b/net/minecraft/world/level/block/DiodeBlock.java
+@@ -81,6 +81,7 @@ public abstract class DiodeBlock extends HorizontalDirectionalBlock {
+             if (state.canSurvive(level, pos)) {
+                 this.checkTickOnNeighbor(level, pos, state);
+             } else {
++                if (lightcone.plugin.DropHold.isRedone(level, pos, block, orientation, movedByPiston)) return; // LightCone - 掉落之前先取得外掛權杖；等待過就用目前的方塊重做
+                 BlockEntity blockEntity = state.hasBlockEntity() ? level.getBlockEntity(pos) : null;
+                 dropResources(state, level, pos, blockEntity);
+                 level.removeBlock(pos, false);
+diff --git a/net/minecraft/world/level/block/RedstoneWireBlock.java b/net/minecraft/world/level/block/RedstoneWireBlock.java
+index a97ba8572f10ff22690854ee351424ce7fbb26b3..5c4f666d9eaee771d62eceac29a93ac163c0e491 100644
+--- a/net/minecraft/world/level/block/RedstoneWireBlock.java
++++ b/net/minecraft/world/level/block/RedstoneWireBlock.java
+@@ -454,6 +454,7 @@ public class RedstoneWireBlock extends Block {
+                 if (state.canSurvive(level, pos)) {
+                     this.updateSurroundingRedstone(level, pos, state, orientation, false); // Paper - Optimize redstone (Eigencraft)
+                 } else {
++                    if (lightcone.plugin.DropHold.isRedone(level, pos, block, orientation, movedByPiston)) return; // LightCone - 掉落之前先取得外掛權杖；等待過就用目前的方塊重做
+                     dropResources(state, level, pos);
+                     level.removeBlock(pos, false);
+                 }

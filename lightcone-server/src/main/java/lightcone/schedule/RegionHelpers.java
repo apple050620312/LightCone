@@ -3,6 +3,7 @@ package lightcone.schedule;
 import io.papermc.paper.threadedregions.TickRegionScheduler;
 import java.util.function.IntConsumer;
 import lightcone.config.LightConeConfig;
+import lightcone.cpu.CpuAffinity;
 import lightcone.parallel.ParallelConfig;
 import lightcone.parallel.ParallelPool;
 import lightcone.parallel.ParallelRegion;
@@ -30,7 +31,17 @@ public final class RegionHelpers {
         // 至少有一條執行緒是正在執行區域的那條，所以輔助執行緒最多是總數減一。
         final int available = Math.max(0, tickThreads - 1);
         final int helpers = config.maxHelpers() < 0 ? available : Math.min(config.maxHelpers(), available);
-        pool = new ParallelPool(ParallelConfig.withWorkers(helpers), tickThreads);
+        pool = new ParallelPool(ParallelConfig.withWorkers(helpers), tickThreads, new ParallelPool.Groups() {
+            @Override
+            public int worker(final int index) {
+                return CpuAffinity.helperGroup(index);
+            }
+
+            @Override
+            public int caller() {
+                return CpuAffinity.currentGroup();
+            }
+        });
     }
 
     /** 開始執行區域，包括全域區域與 tick 之間的工作。必須和 {@link #regionEnd()} 成對。 */

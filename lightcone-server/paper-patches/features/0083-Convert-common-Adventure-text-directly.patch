@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 15:34:29 +0800
+Subject: [PATCH] Convert common Adventure text directly
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+純文字、沒有參數的翻譯文字加上顏色與粗體這類樣式時直接對應，其他內容照舊經過 codec。performance.text-conversion 關閉時和上游相同。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/io/papermc/paper/adventure/WrapperAwareSerializer.java b/src/main/java/io/papermc/paper/adventure/WrapperAwareSerializer.java
+index a16344476abbb4f3e8aac26d4add9da53b7fc7df..5e14932e4ba974c522fe241315fe5ce680e0e0e5 100644
+--- a/src/main/java/io/papermc/paper/adventure/WrapperAwareSerializer.java
++++ b/src/main/java/io/papermc/paper/adventure/WrapperAwareSerializer.java
+@@ -23,6 +23,12 @@ public final class WrapperAwareSerializer implements ComponentSerializer<Compone
+         if (input instanceof AdventureComponent) {
+             return ((AdventureComponent) input).adventure;
+         }
++        // LightCone start - 直接轉換常見的文字
++        final Component direct = lightcone.config.LightConeConfig.get().performance.textConversion() ? lightcone.text.TextConversion.toAdventure(input) : null;
++        if (direct != null) {
++            return direct;
++        }
++        // LightCone end - 直接轉換常見的文字
+         final RegistryOps<Object> ops = this.javaOps.get();
+         final Object obj = ComponentSerialization.CODEC.encodeStart(ops, input)
+             .getOrThrow(s -> new RuntimeException("Failed to encode Minecraft Component: " + input + "; " + s));
+@@ -33,6 +39,12 @@ public final class WrapperAwareSerializer implements ComponentSerializer<Compone
+ 
+     @Override
+     public net.minecraft.network.chat.Component serialize(final Component component) {
++        // LightCone start - 直接轉換常見的文字
++        final net.minecraft.network.chat.Component direct = lightcone.config.LightConeConfig.get().performance.textConversion() ? lightcone.text.TextConversion.toVanilla(component) : null;
++        if (direct != null) {
++            return direct;
++        }
++        // LightCone end - 直接轉換常見的文字
+         final RegistryOps<Object> ops = this.javaOps.get();
+         final Object obj = AdventureCodecs.COMPONENT_CODEC.encodeStart(ops, component)
+             .getOrThrow(s -> new RuntimeException("Failed to encode adventure Component: " + component + "; " + s));

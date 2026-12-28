@@ -25,9 +25,15 @@ public final class PluginReads {
 
     /** 直接讀取實體的欄位之前呼叫。 */
     public static void beforeEntity(final Entity entity) {
-        if (PluginTiers.isActive() && PluginContext.inPluginCode() && !isGone(entity) && !TickThread.isTickThreadFor(entity)) {
+        if (PluginTiers.isActive() && PluginContext.inPluginCode() && !isHeld(entity) && !isGone(entity) && !TickThread.isTickThreadFor(entity)) {
             stopOwner(entity);
         }
+    }
+
+    /** 實體所在的區域先前已經停住。停放中的實體例外：它要先回到區域的名單上。 */
+    private static boolean isHeld(final Entity entity) {
+        final ChunkPos pos = entity.chunkPosition();
+        return !entity.lightcone$parked && entity.level() instanceof final ServerLevel world && RegionAccess.isConfirmed(PluginContext.current(), world, pos.x(), pos.z());
     }
 
     /**

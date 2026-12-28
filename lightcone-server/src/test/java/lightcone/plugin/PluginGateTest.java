@@ -1052,10 +1052,13 @@ class PluginGateTest {
             untilState("乙", "QUEUED");
         }
         assertFalse(gate.touchForeign("丙"));
+        long era = gate.era();
+        assertTrue(gate.isUnchanged(era));
         mine.unlock();
         untilState("乙", way);
         wanted.lock();
         wanted.unlock();
+        assertFalse(gate.isUnchanged(era), "有人前進過，確認過的區域都要重新確認");
         // 手上沒有鎖就不會被放行，離開處理函式時停在 HELD 等甲
         untilState("乙", unlockInside ? "HELD" : "CLEAN");
         assertTrue(gate.isExclusive(), "乙已經歸還，甲看不出中間發生過事");
@@ -2288,6 +2291,66 @@ class PluginGateTest {
         assertFree();
     }
 
+    /** 不等卡住的人就往下走時，誰都沒有機會前進。說成等待過的話，等待過就重做的動作會一直重做。 */
+    @Test
+    void goingOnAtOnceDuringShutdownDoesNotCountAsWaiting() throws Exception {
+        CountDownLatch finish = new CountDownLatch(1);
+        Task hung = start("卡住", () -> {
+            gate.beginRegion("甲");
+            gate.enter("卡住");
+            finish.await();
+            gate.exit();
+            gate.endRegion();
+        });
+        untilState("卡住", "RUNNING，區域 甲，外掛 卡住");
+        gate.beginRegion("乙");
+        gate.close();
+        assertTrue(gate.keepToken("外掛"), "第一次等滿寬限時間");
+        assertFalse(gate.hasToken());
+        assertFalse(gate.keepToken("外掛"));
+        assertFalse(gate.enter("外掛"));
+        gate.exit();
+        gate.endRegion();
+        finish.countDown();
+        hung.join();
+        assertFree();
+    }
+
+    /** 停住的人在關閉伺服器後等太久會自己往下走，先前確認過的區域不可以再沿用。 */
+    @Test
+    void confirmedRegionsAreAskedAboutEveryTimeDuringShutdown() throws Exception {
+        CountDownLatch ready = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        AtomicBoolean ticking = new AtomicBoolean();
+        Task other = start("乙", () -> {
+            gate.beginRegion("乙");
+            ready.countDown();
+            untilState("甲", "BORROWING");
+            gate.safepoint();
+            ticking.set(true);
+            finish.await();
+            gate.endRegion();
+        });
+        ready.await();
+        Thread.currentThread().setName("甲");
+        gate.beginRegion("甲");
+        gate.enter("外掛");
+        gate.touchForeign("乙");
+        assertTrue(gate.isUnchanged(gate.era()));
+        assertFalse(ticking.get());
+        gate.close();
+        assertFalse(gate.touchForeign("乙"));
+        long era = gate.era();
+        until(ticking::get);
+        assertEquals(era, gate.era(), "自己往下走不會換人");
+        assertFalse(gate.isUnchanged(era));
+        finish.countDown();
+        gate.exit();
+        gate.endRegion();
+        other.join();
+        assertFree();
+    }
+
     /** 恢復後沒有等待就取得別的區域，也算有進展。 */
     @Test
     void aHungPluginIsWaitedForAgainAfterItTouchesAnotherRegion() throws Exception {
@@ -2709,6 +2772,61 @@ class PluginGateTest {
         waiter.join();
         assertTrue(reports.getFirst().contains("外掛 很慢的外掛"), reports.getFirst());
         assertFree();
+    }
+
+    /** 堆疊不夠時，等待的每一步都可能丟出例外。之後它還在往下執行，別人不可以當它已經停住，也不可以少放一把鎖。 */
+    @Test
+    void failedWaitsDoNotLookStopped() throws Exception {
+        for (String failingStep : List.of("空轉", "睡著", "查鎖")) {
+            AtomicBoolean armed = new AtomicBoolean();
+            gate = new PluginGate<>(CONFIG, reports::add, new Control() {
+                private void step(String name) {
+                    if (name.equals(failingStep) && Thread.currentThread().getName().equals("出錯的") && armed.getAndSet(false)) {
+                        throw new StackOverflowError();
+                    }
+                }
+
+                @Override
+                public boolean spin(BooleanSupplier awake, long nanos) {
+                    step("空轉");
+                    return super.spin(awake, nanos);
+                }
+
+                @Override
+                public void park(long nanos) {
+                    step("睡著");
+                    super.park(nanos);
+                }
+
+                @Override
+                public long lockOwner(long threadId) {
+                    step("查鎖");
+                    return super.lockOwner(threadId);
+                }
+            });
+            gate.enter("外掛");
+            AtomicBoolean failed = new AtomicBoolean();
+            AtomicBoolean finished = new AtomicBoolean();
+            Task other = start("出錯的", () -> {
+                gate.beginRegion("A");
+                armed.set(true);
+                assertThrows(StackOverflowError.class, () -> gate.enter("別的外掛"));
+                failed.set(true);
+                Thread.sleep(30); // 外掛接住例外之後繼續改自己的區域
+                finished.set(true);
+                gate.safepoint();
+                gate.enter("別的外掛");
+                gate.exit();
+                gate.endRegion();
+            });
+            until(failed::get);
+            gate.touchForeign("A");
+            assertTrue(finished.get(), failingStep);
+            gate.exit();
+            gate.safepoint();
+            other.join();
+            assertFree();
+        }
     }
 
     /** 醒得慢要反映在估計值上；自己時間到而醒來的不算。 */

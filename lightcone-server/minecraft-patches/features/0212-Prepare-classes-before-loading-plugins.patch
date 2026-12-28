@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 20:10:24 +0800
+Subject: [PATCH] Prepare classes before loading plugins
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+類別第一次用到時才初始化，那時堆疊正好用完的話，之後就永遠不能再用。外掛無限呼叫自己時，最先遇到的是還沒用過的事件與回報錯誤
+用的類別，少了它們，生物出錯或水往下流就會讓整台伺服器停止。載入外掛之前先初始化這些類別。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/dedicated/DedicatedServer.java b/net/minecraft/server/dedicated/DedicatedServer.java
+index c45b08bfd81e6840c4d48ff5ddc135e61bc79bdc..2cb8930fdc0977f2f1d9f6dc9ff5ef8e413425d2 100644
+--- a/net/minecraft/server/dedicated/DedicatedServer.java
++++ b/net/minecraft/server/dedicated/DedicatedServer.java
+@@ -294,6 +294,7 @@ public class DedicatedServer extends MinecraftServer implements ServerInterface
+         }
+ 
+         // CraftBukkit start
++        lightcone.plugin.ReadyClasses.prepare(); // LightCone - 堆疊用完時，第一次用到的類別會永遠不能用
+         this.server.loadPlugins();
+         this.server.enablePlugins(org.bukkit.plugin.PluginLoadOrder.STARTUP);
+         // CraftBukkit end

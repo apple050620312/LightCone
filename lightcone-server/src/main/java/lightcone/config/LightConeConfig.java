@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import lightcone.compat.CanvasOptions;
 import lightcone.compat.CanvasSettings;
+import lightcone.cpu.CpuAffinity;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -26,6 +27,10 @@ import org.slf4j.Logger;
 public final class LightConeConfig {
 
     private static final Logger LOGGER = LogUtils.getLogger();
+    /** 和設定檔放在同一個資料夾，見 {@link #leaveMark}。 */
+    private static final String MARKER = ".lightcone";
+    /** 記號裡的這一行代表伺服器原本使用 Folia。 */
+    private static final String FROM_FOLIA = "came-from-folia: true";
 
     /**
      * 區域切分。
@@ -123,8 +128,9 @@ public final class LightConeConfig {
      * @param trackOfflinePlayers 記錄離線後仍留在記憶體裡的玩家
      * @param lazyContainers 第一次有人用到箱子、木桶、界伏盒時才解析裡面的物品
      * @param releaseRetiredTasks 實體消失後放掉排在它身上、不會再執行的工作
+     * @param releaseClientBorders 玩家離開後，外掛給他看的世界邊界不再記著他
      */
-    public record Memory(boolean sharedAdvancements, boolean compactSections, boolean lazyRandomTickIndex, boolean skipUnreadRanges, boolean trackOfflinePlayers, boolean lazyContainers, boolean releaseRetiredTasks) {}
+    public record Memory(boolean sharedAdvancements, boolean compactSections, boolean lazyRandomTickIndex, boolean skipUnreadRanges, boolean trackOfflinePlayers, boolean lazyContainers, boolean releaseRetiredTasks, boolean releaseClientBorders) {}
 
     /**
      * 少做白工。每一項的結果都和原版相同。
@@ -132,8 +138,9 @@ public final class LightConeConfig {
      * @param mobCounts 計算自然生成的數量時，只有可能有生成成本的種類才查所在的生態域
      * @param biomeLookup 查生態域時直接使用已經完整載入的區塊
      * @param blockEffects 實體碰到的方塊沒有任何效果時不整理清單
+     * @param textConversion 外掛的文字和原版文字互相轉換時，常見的內容直接對應
      */
-    public record Performance(boolean mobCounts, boolean biomeLookup, boolean blockEffects) {}
+    public record Performance(boolean mobCounts, boolean biomeLookup, boolean blockEffects, boolean textConversion) {}
 
     /**
      * 傳送。
@@ -185,10 +192,14 @@ public final class LightConeConfig {
      * @param rejectForeignMoves 不屬於目前執行緒的實體不可以被改位置，見 {@link lightcone.region.ForeignMoves}
      * @param finishRegionChanges 區域合併與分割時碰到錯誤仍要做完，見 {@link lightcone.region.RegionBookkeeping}
      * @param keepCoreParts 外掛換掉伺服器的排程器時，核心仍用自己的，見 {@link lightcone.plugin.CoreParts}
+     * @param prepareClasses 啟動時先初始化出錯時才會用到的類別，見 {@link lightcone.plugin.ReadyClasses}
+     * @param stopEndlessEvents 事件一直觸發下一個事件時，在堆疊用完之前就不再通知外掛，見 {@link lightcone.plugin.NestedEvents}
+     * @param reserveStack 動到區塊系統或把實體移出世界之前，先確認堆疊還夠做完，見 {@link lightcone.plugin.AreaLock}
      */
     public record CrashProtection(boolean playersMovedWhileTracked, boolean playersLeavingWhileTracked, boolean misplacedEntities,
                                   boolean delayTeleports, boolean verifyArrivals, boolean rejectForeignMoves,
-                                  boolean finishRegionChanges, boolean keepCoreParts) {}
+                                  boolean finishRegionChanges, boolean keepCoreParts, boolean prepareClasses,
+                                  boolean stopEndlessEvents, boolean reserveStack) {}
 
     /**
      * 存檔。
@@ -217,8 +228,9 @@ public final class LightConeConfig {
      * @param honorPlayerShuffle {@code settings.player-shuffle} 有作用
      * @param joinsPerTick {@code misc.max-joins-per-tick} 是每 tick 的人數，不是同時登入中的人數
      * @param joinPosition 剛進服時從伺服器放玩家的位置開始檢查移動
+     * @param vanillaPlayerLimit {@code max-players} 只算進入世界的玩家，每位算一次
      */
-    public record Connections(boolean honorPlayerShuffle, boolean joinsPerTick, boolean joinPosition) {}
+    public record Connections(boolean honorPlayerShuffle, boolean joinsPerTick, boolean joinPosition, boolean vanillaPlayerLimit) {}
 
     /**
      * 和用戶端之間的封包。
@@ -258,6 +270,20 @@ public final class LightConeConfig {
         }
     }
 
+    /**
+     * 處理器。
+     *
+     * @param regionPlacement 重的區域固定在不同的執行緒
+     * @param affinity 區域執行緒可以使用哪些核心
+     */
+    public record Cpu(boolean regionPlacement, CpuAffinity.Mode affinity) {
+
+        /** 有任何一項需要各執行緒的 CPU 時間。都關閉時不登記，也不統計。 */
+        public boolean measuresThreads() {
+            return this.regionPlacement || this.affinity != CpuAffinity.Mode.OFF;
+        }
+    }
+
     private static final String WORLDS = "world-settings";
 
     private static volatile LightConeConfig instance = new LightConeConfig(new YamlConfiguration(), null);
@@ -283,6 +309,7 @@ public final class LightConeConfig {
     public final Network network;
     public final Events events;
     public final ManagementServer managementServer;
+    public final Cpu cpu;
     private final YamlConfiguration yaml; // 讀完就不再修改，執行中建立的世界也從這裡讀
 
     /** @param canvasFile CanvasMC 的設定檔；null 代表不讀 */
@@ -331,7 +358,7 @@ public final class LightConeConfig {
             auto.read("plugins.legacy-scheduler", "標示支援區域執行緒的外掛也可以使用 BukkitScheduler，排進去的同步工作會停住其他區域再執行。false 和 Folia 相同，呼叫時丟出例外。auto 平常是 true；從 CanvasMC 換過來時是 false，和原本相同，外掛準備的替代做法才會照常執行。"),
             bool(yaml, "plugins.direct-core-calls", true, "排隊的外掛可以在任何地方直接呼叫伺服器核心的方法，例如播放粒子、找最近的玩家、引爆。關閉時和 Folia 相同，不在那個位置的區域裡呼叫會出錯，也只找得到同一個區域的玩家。"),
             bool(yaml, "plugins.suggest-queued", true, "標示支援區域執行緒的外掛第一次在錯誤的執行緒讀寫世界時，在主控台說明怎麼處理。只影響訊息。"),
-            auto.read("plugins.borrow-regions", !this.regions.compact(), "true 是標示支援區域執行緒的外掛在錯誤的執行緒讀寫世界時，暫時停住其他區域讓它做完。第一次這樣做時最多短暫等 50 毫秒，還是輪不到的話外掛仍會看到例外。之後只有會這樣做的那種工作、那個指令、監聽者或生物行為會和排隊的外掛輪流執行，同一個外掛的其他部分不受影響，1 分鐘都沒有再這樣做就恢復，恢復之後又再犯的，每次加長一倍，最多約 17 小時；想完全避免例外，就把外掛加進 queued。外掛存取之後如果又等別的區域做完某件事，所有區域會一起停到它放棄為止，主控台會說明是哪個外掛；改成 false 可以避免。false 和 Folia 相同，每次都丟出例外。auto 平常是 true；從 CanvasMC 換過來、而且 regions.compact 是 false 時是 false，和原本相同。"),
+            auto.read("plugins.borrow-regions", !this.regions.compact(), "true 是標示支援區域執行緒的外掛在錯誤的執行緒讀寫世界時，暫時停住其他區域讓它做完。第一次這樣做時最多短暫等 50 毫秒，還是輪不到的話外掛仍會看到例外。之後只有會這樣做的那種工作、那個指令、監聽者或生物行為會和排隊的外掛輪流執行，同一個外掛的其他部分不受影響，1 分鐘都沒有再這樣做就恢復，恢復之後又再犯的，每次加長一倍，最多約 17 小時；想完全避免例外，就把外掛加進 queued。外掛存取或建立世界之後，如果在同一個工作裡又等別的區域或全域執行緒做完某件事，所有區域會一起停到它放棄為止，主控台會說明是哪個外掛；改成 false 可以避免。false 和 Folia 相同，每次都丟出例外。auto 平常是 true；從 CanvasMC 換過來、而且 regions.compact 是 false 時是 false，和原本相同。"),
             bool(yaml, "plugins.paper-teleports", true, "排隊的外掛傳送對象時，細節和 Paper 相同：teleportAsync 會讓騎乘中的先下來，載著乘客的玩家不能換世界，已經離線的不觸發事件；玩家因傳送而下來時不會多一次傳送事件。teleportAsync 傳送的當下會停住其他區域。關閉時不停住，但這些情況的結果和 Paper 不同。"),
             bool(yaml, "plugins.paper-ownership", true, "排隊的外掛輪到自己執行時，用 isOwnedByCurrentRegion 或 isGlobalTickThread 詢問都會得到「是」，和 Paper 的主執行緒相同；有些外掛得到「否」就不做事。關閉時得到真正的答案，別的區域的玩家與位置是「否」。"),
             bool(yaml, "plugins.stopping-access", true, "關閉伺服器、停用外掛的時候，標示支援的外掛也和在 Paper 上一樣可以存取所有區域與全域的資料，不論哪一種外掛，停用時要求下一個 tick 執行的工作和 teleportAsync 都當場做完。這時所有區域都已經停止，不會有別人同時存取。關閉時與 Folia 相同，外掛停用時排的工作會被拒絕或不會執行，可能來不及存檔。plugins.allow-unsupported 是 false 時一律與 Folia 相同。"),
@@ -371,12 +398,14 @@ public final class LightConeConfig {
             bool(yaml, "memory.skip-unread-ranges", true, "不登記伺服器沒有讀取的三種玩家範圍。只有直接讀取核心內部類別的外掛可能需要關閉；關閉時與 Folia 相同。"),
             bool(yaml, "memory.track-offline-players", true, "記錄離線後仍留在記憶體裡的玩家，用 /lightcone offline 查看，可以找出沒有釋放玩家的外掛。只記名稱與時間，不會延長玩家物件留在記憶體的時間。"),
             bool(yaml, "memory.lazy-containers", true, "區塊載入時，箱子、木桶與界伏盒的物品先壓縮保留，第一次有人用到才解析，存檔內容不變。關閉時與 Folia 相同，載入時就解析。"),
-            bool(yaml, "memory.release-retired-tasks", true, "實體消失後，外掛先前排在它身上的工作不會再執行，通知外掛之後就放掉。關閉時與 Folia 相同，外掛還留著這個實體時，工作也一起留在記憶體裡。")
+            bool(yaml, "memory.release-retired-tasks", true, "實體消失後，外掛先前排在它身上的工作不會再執行，通知外掛之後就放掉。關閉時與 Folia 相同，外掛還留著這個實體時，工作也一起留在記憶體裡。"),
+            bool(yaml, "memory.release-client-borders", true, "外掛用 setWorldBorder 給玩家看的邊界，在玩家離開後不再記著他。關閉時與 Folia 相同，外掛一直使用同一個邊界時，離開的玩家會留在記憶體裡。")
         );
         this.performance = new Performance(
             bool(yaml, "performance.mob-counts", true, "計算自然生成的數量時，只有可能有生成成本的種類才查所在的生態域，結果和原版相同。關閉時與 Folia 相同，每一隻都查。"),
             bool(yaml, "performance.biome-lookup", true, "查生態域時直接使用已經完整載入的區塊，結果和原版相同；只有區塊正要卸載的那一小段時間，原版會重新計算，這裡仍用區塊裡存的。關閉時與 Folia 相同，每次都從區塊的載入狀態開始查。"),
-            bool(yaml, "performance.block-effects", true, "實體碰到的方塊沒有任何效果時，不整理效果的清單，結果和原版相同。關閉時與 Folia 相同，每次都整理。")
+            bool(yaml, "performance.block-effects", true, "實體碰到的方塊沒有任何效果時，不整理效果的清單，結果和原版相同。關閉時與 Folia 相同，每次都整理。"),
+            bool(yaml, "performance.text-conversion", true, "外掛的文字（Adventure）和原版文字互相轉換時，純文字、顏色與粗體這類常見的內容直接對應，結果相同。關閉時與 Folia 相同，每次都先編碼成通用的格式再解讀一次。")
         );
         this.travel = new Travel(
             auto.read("travel.keep-open-screens", "玩家傳送到同一個世界的其他區域時，true 是開著的畫面、游標與合成格的物品都照原版保留；false 與 Folia 相同，傳送前一律關閉，不通知外掛與用戶端。auto 平常是 true；從 CanvasMC 換過來時照它的做法，傳送到還沒載入的遠處之前關閉，並通知外掛與用戶端。"),
@@ -410,7 +439,10 @@ public final class LightConeConfig {
             bool(yaml, "crash-protection.verify-arrivals", true, "玩家或實體傳送抵達時核對座標與載具，被改掉就改回來；玩家離開後，原本的區域才發生的錯誤只留下紀錄。關閉時與 Folia 相同，這些情況會讓整台伺服器停止，或把玩家踢下線。"),
             bool(yaml, "crash-protection.reject-foreign-moves", true, "外掛直接改變別的區域的實體，或正在傳送、重生、登入的玩家與實體的位置時，位置維持不變，並在主控台寫出是哪個外掛；Folia 會丟出例外的情況仍會丟出相同的例外。關閉時與 Folia 相同，座標會先被改掉，實體抵達時可能讓整台伺服器停止。"),
             bool(yaml, "crash-protection.finish-region-changes", true, "區域合併或分割時，有資料搬移失敗，或區域的登記對不起來時，記錄錯誤並把其他資料搬完。關閉時與 Folia 相同，新的區域會沒有登記，當下或之後附近的區塊載入時，整台伺服器會停止。"),
-            bool(yaml, "crash-protection.keep-core-parts", true, "外掛把伺服器的排程器換成自己的時，核心仍使用原本的，外掛拿到的是它換上去的。關閉時核心也會用外掛換上去的，類別不同時整台伺服器會停止，而且可能來不及存檔。")
+            bool(yaml, "crash-protection.keep-core-parts", true, "外掛把伺服器的排程器換成自己的時，核心仍使用原本的，外掛拿到的是它換上去的。關閉時核心也會用外掛換上去的，類別不同時整台伺服器會停止，而且可能來不及存檔。"),
+            bool(yaml, "crash-protection.prepare-classes", true, "啟動時先準備好所有事件，以及處理錯誤時才會用到的程式，外掛無限呼叫自己時，伺服器照常執行。關閉時與 Folia 相同，要用到時才準備；那時堆疊剛好用完的話，之後生物出錯或水往下流這類事情就會讓整台伺服器停止。"),
+            bool(yaml, "crash-protection.stop-endless-events", true, "外掛在事件裡做的事又觸發事件，一直重複到堆疊快用完時，不再往下通知外掛，並記錄是哪個事件與外掛。關閉時與 Folia 相同，會執行到堆疊用完；剛好停在伺服器改到一半的地方時，整台伺服器會停止。"),
+            bool(yaml, "crash-protection.reserve-stack", true, "載入區塊、傳送實體或排入區域的工作之前，先確認堆疊還夠做完整件事；外掛無限呼叫自己而不夠時不開始做，直接對外掛丟出 StackOverflowError。關閉時與 Folia 相同，做到一半才用完時，整台伺服器可能停住，或正在傳送的實體消失。")
         );
         this.saving = new Saving(
             bool(yaml, "saving.autosave-shared-data", true, "依 bukkit.yml 的 ticks-per.autosave，定期儲存計分板、天氣、時間、突襲、龍戰這類整個世界共用的資料。關閉時與 Folia 相同，只定期儲存地圖，其他等到正常關機才存；伺服器當機會退回上次開機時的內容。"),
@@ -428,7 +460,8 @@ public final class LightConeConfig {
         this.connections = new Connections(
             bool(yaml, "connections.honor-player-shuffle", true, "spigot.yml 的 settings.player-shuffle 有作用，依設定的間隔打亂處理玩家的順序。關閉時與 Folia 相同，每個 tick 都打亂。"),
             bool(yaml, "connections.joins-per-tick", true, "paper-global.yml 的 misc.max-joins-per-tick 是每個 tick 可以登入幾人，和 Paper 相同。關閉時與 Folia 相同，變成同時登入中的人數上限，停在資源包畫面的玩家會擋住其他人。"),
-            bool(yaml, "connections.reset-position-on-join", true, "玩家剛進服時，從伺服器放他的位置開始檢查移動。關閉時與 Folia 相同，連線很快的玩家，第一步可能被判成移動太快而拉回原位，主控台會出現 moved too quickly。")
+            bool(yaml, "connections.reset-position-on-join", true, "玩家剛進服時，從伺服器放他的位置開始檢查移動。關閉時與 Folia 相同，連線很快的玩家，第一步可能被判成移動太快而拉回原位，主控台會出現 moved too quickly。"),
+            bool(yaml, "connections.vanilla-player-limit", true, "server.properties 的 max-players 只算進入世界的玩家，每位算一次，和原版相同。關閉時與 Folia 相同，登入途中也占名額，進入世界前的檢查還會把自己算進去：最後一個名額進不去，好幾個人同時登入時可能全部被擋。")
         );
         this.network = new Network(
             fromCanvas(yaml, "network.lenient-keepalive", "伺服器每秒向用戶端確認一次連線。true 是寬鬆的做法：回應的順序不對、重複或晚到都不斷線，連續 30 次（平常是 30 秒）都沒有有效的回應才斷線，適合網路不穩的玩家。false 和 Paper、Folia 相同，順序不對或認不得的回應會立刻斷線。auto 是照 CanvasMC 的 networking.purpur-alternative-keepalive，沒有它的設定檔時是 false。",
@@ -446,6 +479,10 @@ public final class LightConeConfig {
         );
         this.managementServer = new ManagementServer(
             bool(yaml, "management-server.run-requests", true, "執行伺服器管理協定（server.properties 的 management-server-enabled）收到的請求。關閉時與 Folia 相同，幾乎所有請求都會失敗。")
+        );
+        this.cpu = new Cpu(
+            bool(yaml, "cpu.region-placement", false, "重的區域盡量留在同一條執行緒；執行緒不夠用時，依上次開始的時間排隊，讓最慢的區域不會越排越後面；全域區域用不到多少時間，由它先執行。執行緒夠用時不影響順序。paper-global.yml 的 scheduler 是 EDF 或 AFFINITY 時有作用，WORK_STEALING 時沒有作用。關閉時與 Folia 相同，也不統計每個區域的負載。"),
+            affinity(yaml, "cpu.affinity", "限制執行區域的執行緒可以使用哪些核心，只支援 Linux 實體機。off：由作業系統安排，與 Folia 相同。l3：留在同一組 L3。core：各自使用一顆實體核心，同一台機器有其他忙碌的程式，或執行緒比核心多時會變慢。auto：有兩組以上的 L3 時用 l3。大小核混合的處理器會當成每顆都一樣快，不建議開；ARM 虛擬機認不出來，請自己關閉。外掛另外下載的函式庫可能問到較少的處理器數。處理 tick 之間工作的執行緒不綁定。")
         );
         final Set<String> autoWorldKeys = new HashSet<>();
         new WorldSettings(new WorldSettings.Source() {
@@ -546,27 +583,77 @@ public final class LightConeConfig {
     /** 讀取設定並把缺少的項目補上預設值。讀取失敗時停止啟動，不可以默默改用預設值。 */
     public static void load(final Path file, final Path canvasFile) {
         final YamlConfiguration yaml = new YamlConfiguration();
+        final boolean first = !Files.exists(file);
         try {
-            if (Files.exists(file)) {
+            if (!first) {
                 yaml.loadFromString(Files.readString(file));
             }
         } catch (final IOException | InvalidConfigurationException ex) {
             throw new IllegalStateException("無法讀取 " + file + "，請修正後再啟動", ex);
         }
         final String before = yaml.saveToString();
+        final Path marker = file.resolveSibling(MARKER);
+        final String mark = readMark(marker);
+        // 執行過一次之後，這個核心自己也會寫入 threaded-regions，所以照第一次判斷的結果
+        final boolean fromFolia = mark != null ? mark.contains(FROM_FOLIA)
+            : first && !Files.exists(canvasFile) && ranFolia(file.resolveSibling("paper-global.yml"));
+        if (first && fromFolia) {
+            yaml.set("events.native-plugins", false); // 寫進檔案，之後照檔案
+            LOGGER.info("這台伺服器原本使用 Folia（config/paper-global.yml 有 threaded-regions），所以標示支援區域執行緒的外掛和原本一樣，收不到傳送、換世界、重生這類 Folia 不觸發的事件。要讓這些外掛也收到，就在 config/lightcone.yml 把 events.native-plugins 改成 true");
+        }
         final LightConeConfig loaded = new LightConeConfig(yaml, canvasFile);
         yaml.options().setHeader(List.of("LightCone 設定。改完要重新啟動伺服器。"));
         final String after = yaml.saveToString();
+        boolean saved = true;
         if (!after.equals(before)) {
             try {
                 Files.createDirectories(file.toAbsolutePath().getParent());
                 Files.writeString(file, after);
             } catch (final IOException ex) {
+                saved = false;
                 LOGGER.warn("無法寫入 {}，這次仍使用讀到的設定", file, ex);
             }
         }
+        if (saved && mark == null) { // 設定沒有存下來時，下次啟動還要再判斷一次
+            leaveMark(marker, fromFolia);
+        }
         instance = loaded;
         blockStateSnapshots = loaded.plugins.blockStateSnapshots();
+    }
+
+    /** @return 記號的內容；這個核心還沒有在這裡執行過時是 null */
+    private static @Nullable String readMark(final Path marker) {
+        try {
+            return Files.exists(marker) ? Files.readString(marker) : null;
+        } catch (final IOException ex) {
+            LOGGER.debug("Cannot read {}", marker, ex);
+            return ""; // 有記號，只是讀不到
+        }
+    }
+
+    /** 留下記號，代表這個核心在這裡執行過。從還沒有記號的版本更新時也要留下。 */
+    private static void leaveMark(final Path marker, final boolean fromFolia) {
+        try {
+            Files.writeString(marker, "# 這個資料夾執行過 LightCone。刪掉設定檔重新產生時，靠這個檔案分辨伺服器原本使用的是不是 Folia，請留著。\n"
+                + (fromFolia ? FROM_FOLIA + "\n" : ""));
+        } catch (final IOException ex) {
+            LOGGER.debug("Cannot write {}", marker, ex);
+        }
+    }
+
+    /**
+     * 只在這個核心第一次執行時判斷：執行過一次之後，它自己也會寫入同一段設定。
+     *
+     * @param global Paper 的全域設定檔；只有 Folia 與以它為基礎的核心會寫入 threaded-regions
+     */
+    private static boolean ranFolia(final Path global) {
+        final YamlConfiguration yaml = new YamlConfiguration();
+        try {
+            yaml.loadFromString(Files.readString(global));
+        } catch (final IOException | InvalidConfigurationException ex) {
+            return false; // 沒有這個檔案，或內容壞了；壞掉時 Paper 之後會說明
+        }
+        return yaml.isConfigurationSection("threaded-regions");
     }
 
     private static boolean blockStateSnapshots(final YamlConfiguration yaml, final CanvasSettings canvas, final boolean announce) {
@@ -678,6 +765,17 @@ public final class LightConeConfig {
             return number;
         }
         throw invalid(path, value, min + " 到 " + max + " 的整數");
+    }
+
+    private static CpuAffinity.Mode affinity(final YamlConfiguration yaml, final String path, final String comment) {
+        final Object value = value(yaml, path, "off", comment);
+        final String name = Boolean.FALSE.equals(value) ? "off" : String.valueOf(value); // 沒有加引號的 off 在 YAML 是 false
+        for (final CpuAffinity.Mode mode : CpuAffinity.Mode.values()) {
+            if (mode.name().equalsIgnoreCase(name)) {
+                return mode;
+            }
+        }
+        throw invalid(path, value, " off、l3、core 或 auto");
     }
 
     private static Set<String> names(final YamlConfiguration yaml, final String path, final String comment) {

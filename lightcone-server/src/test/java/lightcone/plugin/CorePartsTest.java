@@ -3,8 +3,12 @@ package lightcone.plugin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.papermc.paper.plugin.configuration.PluginMeta;
+import io.papermc.paper.plugin.provider.classloader.ConfiguredPluginClassLoader;
+import io.papermc.paper.plugin.provider.classloader.PluginClassLoaderGroup;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -15,11 +19,13 @@ import org.bukkit.Bukkit;
 import org.bukkit.Server;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import sun.misc.Unsafe;
 
 /** 外掛把伺服器的排程器換成別的類別：核心照常執行與關閉，外掛停用時兩邊的工作都取消。 */
 class CorePartsTest {
@@ -98,6 +104,72 @@ class CorePartsTest {
         this.current = this.own;
         CoreParts.cancelTasks(plugin());
         assertEquals(List.of("核心的 cancelTasks"), this.calls);
+    }
+
+    private static final class FakePlugin extends JavaPlugin {}
+
+    /** 只用來讓類別看起來屬於某個外掛。 */
+    private static final class FakeLoader extends ClassLoader implements ConfiguredPluginClassLoader {
+
+        private final JavaPlugin plugin;
+
+        private FakeLoader(final JavaPlugin plugin) {
+            super(CorePartsTest.class.getClassLoader());
+            this.plugin = plugin;
+        }
+
+        @Override
+        public PluginMeta getConfiguration() {
+            return null;
+        }
+
+        @Override
+        public Class<?> loadClass(final String name, final boolean resolve, final boolean checkGlobal, final boolean checkLibraries) throws ClassNotFoundException {
+            return this.loadClass(name, resolve);
+        }
+
+        @Override
+        public void init(final JavaPlugin plugin) {}
+
+        @Override
+        public JavaPlugin getPlugin() {
+            return this.plugin;
+        }
+
+        @Override
+        public PluginClassLoaderGroup getGroup() {
+            return null;
+        }
+
+        @Override
+        public void close() {}
+    }
+
+    /** 換上排程器的外掛；呼叫它的排程器時，需要的類別載入不到。 */
+    private BukkitScheduler broken(final boolean enabled) throws Exception {
+        final Field access = Unsafe.class.getDeclaredField("theUnsafe");
+        access.setAccessible(true);
+        final JavaPlugin owner = (JavaPlugin)((Unsafe)access.get(null)).allocateInstance(FakePlugin.class);
+        final Field state = JavaPlugin.class.getDeclaredField("isEnabled");
+        state.setAccessible(true);
+        state.set(owner, enabled);
+        return (BukkitScheduler)Proxy.newProxyInstance(new FakeLoader(owner), new Class<?>[] {BukkitScheduler.class}, (proxy, method, args) -> {
+            this.calls.add("換上去的 " + method.getName());
+            throw new IllegalStateException("zip file closed");
+        });
+    }
+
+    @Test
+    void 換上排程器的外掛停用之後不再報錯() throws Exception {
+        this.current = this.broken(false);
+        CoreParts.cancelTasks(plugin());
+        assertEquals(List.of("核心的 cancelTasks", "換上去的 cancelTasks"), this.calls);
+    }
+
+    @Test
+    void 換上排程器的外掛還在時錯誤照樣丟出() throws Exception {
+        this.current = this.broken(true);
+        assertThrows(IllegalStateException.class, () -> CoreParts.cancelTasks(plugin()));
     }
 
     @Test

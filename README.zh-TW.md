@@ -49,7 +49,7 @@ LightCone 還在開發階段，**不要用在正式環境，也不要拿重要�
 | 用滿多核心 | 200 人分散在各地，玩家維持 20 TPS | 19.9，Paper 是 0.6 |
 | 一區很忙時不拖累別區 | 5,000 隻生物集中在一處，遠處的玩家維持 20 TPS | 20.0，Paper 是 11.4 |
 | 一般 Paper 外掛直接能用 | 公開外掛跑同一套動作，結果和 Paper 相同 | 479 個裡有 431 個完全相同 |
-| 六類外掛都支援 | Bukkit、Paper、支援 Folia、專為 Folia、支援 CanvasMC、專為 CanvasMC 的外掛，都能載入並正常運作 | 六類都能載入執行，也提供 CanvasMC 自己的外掛 API。專門寫給 Folia 的外掛還沒有專門測過，[逐類說明](docs/compatibility.zh-TW.md#六類外掛) |
+| 六類外掛都支援 | Bukkit、Paper、支援 Folia、專為 Folia、支援 CanvasMC、專為 CanvasMC 的外掛，都能載入並正常運作 | 六類都能載入執行，也提供 CanvasMC 自己的外掛 API。專門寫給 Folia 的外掛實際操作過 56 個，[逐類說明](docs/compatibility.zh-TW.md#六類外掛) |
 | 外掛又多又重時不輸 Paper | 同一組外掛，TPS 不低於 Paper，停住的時間也不更長 | 8.0 TPS，Paper 是 3.3；最久停住 0.8 秒，Paper 是 15.0 秒 |
 | 原版機制不變 | 機制測試的結果和 Paper 相同 | 190 項全部通過 |
 | 記憶體用得比 Folia 少 | 同樣 200 人上線，完整回收後占用較少 | 8,256 MB，Folia 是 9,599 MB |

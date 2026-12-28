@@ -1,5 +1,6 @@
 package lightcone.schedule;
 
+import lightcone.config.TestGlobals;
 import io.papermc.paper.threadedregions.TickRegionScheduler;
 import io.papermc.paper.threadedregions.TickRegionScheduler.SchedulerType;
 import java.util.concurrent.CountDownLatch;
@@ -112,7 +113,8 @@ class RegionPaceTest {
     }
 
     @Test
-    void 區域剛好被合併時要求留給接手的區域() throws InterruptedException {
+    void 區域剛好被合併時要求留給接手的區域() throws Exception {
+        TestGlobals.prepare(); // 落後時會讀 misc.catchup-ticks
         final TickRegionScheduler scheduler = new TickRegionScheduler(SchedulerType.EDF, 1);
         scheduler.start();
         final MergedHandle merged = new MergedHandle();

@@ -33,12 +33,16 @@ public final class AsyncUnload {
 
     /** 已經排定、還沒回報結果的。從這裡移除的人負責回報，所以只會回報一次。 */
     private static final Set<AsyncUnload> PENDING = ConcurrentHashMap.newKeySet();
+    /** 全域 tick 已經結束，排進去的工作不會再執行。先改這個再走訪 {@link #PENDING}，排的人先放進去再看這個，兩邊至少有一邊會處理。 */
+    private static volatile boolean closed;
 
     private final CraftServer server;
     private final ServerLevel world;
     private final boolean save;
     private final Consumer<WorldUnloadResult> callback;
     private int tries;
+    /** 世界已經標記為正在卸載。還沒開始就關閉伺服器時，那個標記是別人的。 */
+    private boolean started;
 
     private AsyncUnload(final CraftServer server, final ServerLevel world, final boolean save, final Consumer<WorldUnloadResult> callback) {
         this.server = server;
@@ -49,22 +53,42 @@ public final class AsyncUnload {
 
     /** 只能在全域 tick 呼叫。不能卸載的原因會立刻回報，其餘等做完。 */
     public static void request(final CraftServer server, final ServerLevel world, final boolean save, final Consumer<WorldUnloadResult> callback) {
+        new AsyncUnload(server, world, save, callback).start();
+    }
+
+    /** 在外掛自己的區域要求時，交給全域 tick 開始。結果本來就在全域 tick 回報。 */
+    public static void requestLater(final CraftServer server, final ServerLevel world, final boolean save, final Consumer<WorldUnloadResult> callback) {
         final AsyncUnload unload = new AsyncUnload(server, world, save, callback);
-        if (world.lightcone$state.isClosed() || !world.lightcone$state.startUnloading()) {
-            unload.report(WorldUnloadResult.FAIL_ALREADY_UNLOADING);
+        PENDING.add(unload);
+        if (closed) {
+            unload.finishPending(WorldUnloadResult.FAIL_IS_SHUTDOWN);
             return;
         }
-        final WorldUnloadResult refused = unload.refusal();
+        RegionizedServer.getInstance().addTask(() -> {
+            if (PENDING.remove(unload)) { // 關閉伺服器時已經回報了
+                unload.start();
+            }
+        });
+    }
+
+    private void start() {
+        if (this.world.lightcone$state.isClosed() || !this.world.lightcone$state.startUnloading()) {
+            this.report(WorldUnloadResult.FAIL_ALREADY_UNLOADING);
+            return;
+        }
+        this.started = true;
+        final WorldUnloadResult refused = this.refusal();
         if (refused != null) {
-            unload.finish(refused);
+            this.finish(refused);
         } else {
-            PENDING.add(unload);
-            RegionizedServer.getInstance().addTask(unload::run);
+            PENDING.add(this);
+            RegionizedServer.getInstance().addTask(this::run);
         }
     }
 
     /** 關閉伺服器時，全域 tick 已經結束、外掛還沒停用時呼叫：排定的工作不會再執行，外掛可能在等結果。 */
     static void refuseForShutdown() {
+        closed = true;
         for (final AsyncUnload unload : PENDING) {
             unload.finishPending(WorldUnloadResult.FAIL_IS_SHUTDOWN);
         }
@@ -155,7 +179,9 @@ public final class AsyncUnload {
     }
 
     private void finish(final WorldUnloadResult result) {
-        this.world.lightcone$state.endUnloading();
+        if (this.started) {
+            this.world.lightcone$state.endUnloading();
+        }
         this.report(result);
     }
 

@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 16:20:24 +0800
+Subject: [PATCH] Acquire the plugin token before breakNaturally drops items
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Block.breakNaturally 先掉落物品，再移除方塊。由標示支援區域執行緒的外掛呼叫時，掉落途中可能等待排隊的外掛，方塊
+在這段時間被拿走時，物品會多出一份。改成還沒有讀取方塊時就先取得外掛權杖。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java b/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java
+index ce29aa241e1b14dbc00a474dec6d36665f51213c..88aaae2ac0a90ffd6bab83f113b1651e2ba6daac 100644
+--- a/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java
++++ b/src/main/java/org/bukkit/craftbukkit/block/CraftBlock.java
+@@ -534,6 +534,7 @@ public class CraftBlock implements Block {
+             ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(serverWorld, this.position, "Cannot read world asynchronously");
+         }
+         // Folia end - region threading
++        lightcone.plugin.DropHold.acquire(); // LightCone - 掉落之前先取得外掛權杖，等待時別的外掛不會先拿走這個方塊
+         // Order matters here, need to drop before setting to air so skulls can get their data
+         BlockState state = this.getBlockState();
+         net.minecraft.world.level.block.Block block = state.getBlock();

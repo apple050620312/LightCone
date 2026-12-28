@@ -12,8 +12,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.AbstractQueuedSynchronizer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.LongPredicate;
-import java.util.function.Supplier;
 
 /**
  * 協調沒有標示支援區域執行緒的外掛。
@@ -131,6 +129,8 @@ public final class PluginGate<R> {
 
         // 只有自己存取，診斷時的讀取允許是舊值
         Call call;
+        /** 確認過幾次堆疊，見 {@link StackRoom}。 */
+        int turns;
         final Call unit = new Call(null, false, null, 0);
         long callStart;
         /** 這次獨占期間已經確認可以存取的區域。{@link #declaredAt} 和 {@link #overtakes} 不同就作廢。 */
@@ -189,15 +189,33 @@ public final class PluginGate<R> {
         }
     }
 
+    /** 等待的人反覆查看的條件。不寫成 lambda：第一次連結要多用好幾 KB 的堆疊，可能剛好不夠，見 {@link StackRoom}。 */
+    private final class Awake implements BooleanSupplier {
+        private final Slot<R> me;
+        private final boolean forToken;
+
+        /** @param me 沒有排進名單時是 null */
+        Awake(Slot<R> me, boolean forToken) {
+            this.me = me;
+            this.forToken = forToken;
+        }
+
+        @Override
+        public boolean getAsBoolean() {
+            return me != null && me.signal || forToken && token == null;
+        }
+    }
+
     /** 因為鎖而可能一直重複的診斷，隔一段時間才輸出一次。 */
     private final class Notice {
         private boolean reported;
         private long last;
 
-        void report(Supplier<String> text) {
+        /** @param reason 見 {@link PluginGate#report} */
+        void report(Object... reason) {
             long now = threads.nanoTime();
             if (!reported || now - last >= config.reportNanos()) {
-                reported = PluginGate.this.report(text.get());
+                reported = PluginGate.this.report(reason);
                 last = now;
             }
         }
@@ -251,6 +269,8 @@ public final class PluginGate<R> {
     private final Notice carriedLock = new Notice();
     private final Notice longBorrow = new Notice();
     private volatile boolean closed;
+    /** 見 {@link #era}。只在持有 mutex 時修改。 */
+    private volatile long era = 1L;
     /** 最近從叫醒到真正醒來平均要多久。 */
     private long wakeNanos;
     private long closedAt;
@@ -404,7 +424,7 @@ public final class PluginGate<R> {
             return false;
         }
         GateStats entry = entry(plugin);
-        mutex.lock();
+        lock(me);
         try {
             if (me.call != null) {
                 boolean waited = me.state == State.YIELDED && await(me, State.YIELDED, false);
@@ -470,7 +490,7 @@ public final class PluginGate<R> {
             return overtakenBeforeEnter(me);
         }
         GateStats entry = entry(plugin);
-        mutex.lock();
+        lock(me);
         try {
             if (stillMissed(me, limitNanos)) {
                 return overtakenBeforeEnter(me);
@@ -509,7 +529,7 @@ public final class PluginGate<R> {
             return false;
         }
         GateStats entry = entry(plugin);
-        mutex.lock();
+        lock(me);
         try {
             if (token != me) {
                 if (me.state != State.RUNNING || !tokenFree()) {
@@ -550,7 +570,7 @@ public final class PluginGate<R> {
             if (token == null && tryKeepToken(plugin, limitNanos)) {
                 return Awaited.KEPT;
             }
-            mutex.lock();
+            lock(me);
             try {
                 if (!mayAwait(me, now - nextProbe >= 0)) {
                     return Awaited.GAVE_UP;
@@ -562,7 +582,7 @@ public final class PluginGate<R> {
                 nextProbe = now + config.probeNanos();
             }
             long left = waitNanos - (now - start);
-            if (!threads.spin(() -> token == null, Math.min(left, config.spinNanos()))) {
+            if (!threads.spin(new Awake(null, true), Math.min(left, config.spinNanos()))) {
                 threads.park(Math.min(left, AWAIT_STEP_NANOS)); // 沒有排進名單，不會有人喚醒
             }
             now = threads.nanoTime();
@@ -598,7 +618,7 @@ public final class PluginGate<R> {
         if (token != me || me.call != null || !me.used || me.abroad || exclusive == me) {
             return;
         }
-        mutex.lock();
+        lock(me);
         try {
             me.used = false;
             leavePlugin(me);
@@ -607,6 +627,19 @@ public final class PluginGate<R> {
             unlock();
         }
         checkOwned();
+    }
+
+    /** 第幾段獨占，從 1 開始。獨占換人、放開，或有人被搶先時都會改變。之後用 {@link #isUnchanged} 比對。 */
+    public long era() {
+        return era;
+    }
+
+    /**
+     * 讀到 {@code since} 時目前執行緒持有獨占，而且到現在都沒有人前進過：這段期間 {@link #touchForeign} 確認過的區域仍然可以存取，
+     * 不必再問一次。關閉伺服器之後一律不成立：停住的人等太久會自己往下走，每次都要重新確認。
+     */
+    public boolean isUnchanged(long since) {
+        return since == era && !closed;
     }
 
     /** 目前執行緒持有權杖期間，因為自己卡在鎖上而讓別人前進過幾次。只用來比較前後是否相同。 */
@@ -630,6 +663,7 @@ public final class PluginGate<R> {
             holder.overtaken.add(threads.stack(holder.thread)); // 它拿到鎖之後才會讀，讀得到
         }
         holder.overtakes++;
+        era++;
     }
 
     /**
@@ -725,7 +759,7 @@ public final class PluginGate<R> {
     boolean reserve(String plugin, Patience<R> patience) {
         Slot<R> me = slots.get();
         GateStats entry = entry(plugin);
-        mutex.lock();
+        lock(me);
         long limit = me.limit;
         me.limit = 0L;
         me.patience = patience;
@@ -773,7 +807,7 @@ public final class PluginGate<R> {
         }
         boolean waited = false;
         if (token != me) {
-            mutex.lock();
+            lock(me);
             long limit = me.limit;
             me.limit = 0L; // 沒有權杖就不可以執行排隊的外掛
             try {
@@ -821,12 +855,12 @@ public final class PluginGate<R> {
         }
         me.blame = entry;
         long start = threads.nanoTime();
-        await(me, reserve ? State.RESERVING : State.QUEUED, false);
+        waited |= await(me, reserve ? State.RESERVING : State.QUEUED, false);
         if (reserve) {
             entry.reserves.increment();
             entry.reserveWaitNanos.add(threads.nanoTime() - start);
         }
-        return true;
+        return waited;
     }
 
     /** 處理函式中途，或已經有權利要保留到單位結束時不可以跟過去：那會先放開獨占，之前看到的世界就會改變。 */
@@ -865,8 +899,12 @@ public final class PluginGate<R> {
             // 權利是因為鎖循環轉來的時候，要還給原本的人，不能再交給別人
             if (round == MAX_FOLLOW_ROUNDS || !loans.isEmpty() || owner != null && owner.state != State.QUEUED) {
                 entry.stuckFollows.increment();
-                stuckFollow.report(() -> me + " 等權杖時區域被別人存取過，但 " + other + " 停在操作中途，不能存取它的區域；它在等 "
-                    + (owner == null ? "別人往前走" : owner + " 手上的鎖（" + threads.lockName(other.thread.threadId()) + "）"));
+                if (owner == null) {
+                    stuckFollow.report(me, " 等權杖時區域被別人存取過，但 ", other, " 停在操作中途，不能存取它的區域；它在等別人往前走");
+                } else {
+                    stuckFollow.report(me, " 等權杖時區域被別人存取過，但 ", other, " 停在操作中途，不能存取它的區域；它在等 ", owner,
+                        " 手上的鎖（", other.thread, "）");
+                }
                 return;
             }
             me.used = false;
@@ -978,7 +1016,7 @@ public final class PluginGate<R> {
         if (isDeclared(me, target)) {
             return overtakenBeforeTouch(me);
         }
-        mutex.lock();
+        lock(me);
         try {
             if (me.state == State.YIELDED) {
                 await(me, State.YIELDED, false);
@@ -1077,7 +1115,7 @@ public final class PluginGate<R> {
         if (holder == me || holder == null && me.state != State.YIELDED) {
             return;
         }
-        mutex.lock();
+        lock(me);
         try {
             if (me.state == State.YIELDED) {
                 await(me, State.YIELDED, false);
@@ -1107,7 +1145,7 @@ public final class PluginGate<R> {
         if (isDeclared(me, target)) {
             return true;
         }
-        mutex.lock();
+        lock(me);
         try {
             // 宣告時已經確認沒有借出者在別的區域，持有獨占的期間也不會再有
             if (exclusive != me || !me.abroad || operating(target, me) != null) {
@@ -1152,13 +1190,22 @@ public final class PluginGate<R> {
         }
     }
 
+    /**
+     * 可能從外掛很深的地方呼叫時，用這個代替直接上鎖。離開外掛與結束區域的那幾處和進入時在同一層，那時已經確認過，不可以再丟出
+     * 例外，所以直接上鎖。
+     */
+    private void lock(Slot<R> me) {
+        StackRoom.ensure(++me.turns);
+        mutex.lock();
+    }
+
     /** 喚醒要呼叫作業系統，等放掉 mutex 才做，免得醒來的人又卡在 mutex 上。 */
     private void unlock() {
         if (wakeups.isEmpty()) {
             mutex.unlock();
             return;
         }
-        Thread[] woken = wakeups.toArray(Thread[]::new);
+        Thread[] woken = wakeups.toArray(new Thread[0]);
         wakeups.clear();
         mutex.unlock();
         for (Thread thread : woken) {
@@ -1217,8 +1264,15 @@ public final class PluginGate<R> {
         }
     }
 
+    private void giveExclusive(Slot<R> next) {
+        if (exclusive != next) {
+            exclusive = next;
+            era++;
+        }
+    }
+
     private void stopOthers(Slot<R> me) {
-        exclusive = me;
+        giveExclusive(me);
         if (me.countsStops) {
             stopper = me;
             stopStart = threads.nanoTime();
@@ -1227,7 +1281,7 @@ public final class PluginGate<R> {
 
     /** 放棄獨占。中途轉給卡在鎖上的人時，其他人仍然停著，時間算在當初要求的人身上。 */
     private void resumeOthers() {
-        exclusive = null;
+        giveExclusive(null);
         if (stopper != null) {
             long now = threads.nanoTime();
             stopper.stoppedNanos += now - stopStart;
@@ -1242,7 +1296,7 @@ public final class PluginGate<R> {
             token = loan.from;
             // 關閉伺服器時可能中途失去獨占，這時其他人已經在執行，不能再還給出借者
             if (loan.withExclusive && exclusive != null) {
-                exclusive = loan.from;
+                giveExclusive(loan.from);
             } else {
                 resumeOthers();
             }
@@ -1279,7 +1333,7 @@ public final class PluginGate<R> {
         holder.state = State.YIELDED;
         overtake(holder);
         if (exclusive == holder) {
-            exclusive = me;
+            giveExclusive(me);
         }
         token = me;
     }
@@ -1289,8 +1343,8 @@ public final class PluginGate<R> {
         if (holder.blame != null) {
             holder.blame.halfDone.increment();
         }
-        halfDone.report(() -> holder + " 可能正在 " + me + " 的區域改到一半，卻卡在 " + me + " 手上的鎖（"
-            + threads.lockName(holder.thread.threadId()) + "），只好讓 " + me + " 先往下走；要在觸發事件之前先取得權杖再上鎖");
+        halfDone.report(holder, " 可能正在 ", me, " 的區域改到一半，卻卡在 ", me, " 手上的鎖（", holder.thread, "），只好讓 ", me,
+            " 先往下走；要在觸發事件之前先取得權杖再上鎖");
     }
 
     /** 給測試核對用。 */
@@ -1301,6 +1355,12 @@ public final class PluginGate<R> {
         } finally {
             mutex.unlock();
         }
+    }
+
+    /** 給測試核對用：現在呼叫 {@link #touchForeign} 會不會直接同意，也沒有事要告知。 */
+    boolean isSettled(R target) {
+        Slot<R> me = slots.get();
+        return isDeclared(me, target) && (me.call == null ? me.unit : me.call).seenByTouch == me.overtakes;
     }
 
     /** 給測試核對用。 */
@@ -1424,6 +1484,17 @@ public final class PluginGate<R> {
 
     /** 換成等待狀態直到可以繼續，回傳是否真的等過。{@code probe} 表示不必先等一段時間，立刻查鎖。 */
     private boolean await(Slot<R> me, State state, boolean probe) {
+        try {
+            return awaitTurn(me, state, probe);
+        } catch (Throwable e) {
+            // 堆疊或記憶體不夠。狀態停在等待中的話，別人會以為這條執行緒已經停住，權利傳到這裡也傳不下去
+            me.state = State.RUNNING;
+            settle();
+            throw e;
+        }
+    }
+
+    private boolean awaitTurn(Slot<R> me, State state, boolean probe) {
         long start = threads.nanoTime();
         chargeRun(me, start);
         me.state = state;
@@ -1433,6 +1504,7 @@ public final class PluginGate<R> {
         long nextProbe = probe ? start : start + config.probeNanos();
         long nextReport = start + config.reportNanos();
         boolean interrupted = false;
+        boolean paused = false;
         long now = start;
         boolean carryingLock = false;
         while (me.state != State.RUNNING) {
@@ -1444,6 +1516,7 @@ public final class PluginGate<R> {
             }
             if (closed && giveUp(me, start, now)) {
                 me.state = State.RUNNING;
+                waited = paused; // 沒有放開過 mutex，誰都沒有機會前進。說成等待過的話，呼叫者會一直重做
                 break;
             }
             // 別人持有獨占時不可以放棄：它可能正在存取我的區域
@@ -1464,9 +1537,10 @@ public final class PluginGate<R> {
             reportLongBorrow(now);
             if (now - nextReport >= 0) {
                 nextReport = now + config.reportNanos();
-                report(me + " 已等待 " + (now - start) / 1_000_000 + " ms");
+                report(me, " 已等待 ", (now - start) / 1_000_000, " ms");
             }
             pause(me, now, nextProbe - now);
+            paused = true;
             interrupted |= Thread.interrupted();
             now = threads.nanoTime();
         }
@@ -1477,8 +1551,7 @@ public final class PluginGate<R> {
         settle();
         if (carryingLock) {
             Slot<R> waiting = token == me ? loans.peek().from : token;
-            carriedLock.report(() -> me + " 帶著鎖停在工作單位之間，" + waiting
-                + " 正在等那把鎖，只好讓它先往下走；" + waiting + " 可能正在它的區域做到一半");
+            carriedLock.report(me, " 帶著鎖停在工作單位之間，", waiting, " 正在等那把鎖，只好讓它先往下走；", waiting, " 可能正在它的區域做到一半");
         }
         me.callStart = now;
         if (interrupted) {
@@ -1509,9 +1582,9 @@ public final class PluginGate<R> {
             return;
         }
         holder.reportedLong = true;
-        longBorrow.report(() -> "外掛 " + holder.blame.plugin + " 存取別的區域之後，已經停住其他區域 "
-            + (now - holder.abroadSince) / 1_000_000 + " ms（" + holder + "）。它可能正在等別的區域做完某件事，而那個區域正停著等它；"
-            + "把 config/lightcone.yml 的 plugins.borrow-regions 設為 false 可以避免，但它存取別的區域時會丟出例外");
+        longBorrow.report("外掛 ", holder.blame.plugin, " 存取別的區域之後，已經停住其他區域 ", (now - holder.abroadSince) / 1_000_000, " ms（",
+            holder, "）。它可能正在等別的區域做完某件事，而那個區域正停著等它；把 config/lightcone.yml 的 plugins.borrow-regions 設為 false 可以避免，"
+            + "但它存取別的區域時會丟出例外");
     }
 
     /**
@@ -1596,17 +1669,7 @@ public final class PluginGate<R> {
             if (slot == me || stopped(slot, clean)) {
                 continue;
             }
-            if (!probe || slot.state != State.RUNNING || !stuck(slot, id -> {
-                if (id == me.thread.threadId()) {
-                    return true;
-                }
-                for (Slot<R> owner : active) {
-                    if (owner.thread.threadId() == id) {
-                        return stopped(owner, clean);
-                    }
-                }
-                return false;
-            })) {
+            if (!probe || slot.state != State.RUNNING || !stuck(slot, me, true, clean)) {
                 return false;
             }
         }
@@ -1618,11 +1681,24 @@ public final class PluginGate<R> {
     }
 
     private boolean holderNeedsMyLock(Slot<R> me) {
-        return token != null && token != me && stuck(token, id -> id == me.thread.threadId());
+        return token != null && token != me && stuck(token, me, false, false);
     }
 
-    /** 是否直接或間接在等某把鎖，而鎖的擁有者不會動。 */
-    private boolean stuck(Slot<R> slot, LongPredicate motionless) {
+    /** 鎖的擁有者不會動：是 {@code me} 自己；{@code others} 為真時，已經停住的人也算。 */
+    private boolean motionless(long id, Slot<R> me, boolean others, boolean clean) {
+        if (id == me.thread.threadId() || !others) {
+            return id == me.thread.threadId();
+        }
+        for (Slot<R> owner : active) {
+            if (owner.thread.threadId() == id) {
+                return stopped(owner, clean);
+            }
+        }
+        return false;
+    }
+
+    /** 是否直接或間接在等某把鎖，而鎖的擁有者不會動，見 {@link #motionless}。 */
+    private boolean stuck(Slot<R> slot, Slot<R> me, boolean others, boolean clean) {
         List<Long> chain = new ArrayList<>();
         long id = slot.thread.threadId();
         do {
@@ -1634,7 +1710,7 @@ public final class PluginGate<R> {
             if (id == ThreadControl.NO_OWNER) {
                 return false;
             }
-        } while (!motionless.test(id));
+        } while (!motionless(id, me, others, clean));
         // 查前一段時後一段可能還在動，確定尾端不動之後要往回再查一次
         for (int i = chain.size() - 2; i >= 0; i--) {
             if (threads.lockOwner(chain.get(i)) != chain.get(i + 1)) {
@@ -1647,23 +1723,28 @@ public final class PluginGate<R> {
     /** 放掉 mutex 等到有進展或時間到，回來時重新持有。 */
     private void pause(Slot<R> me, long now, long nanos) {
         GateStats blame = me.state == State.YIELDED ? null : blamed(me);
-        boolean queued = me.state == State.QUEUED;
-        BooleanSupplier awake = () -> me.signal || queued && token == null;
+        Awake awake = new Awake(me, me.state == State.QUEUED);
         me.signal = false;
         unlock();
-        if (!threads.spin(awake, Math.min(nanos, config.spinNanos()))) {
-            me.parked = true;
-            // 先公布 parked 再看一次條件：歸還的人是先改條件再看 parked，兩邊不會同時錯過
-            if (!awake.getAsBoolean()) {
-                threads.park(nanos);
+        long awakeAt;
+        try {
+            if (!threads.spin(awake, Math.min(nanos, config.spinNanos()))) {
+                me.parked = true;
+                // 先公布 parked 再看一次條件：歸還的人是先改條件再看 parked，兩邊不會同時錯過
+                if (!awake.getAsBoolean()) {
+                    threads.park(nanos);
+                }
             }
-            me.parked = false;
+            awakeAt = threads.nanoTime();
+            if (blame != null) {
+                blame.blockedNanos.add(awakeAt - now);
+            }
+        } finally {
+            if (me.parked) {
+                me.parked = false;
+            }
+            mutex.lock(); // 出錯時呼叫者也會放開它
         }
-        long awakeAt = threads.nanoTime();
-        if (blame != null) {
-            blame.blockedNanos.add(awakeAt - now);
-        }
-        mutex.lock();
         if (me.wokenAt != 0) {
             long took = Math.clamp(awakeAt - me.wokenAt, 0L, MAX_WAKE_NANOS);
             me.wokenAt = 0;
@@ -1687,19 +1768,25 @@ public final class PluginGate<R> {
     /**
      * 收集狀態後交給另一條執行緒輸出：接收者可能又呼叫這個類別，用等待中的執行緒輸出會蓋掉它的等待狀態；
      * 也不能等離開等待才輸出，真的卡死的等待永遠不會離開。同時最多一份，上一份還沒輸出完就放棄並回傳 false。
+     *
+     * @param reason 依序接起來；執行緒會換成它正在等的鎖。不可以由呼叫者先接好：第一次接字串要多用好幾 KB 的堆疊，可能在那裡失敗
      */
-    private boolean report(String reason) {
+    private boolean report(Object... reason) {
         if (reporting != null && reporting.isAlive()) {
             return false;
         }
-        String state;
         try {
-            state = describeAll();
-        } catch (Throwable e) {
-            state = "無法輸出狀態：" + e.getClass().getName();
-        }
-        String text = reason + "\n" + state;
-        try {
+            StringBuilder builder = new StringBuilder();
+            for (Object part : reason) {
+                builder.append(part instanceof Thread waiting ? threads.lockName(waiting.threadId()) : part);
+            }
+            builder.append('\n');
+            try {
+                builder.append(describeAll());
+            } catch (Throwable e) {
+                builder.append("無法輸出狀態：").append(e.getClass().getName());
+            }
+            String text = builder.toString();
             // 繼承 ThreadLocal 會執行外掛的程式碼，而這裡還拿著 mutex
             reporting = Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false).name("LightCone 外掛診斷").unstarted(() -> {
                 try {

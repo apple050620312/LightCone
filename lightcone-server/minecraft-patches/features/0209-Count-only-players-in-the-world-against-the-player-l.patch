@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 15:18:17 +0800
+Subject: [PATCH] Count only players in the world against the player limit
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+每位玩家登入時檢查兩次人數上限：身分確認之後一次，要進入世界時一次。上游第一次就占名額，第二次又把自己算進去：最後一個名額進不去，幾個人同時登入時可能全部被擋。改成通過所有檢查、接著就要進入世界時才占名額，檢查時不算自己，和原版相同；外掛或管理員權限放行的玩家也算在人數裡，回到設定階段的玩家空出名額。connections.vanilla-player-limit 關閉時和上游相同。
+
+世界邊界的監聽清單改成可以同時修改：外掛可以讓不同區域的玩家共用一個邊界，上游同時加入時會漏掉一部分玩家。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+index c2d80deea9f2cf98c9e419f85690c498312a3af5..0dc998aa7750450435304d84a68e04ce6bdd58ce 100644
+--- a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+@@ -211,6 +211,7 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+                 this.disconnect(loginError);
+                 return;
+             }
++            playerList.lightcone$admit(this.connection); // LightCone - 人數上限只算進入世界的玩家，每位算一次
+ 
+             // Folia start - region threading
+             final Connection connection = this.connection;
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index a31c516665e2088efbaf9e0a8718d3d7c6225202..70858228253a8b481cab5d3d1d766939c8e83a82 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -3112,6 +3112,7 @@ public class ServerGamePacketListenerImpl
+         // Folia start - rewrite login process - move connection ownership to global region
+             io.papermc.paper.threadedregions.RegionizedWorldData worldData = this.player.level().getCurrentWorldData();
+             worldData.removeConnection(this.player);
++            this.server.getPlayerList().lightcone$release(this.connection); // LightCone - 人數上限只算進入世界的玩家，每位算一次
+             // once waitingForSwitchToConfig is set, the global tick thread will own the connection
+         // Folia end - rewrite login process - move connection ownership to global region
+         this.waitingForSwitchToConfig = true; // Folia - rewrite login process - fix bad ordering of this field write - moved down
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index 70e13b88f36da12111229348aea1cc3dfededa75..86432834b45aa2587604e0372850926737f31961 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -202,6 +202,11 @@ public abstract class PlayerList {
+ 
+     private boolean countConnection(Connection conn, int limit) {
+         synchronized (this.connectionsStateLock) {
++            // LightCone start - 人數上限只算進入世界的玩家，每位算一次
++            if (lightcone.config.LightConeConfig.get().connections.vanillaPlayerLimit()) {
++                return this.usersCountedAgainstLimit.size() - (this.usersCountedAgainstLimit.contains(conn) ? 1 : 0) < limit;
++            }
++            // LightCone end - 人數上限只算進入世界的玩家，每位算一次
+             int count = this.usersCountedAgainstLimit.size();
+             if (count >= limit) {
+                 return false;
+@@ -210,6 +215,26 @@ public abstract class PlayerList {
+             return true;
+         }
+     }
++
++    // LightCone start - 人數上限只算進入世界的玩家，每位算一次
++    /** 所有檢查都通過，接著就要進入世界時呼叫。外掛或管理員權限放行的也算。 */
++    public void lightcone$admit(final Connection conn) {
++        if (lightcone.config.LightConeConfig.get().connections.vanillaPlayerLimit()) {
++            synchronized (this.connectionsStateLock) {
++                this.usersCountedAgainstLimit.add(conn);
++            }
++        }
++    }
++
++    /** 離開世界、回到設定階段時呼叫。 */
++    public void lightcone$release(final Connection conn) {
++        if (lightcone.config.LightConeConfig.get().connections.vanillaPlayerLimit()) {
++            synchronized (this.connectionsStateLock) {
++                this.usersCountedAgainstLimit.remove(conn);
++            }
++        }
++    }
++    // LightCone end - 人數上限只算進入世界的玩家，每位算一次
+     // Folia end - region threading
+ 
+     public PlayerList(
+diff --git a/net/minecraft/world/level/border/WorldBorder.java b/net/minecraft/world/level/border/WorldBorder.java
+index f1af23f700c731cea1951a7a219757d1f2188575..ca676b8bbf26d0406c0f9282c9c70a18cc182f73 100644
+--- a/net/minecraft/world/level/border/WorldBorder.java
++++ b/net/minecraft/world/level/border/WorldBorder.java
+@@ -27,7 +27,7 @@ public class WorldBorder extends SavedData {
+     );
+     private final WorldBorder.Settings settings;
+     private boolean initialized;
+-    private final List<BorderChangeListener> listeners = Lists.newArrayList();
++    private final List<BorderChangeListener> listeners = new java.util.concurrent.CopyOnWriteArrayList<>(); // LightCone - 不同區域的玩家可以用同一個邊界
+     private double damagePerBlock = 0.2;
+     private double safeZone = 5.0;
+     private int warningTime = 15;

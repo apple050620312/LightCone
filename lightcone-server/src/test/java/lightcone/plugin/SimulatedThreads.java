@@ -62,6 +62,9 @@ abstract class SimulatedThreads implements ThreadControl {
         SimulatedWorld.Region ticking;
         /** 停在事件呼叫點等權杖，或正要進去、剛出來；這時別人可以存取它的區域。 */
         volatile boolean atEvent;
+        /** 和 PluginContext 相同：這段獨占裡已經確認過、不必再問協調器的區域。 */
+        long confirmedEra;
+        final Set<SimulatedWorld.Region> confirmed = new java.util.HashSet<>();
         /** 進入最外層外掛程式碼時的全域次數與鎖循環次數。 */
         long entryMark;
         long lockMark;

@@ -227,6 +227,9 @@ public final class PluginCalls {
             reportAreaLock(plugin);
         }
         final boolean held = context.depth != 0 || GATE.hasToken();
+        if (held) {
+            StackRoom.ensure(++context.turns); // 還沒持有時，協調器上鎖之前會確認
+        }
         if (attempts != null && !attempts.reserve(GATE, plugin, held || context.areaLocks != 0)) {
             waited(context, true);
             throw attempts.failure(plugin);
@@ -329,6 +332,7 @@ public final class PluginCalls {
             return;
         }
         final long elapsed = System.nanoTime() - scope.start;
+        context.confirmedEra = 0L; // 外層可能還不知道別人前進過，要由 touchForeign 告訴它
         if (--context.depth != 0) {
             context.plugin = scope.outer;
         } else {

@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 11:50:08 +0800
+Subject: [PATCH] Place heavy regions on separate threads and pin threads to
+ cores
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+cpu.region-placement：重的區域盡量留在同一條執行緒；執行緒不夠用時，依上次開始的時間排隊。
+排程種類是 EDF 或 AFFINITY 時有作用；WORK_STEALING 時沒有作用，啟動時會說明。
+tick 之間的工作照常由 EarlyChunkTasks 處理。全域區域讓其他區域先執行的那一次不算執行過，不會因此排到更後面。
+cpu.affinity：把區域與輔助執行緒限制在同一組 L3 或各自的核心，只用程序原本可用的處理器。
+等不到 CPU、環境不適合或呼叫失敗時自動改回由系統安排。
+兩個開關預設都關閉，關閉時使用原本的排程器。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/TickRegionScheduler.java b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+index 55e75076f368d59ef625d50f70b555fcd80e84d5..58e4f1f425b0eb410e2949dabe4f2be71c81399c 100644
+--- a/io/papermc/paper/threadedregions/TickRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/TickRegionScheduler.java
+@@ -60,6 +60,7 @@ public final class TickRegionScheduler {
+     }
+ 
+     public TickRegionScheduler(final SchedulerType schedulerType, final int initialThreads) {
++        final lightcone.schedule.RegionPlacement.Threads lightcone$layout = lightcone.cpu.CpuAffinity.prepare(lightcone.config.LightConeConfig.get().cpu.affinity(), initialThreads); // LightCone - 綁定核心 - 要早於建立執行緒
+         lightcone.schedule.RegionHelpers.start(initialThreads); // LightCone - 輔助執行緒和區域共用核心
+         final ThreadFactory threadFactory = new ThreadFactory() {
+             private final AtomicInteger idGenerator = new AtomicInteger();
+@@ -83,11 +84,12 @@ public final class TickRegionScheduler {
+             case AFFINITY: // LightCone - CanvasMC 的排程方式，用 EDF 安排 tick
+                 LOGGER.info("paper-global.yml 的 threaded-regions.scheduler 是 CanvasMC 的 AFFINITY，設定檔保持原樣。tick 用 EDF 的方式安排{}", this.lightcone$anyTask ? "，玩家的操作與區域的工作和 CanvasMC 一樣，在兩個 tick 之間就處理" : "");
+             case EDF: {
+-                this.scheduler = new EDFSchedulerThreadPool(initialThreads, threadFactory);
++                this.scheduler = lightcone.config.LightConeConfig.get().cpu.regionPlacement() ? new lightcone.schedule.PlacedScheduler(lightcone$layout, threadFactory) : new EDFSchedulerThreadPool(initialThreads, threadFactory); // LightCone - 依負載分配執行緒
+                 if (this.lightcone$anyTask || lightcone.config.LightConeConfig.get().regions.earlyChunkTasks()) this.lightcone$newEarly = () -> new lightcone.schedule.EarlyChunkTasks(initialThreads, threadFactory); // LightCone - tick 之間執行區塊工作
+                 break;
+             }
+             case WORK_STEALING: {
++                if (lightcone.config.LightConeConfig.get().cpu.regionPlacement()) LOGGER.warn("cpu.region-placement 沒有作用：paper-global.yml 的 threaded-regions.scheduler 是 WORK_STEALING，改成 EDF 才會依負載分配執行緒"); // LightCone - 依負載分配執行緒
+                 this.scheduler = new StealingScheduledThreadPool(
+                         threadFactory, MoonriseConstants.NUMA_ENABLE ? OSNuma.getNativeInstance() : OSNuma.NoOp.INSTANCE
+                 );
+@@ -154,6 +156,7 @@ public final class TickRegionScheduler {
+         if (this.scheduler instanceof EDFSchedulerThreadPool edfSchedulerThreadPool) {
+             edfSchedulerThreadPool.start();
+         }
++        if (this.scheduler instanceof lightcone.schedule.PlacedScheduler placed) placed.start(); // LightCone - 依負載分配執行緒
+     }
+ 
+     public void setThreads(final int threads) {
+@@ -351,6 +354,7 @@ public final class TickRegionScheduler {
+     public boolean halt(final boolean sync, final long maxWaitNS) {
+         this.lightcone$haltAll(); // LightCone - tick 之間執行區塊工作
+         lightcone.schedule.RegionHelpers.shutdown(); // LightCone - 輔助執行緒和區域共用核心
++        lightcone.cpu.CpuAffinity.stop(); // LightCone - 綁定核心
+         if (!sync) {
+             return this.scheduler.getAliveThreads().length == 0 && (this.lightcone$early == null || this.lightcone$early.threads().stream().noneMatch(Thread::isAlive)); // LightCone - tick 之間執行區塊工作
+         }
+@@ -494,6 +498,18 @@ public final class TickRegionScheduler {
+             this.tickSchedule.setLastPeriod(to == TimeUtil.DEADLINE_NOT_SET ? to : to - this.lightcone$scheduledInterval); // LightCone - tick rate
+         }
+ 
++        // LightCone start - 依負載分配執行緒
++        /** 只給排程器使用。 */
++        public final long lightcone$scheduledStart() {
++            return this.getScheduledStart();
++        }
++
++        /** 只給排程器使用。沒有真的開始 tick 時不會改變。 */
++        public final long lightcone$lastTickStart() {
++            return this.lastTickStart;
++        }
++        // LightCone end - 依負載分配執行緒
++
+         public final void markNonSchedulable() {
+             this.cancelled.set(true);
+             // LightCone start - 全域 tick 與區域輪流
