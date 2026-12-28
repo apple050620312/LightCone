@@ -2,7 +2,7 @@
 
 <kbd><b>English</b></kbd> [<kbd>繁體中文</kbd>](benchmarks.zh-TW.md)
 
-These are the results from 2026-12-27. The four servers took turns on the same machine, with 5 runs per cell. The numbers after ± and in square brackets are 95% confidence intervals. LightCone was at version `16a47db`, and later versions have not been measured yet. The runs [with many heavy plugins](#with-many-heavy-plugins) used an earlier version.
+These are the results from 2026-12-27. The four servers took turns on the same machine, with 5 runs per cell. The numbers after ± and in square brackets are 95% confidence intervals. LightCone was at version `16a47db`. The runs [with many heavy plugins](#with-many-heavy-plugins) used a later version.
 
 ## Key points
 
@@ -11,7 +11,7 @@ These are the results from 2026-12-27. The four servers took turns on the same m
 - With 5,000 mobs within 9×9 chunks, the players in the middle get 17.7 TPS on LightCone, 13.6 on Canvas, 11.4 on Paper and 10.9 on Folia.
 - With players spread out, LightCone uses the least CPU. With 60 players it uses 4% less than Canvas and 22% less than Folia, and with 200 players 5% and 10% less. Its MSPT P95 is 9% lower than Canvas's with 60 players, with no clear difference at 200. Paper uses even less because its TPS is far lower.
 - With mobs in one place, LightCone uses more CPU than Canvas: 18% more with 5,000 mobs, although the region with the mobs runs 30% more ticks per second, and 3% more with 2,000 mobs plus machines and the other players 48 chunks away.
-- With 48 players and 41 plugins, many of them demanding, LightCone gets 8.0 TPS and Paper 3.3, and the whole server stalls for a much shorter time. See [the numbers below](#with-many-heavy-plugins).
+- With 48 players and 41 plugins, many of them demanding, LightCone gets 11.3 TPS and Paper 3.2, and the whole server stalls for a much shorter time. See [the numbers below](#with-many-heavy-plugins).
 
 ## Conditions
 
@@ -159,16 +159,18 @@ With 200 players spread out, there are about 41,500 entities on Canvas and Light
 
 48 simulated players and 43 plugins, including demanding ones such as LevelledMobs, EliteMobs and BetonQuest. 2 of them fail to load on both servers because the test environment has no internet access, so 41 are enabled. Folia and Canvas enable only WorldEdit and are therefore not listed.
 
-This was measured separately from the results above, on 2026-12-25 and with an earlier LightCone version, `b35ab53`. It has not been repeated with a newer version yet. There were 2 rounds on each of two machines, with both servers running at the same time on the same machine, 60 seconds of warm-up and 300 seconds of measurement. These are the medians of the 4 runs:
+This was measured separately from the results above, on 2026-12-28 and with LightCone version `ceeff6b`. There were 2 rounds on each of two machines, with both servers running at the same time on the same machine, 60 seconds of warm-up and 300 seconds of measurement. These are the medians of the 4 runs:
 
 | Server | TPS | Longest stall in each run |
 | --- | ---: | ---: |
-| Paper | 3.3 | 15.0 s |
-| LightCone | 8.0 | 0.8 s |
+| Paper | 3.2 | 12.1 s |
+| LightCone | 11.3 | 0.4 s |
 
-No players were disconnected in LightCone's 4 runs, and its longest stall was 2.7 seconds. In one run Paper stalled for about 33 seconds and all 48 simulated players timed out. With plugins this heavy, both servers stay far below 20 TPS.
+LightCone's 4 runs were between 10.2 and 12.8 TPS, with stalls of 0.8 seconds at most. Paper's were between 3.0 and 3.7 TPS, and its longest stall was 23.9 seconds. No players were disconnected on either server. With plugins this heavy, both servers stay below 20 TPS.
 
-Under the same conditions, an earlier version (`0bcdfec`) got 3.5 TPS, and the longest stall in each run was 15.6 seconds. Synchronous work queued by LevelledMobs piled up and was then done all at once. It is now done in batches, and every region gets to finish a tick first. [Section 8.6 of the design](design.md#86-cost) explains how.
+**LightCone stalls longer right after everyone joins.** From the first join until measuring started, about 2 minutes, LightCone's longest stall was 5.6 to 8.2 seconds in each run, and Paper's was 1.3 to 3.6 seconds. Many chunks load at that point, and some plugins queue one synchronous task for every chunk. All regions wait until those tasks are done. This has not been improved yet.
+
+Under the same conditions, earlier versions got 8.0 TPS (`b35ab53`) and 3.5 TPS (`0bcdfec`), and the longest stall in each run was 0.8 and 15.6 seconds. Most of the gain since `b35ab53` comes from fewer repeated checks when plugins read and write the world directly, and from converting common text faster. In `0bcdfec`, synchronous work queued by LevelledMobs piled up and was then done all at once. It is now done in batches, and every region gets to finish a tick first. [Section 8.6 of the design](design.md#86-cost) explains how.
 
 ## What single features change
 

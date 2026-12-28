@@ -21,13 +21,13 @@ The TPS players get, out of 20. Higher is better:
 | 60 players in one place | 20.0 | 20.0 | 20.0 | 20.0 |
 | 5,000 mobs within 9×9 chunks, players in the middle | 11.4 | 10.9 | 13.6 | **17.7** |
 | 5,000 mobs within 9×9 chunks, players far away | 11.4 | 20.0 | 20.0 | 20.0 |
-| 48 players, plus 41 plugins, many of them demanding | 3.3 | refused | refused | **8.0** |
+| 48 players, plus 41 plugins, many of them demanding | 3.2 | refused | refused | **11.3** |
 
 Other numbers. Lower is better:
 
 | Item | Paper | Folia | Canvas | LightCone |
 | --- | ---: | ---: | ---: | ---: |
-| 48 players plus 41 plugins, longest stall of the whole server | 15.0 s | refused | refused | **0.8 s** |
+| 48 players plus 41 plugins, longest stall of the whole server | 12.1 s | refused | refused | **0.4 s** |
 | The region with 5,000 mobs, time per tick | 86.7 ms | 91.0 ms | 73.2 ms | **55.8 ms** |
 | 2,000 mobs plus redstone and hoppers, time per tick | 29.6 ms | 31.0 ms | 24.1 ms | **18.9 ms** |
 | 200 players spread out, memory after a full garbage collection | 9,504 MB | 9,599 MB | 9,894 MB | 8,256 MB |
@@ -36,7 +36,8 @@ Other numbers. Lower is better:
 - Measured on 2026-12-27, one server at a time on the same Ryzen 9 7950X. Every cell is the mean of 5 runs, with LightCone at version `16a47db`. Bold means at least 20% better than the runner-up. Times per tick are medians.
 - With players spread out, LightCone uses slightly less CPU than Canvas for both 60 and 200 players (4% and 5%), and less than Folia (22% and 10%).
 - **Where LightCone is behind today:** with mobs in one place, it uses more CPU than Canvas. That is 18% more with 5,000 mobs, although that region runs 30% more ticks per second, and 3% more with 2,000 mobs plus redstone and hoppers.
-- The two rows with 41 plugins were measured separately on 2026-12-25, with an earlier version, `b35ab53`: 4 runs on two machines, 5 minutes each, reported as medians. In one run Paper stalled for about 33 seconds and all 48 simulated players timed out. Nobody was disconnected on LightCone.
+- The two rows with 41 plugins were measured separately on 2026-12-28, with version `ceeff6b`: 4 runs on two machines, 5 minutes each, reported as medians. Nobody was disconnected on either server.
+- **LightCone is also behind right after all players join a server with that many plugins:** before those measurements started, it stalled for 5.6 to 8.2 seconds, and Paper for 1.3 to 3.6 seconds.
 - "Refused": among the common plugins, Folia and Canvas do not load Vault and EssentialsX. Of the 41 plugins, they only enable WorldEdit.
 - With 200 players spread out, Paper uses little CPU because it runs at only 0.6 TPS and gets far less done.
 
@@ -50,7 +51,7 @@ Other numbers. Lower is better:
 | A busy region does not slow down the others | With 5,000 mobs in one place, players far away keep 20 TPS | 20.0, Paper gets 11.4 |
 | Ordinary Paper plugins just work | Public plugins run the same actions and give the same results as on Paper | 431 of 479 give exactly the same results |
 | Support six kinds of plugins | Plugins for Bukkit and Paper, adapted to or written for Folia, and adapted to or written for CanvasMC all load and work | All six kinds load and run, and CanvasMC's own plugin API is provided. We tried out 56 plugins written for Folia. [Status of each kind](docs/compatibility.md#six-kinds-of-plugins) |
-| Keep up with Paper under many heavy plugins | With the same plugins, TPS is not lower than Paper's and stalls are not longer | 8.0 TPS, Paper gets 3.3. The longest stall is 0.8 s, Paper's is 15.0 s |
+| Keep up with Paper under many heavy plugins | With the same plugins, TPS is not lower than Paper's and stalls are not longer | 11.3 TPS, Paper gets 3.2. The longest stall is 0.4 s, Paper's is 12.1 s. Right after everyone joins, it still stalls longer than Paper |
 | Vanilla mechanics stay the same | The mechanics tests give the same results as Paper | All 190 pass |
 | Use less memory than Folia | Less memory in use after a full garbage collection with the same 200 players | 8,256 MB, Folia uses 9,599 MB |
 | Every change can be turned off | Each one has a setting that goes back to Folia's behaviour | In progress. The ones without a switch are listed in [design, section 12](docs/design.md#12-changes-without-a-switch) |
