@@ -52,6 +52,25 @@ def cpu_seconds(pid):
     return (int(fields[11]) + int(fields[12])) / TICK
 
 
+def thread_seconds(pid, seen):
+    """每一種執行緒累計用掉的 CPU 秒數，種類是名稱的前 7 個字：JVM 給系統的名稱，中間會省略。
+
+    seen 記著每一條最後的數字，已經結束的也要算進去。
+    """
+    for task in pathlib.Path(f"/proc/{pid}/task").iterdir():
+        try:
+            text = (task / "stat").read_text()
+        except OSError:
+            continue  # 剛好結束
+        fields = text[text.rindex(")") + 2:].split()
+        kind = re.sub(r"[-#\d].*", "", text[text.index("(") + 1:text.rindex(")")][:7]).strip()
+        seen[task.name] = (kind, (int(fields[11]) + int(fields[12])) / TICK)
+    total = {}
+    for kind, seconds in seen.values():
+        total[kind] = round(total.get(kind, 0) + seconds, 2)
+    return total
+
+
 def rss_mb(pid):
     for line in pathlib.Path(f"/proc/{pid}/status").read_text().splitlines():
         if line.startswith("VmRSS:"):
@@ -114,6 +133,7 @@ class Sampler(threading.Thread):
 
     def run(self):
         last = None
+        threads = {}
         while not self.stop.wait(1):
             now = time.monotonic()
             try:
@@ -122,6 +142,7 @@ class Sampler(threading.Thread):
                 own = sum(os.times()[:2])
                 busy, steal = host_busy_seconds()
                 rss = rss_mb(self.run_.server.p.pid)
+                kinds = thread_seconds(self.run_.server.p.pid, threads) if len(self.rows) % 5 == 0 else None
             except (OSError, ValueError, IndexError):
                 last = None
                 continue
@@ -131,7 +152,8 @@ class Sampler(threading.Thread):
                 c = [(b - a) / d for a, b in zip(last[1:], row[1:])]
                 self.rows.append({"t": self.run_.now(), "server": round(c[0], 3), "loadgen": round(c[1], 3),
                                   "other": round(max(0.0, c[3] - c[0] - c[1] - c[2]), 3), "steal": round(c[4], 3),
-                                  "rssMb": round(rss or 0), "throttledMs": throttled_ms()})
+                                  "rssMb": round(rss or 0), "throttledMs": throttled_ms(),
+                                  **({"threads": kinds} if kinds else {})})
             last = row
 
 
