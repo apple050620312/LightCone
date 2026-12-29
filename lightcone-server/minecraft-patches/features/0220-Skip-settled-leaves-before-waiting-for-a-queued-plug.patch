@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 20:19:17 +0800
+Subject: [PATCH] Skip settled leaves before waiting for a queued plugin
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+剛載入的樹林會重算大量樹葉的距離。每一次都要先取得排隊外掛的權杖，很多區域同時載入時就一直互相等待，可是大約四分之三
+重算之後什麼都沒有變。
+
+要去取得權杖之前，先看這片樹葉重算後會不會改變；不會的話原版什麼都不做，也不通知外掛，所以直接結束。沒有排隊的外掛在聽
+這些事件，或已經持有權杖時，照原本的方式更新。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 5a2569e58fe4bde22b0e6be53cebd221937ab5c0..a6f022d3a502cb3667f88a4e42e2a2afdf8fa400 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -1516,6 +1516,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+     ); // LightCone - 讀取方塊之前先取得外掛權杖
+ 
+     private void tickBlock(final BlockPos pos, final Block type) {
++        if (!(type instanceof final net.minecraft.world.level.block.LeavesBlock leaves && lightcone.plugin.ActionHold.mustAcquire(BLOCK_TICK_EVENTS) && lightcone.block.LeafDistance.isSettled(this, pos, leaves))) { // LightCone - 樹葉的距離沒有變時什麼都不會改變，不必等外掛
+         // LightCone start - 讀取方塊之前先取得外掛權杖
+         if (lightcone.plugin.ActionHold.beforeAction(BLOCK_TICK_EVENTS) && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this, pos)) {
+             lightcone.region.BoundaryUpdates.defer(this, pos, lightcone.region.BoundaryUpdates.UPDATE_REACH, () -> this.scheduleTick(pos, type, 1));
+@@ -1529,6 +1530,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+             } catch (final Throwable t) { if (!lightcone.region.NotOwnedException.skip("排程的方塊更新", this, pos, t)) throw t; } // LightCone - 碰到別的區域時只略過這一步，不可以停止整個區域
+             lightcone.plugin.RegionAccess.returnHome(); // LightCone - 核心可能跟著被移走的對象換到別的區域，下一個要在自己的區域處理
+         }
++        } // LightCone - 樹葉的距離沒有變時什麼都不會改變，不必等外掛
+         // Paper start - rewrite chunk system
+         if ((++this.tickedBlocksOrFluids & 7L) != 0L) {
+             ((ca.spottedleaf.moonrise.patches.chunk_system.server.ChunkSystemMinecraftServer)this.server).moonrise$executeMidTickTasks();

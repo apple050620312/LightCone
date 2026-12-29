@@ -521,7 +521,7 @@ public final class RegionAccess {
     }
 
     /** 這個工作單位已經停住其他區域，而且到現在都沒有人前進過。 */
-    private static boolean isStopped(final PluginContext context) {
+    static boolean isStopped(final PluginContext context) {
         return PluginCalls.GATE.isUnchanged(context.confirmedEra);
     }
 

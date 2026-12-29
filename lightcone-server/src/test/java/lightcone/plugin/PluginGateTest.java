@@ -104,6 +104,70 @@ class PluginGateTest {
         assertTrue(gate.dump().startsWith("權杖：null，獨占：null"), gate::dump);
     }
 
+    /**
+     * 丙拿著權杖卡在乙的鎖上，權杖轉給乙；丙醒來後沒有等到權杖就做完離開了。乙做完時會照轉移的紀錄往回找，經過丙的那一刻，丙正好又要執行外掛：
+     * 不可以因為剛好看到自己就不排隊。
+     */
+    @Test
+    void 已經離開的出借者不會在歸還途中誤以為自己有權杖() throws Exception {
+        AtomicBoolean armed = new AtomicBoolean();
+        CountDownLatch passing = new CountDownLatch(1);
+        CountDownLatch entered = new CountDownLatch(1);
+        gate = new PluginGate<>(CONFIG, reports::add, new Control() {
+            @Override
+            public long nanoTime() {
+                if (armed.get() && Thread.currentThread().getName().equals("乙") && !gate.isExclusive() && armed.getAndSet(false)) {
+                    // 乙已經放掉獨占，還沒還完
+                    passing.countDown();
+                    try {
+                        entered.await(300, TimeUnit.MILLISECONDS); // 正確時丙要等乙還完，所以會等到時間用完
+                    } catch (InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+                return super.nanoTime();
+            }
+        });
+        ReentrantLock lock = new ReentrantLock();
+        CountDownLatch holding = new CountDownLatch(1);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch left = new CountDownLatch(1);
+        Task lender = start("丙", () -> {
+            gate.enter("丙外掛");
+            holding.countDown();
+            locked.await();
+            lock.lock();
+            lock.unlock();
+            gate.exit();
+            left.countDown();
+            passing.await();
+            gate.enter("丙外掛");
+            boolean owned = gate.hasToken();
+            entered.countDown();
+            LockSupport.parkNanos(50_000_000L); // 等乙還完
+            assertTrue(owned && gate.hasToken(), "沒有權杖就開始執行外掛");
+            gate.exit();
+        });
+        holding.await();
+        Task other = start("乙", () -> {
+            gate.startStopCount(); // 放掉獨占時會讀時間，測試才能停在那一刻
+            gate.beginRegion("乙");
+            lock.lock();
+            locked.countDown();
+            gate.enter("乙外掛");
+            gate.touchForeign("丁");
+            gate.exit();
+            lock.unlock();
+            left.await();
+            armed.set(true);
+            gate.endRegion();
+        });
+        other.join();
+        lender.join();
+        assertTrue(gate.stats().get("丙外掛").lockHandoffs() > 0);
+        assertFree();
+    }
+
     @Test
     void 只計算自己用獨占停住其他人的時間() throws Exception {
         start("全域", () -> {
@@ -3248,6 +3312,162 @@ class PluginGateTest {
         assertTrue(gate.hasToken());
         late.join();
         holder.join();
+        gate.endRegion();
+        assertFree();
+    }
+
+    /** 一個事件依序通知好幾個外掛時，時間算在正在執行的那一個身上，不必為了換人再讀時鐘。 */
+    @Test
+    void 依序換成別的外掛時各自計時() {
+        AtomicLong now = new AtomicLong(1_000);
+        AtomicInteger reads = new AtomicInteger();
+        gate = new PluginGate<>(CONFIG, reports::add, new Control() {
+            @Override
+            public long nanoTime() {
+                reads.incrementAndGet();
+                return now.get();
+            }
+        });
+        gate.beginRegion("區域");
+        gate.enter("甲");
+        assertEquals(1_000, gate.clock());
+        int before = reads.get();
+        assertTrue(gate.enterNested("乙", 1_300));
+        assertTrue(gate.exitNested(1_700));
+        assertTrue(gate.enterNested("丙", 1_700));
+        assertTrue(gate.enterNested("甲", 1_750));
+        assertTrue(gate.exitNested(1_800));
+        assertTrue(gate.exitNested(1_900));
+        assertEquals(before, reads.get());
+        gate.exit(2_000);
+        assertEquals(300 + 50 + 100, gate.stats().get("甲").runNanos());
+        assertEquals(400, gate.stats().get("乙").runNanos());
+        assertEquals(50 + 100, gate.stats().get("丙").runNanos());
+        assertEquals(List.of(2L, 1L, 1L), List.of(gate.stats().get("甲").calls(), gate.stats().get("乙").calls(), gate.stats().get("丙").calls()));
+        assertThrows(IllegalStateException.class, () -> gate.exitNested(2_100));
+        gate.endRegion();
+        assertFree();
+    }
+
+    /** 輪到別的外掛又換回來之後，存取別的區域要算在現在這個外掛身上。 */
+    @Test
+    void 換回來之後存取別的區域算在現在這個外掛身上() {
+        gate.beginRegion("甲");
+        gate.enter("甲外掛");
+        assertTrue(gate.enterNested("乙外掛", System.nanoTime()));
+        gate.exitNested(System.nanoTime());
+        gate.touchForeign("別處");
+        assertEquals(1, gate.stats().get("甲外掛").borrows());
+        assertEquals(0, gate.stats().get("乙外掛").borrows());
+        gate.exit();
+        gate.endRegion();
+        assertFree();
+    }
+
+    @Test
+    void 沒有在執行外掛時不能直接換成別的外掛() {
+        gate.beginRegion("甲");
+        assertFalse(gate.enterNested("外掛", System.nanoTime()), "還沒有權杖");
+        gate.keepToken("動作");
+        assertFalse(gate.enterNested("外掛", System.nanoTime()), "外層是核心");
+        assertFalse(gate.stats().containsKey("外掛"));
+        gate.enter("外掛");
+        assertThrows(IllegalStateException.class, () -> gate.exitNested(System.nanoTime()), "最外層要用 exit");
+        gate.exit();
+        gate.endRegion();
+        assertFree();
+    }
+
+    /** 換人執行之後卡在別人的鎖上，對方拿到權杖先走。回來之前不可以往下走，下一次進入時也要告訴呼叫者。 */
+    @Test
+    void 換成別的外掛之後讓別人先走過時呼叫者會得知() throws Exception {
+        ReentrantLock lock = new ReentrantLock();
+        CountDownLatch locked = new CountDownLatch(1);
+        AtomicBoolean awake = new AtomicBoolean();
+        AtomicBoolean left = new AtomicBoolean();
+        gate.beginRegion("甲");
+        gate.enter("甲外掛");
+        Task other = start("乙", () -> {
+            gate.beginRegion("乙");
+            lock.lock();
+            locked.countDown();
+            gate.enter("乙外掛");
+            lock.unlock();
+            until(awake::get);
+            Thread.sleep(50);
+            left.set(true);
+            gate.exit();
+            gate.endRegion();
+        });
+        locked.await();
+        untilState("乙", "QUEUED");
+        assertTrue(gate.enterNested("丙外掛", System.nanoTime()));
+        lock.lock();
+        lock.unlock();
+        awake.set(true);
+        assertFalse(gate.exitNested(System.nanoTime()), "等待過，時間要重新讀");
+        assertTrue(left.get(), "權杖還在別人手上就往下走");
+        assertFalse(gate.enterNested("丁外掛", System.nanoTime()), "別人前進過，不可以當成沒有");
+        assertTrue(gate.enter("丁外掛"), "呼叫者要得知");
+        gate.exit();
+        assertTrue(gate.enterNested("丁外掛", System.nanoTime()), "已經得知");
+        gate.exitNested(System.nanoTime());
+        gate.exit();
+        gate.endRegion();
+        other.join();
+        assertFree();
+    }
+
+    /** 權利要留到工作單位結束時，每次呼叫結束都沒有改變任何人能不能往前走，不必和其他執行緒搶鎖。 */
+    @Test
+    void 權利保留到工作單位結束時進出外掛都不必上鎖() throws Exception {
+        CountDownLatch dumping = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean held = new AtomicBoolean(true);
+        gate = new PluginGate<>(CONFIG, reports::add, new Control() {
+            @Override
+            public long lockOwner(long threadId) {
+                if (Thread.currentThread().getName().equals("診斷")) { // 這時拿著協調器的鎖
+                    dumping.countDown();
+                    try {
+                        held.set(release.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+                return super.lockOwner(threadId);
+            }
+        });
+        gate.beginRegion("甲");
+        gate.keepToken("動作");
+        Task other = start("診斷", gate::dump);
+        dumping.await();
+        for (int i = 0; i < 3; i++) {
+            assertFalse(gate.enter("甲外掛"));
+            assertTrue(gate.enterNested("乙外掛", System.nanoTime()));
+            gate.exitNested(System.nanoTime());
+            gate.exit();
+        }
+        release.countDown();
+        other.join();
+        assertTrue(held.get(), "等到對方放開鎖才繼續");
+        gate.endRegion();
+        assertFree();
+    }
+
+    @Test
+    void 沒有保留時外掛一結束就讓給別人() throws Exception {
+        gate.beginRegion("甲");
+        gate.enter("甲外掛");
+        Task other = start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("乙外掛");
+            gate.exit();
+            gate.endRegion();
+        });
+        untilState("乙", "QUEUED");
+        gate.exit();
+        other.join(); // 甲的工作單位還沒結束
         gate.endRegion();
         assertFree();
     }

@@ -2,7 +2,7 @@ package lightcone.entity;
 
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import io.papermc.paper.threadedregions.RegionizedWorldData;
-import java.lang.reflect.Method;
+import lightcone.compat.OwnMethods;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
@@ -36,19 +36,19 @@ public final class InsideBlocks {
     private static final ClassValue<Boolean> BLOCKS = new ClassValue<>() {
         @Override
         protected Boolean computeValue(final Class<?> type) {
-            return overrides(type, BlockBehaviour.class, "entityInside", false);
+            return OwnMethods.has(type, BlockBehaviour.class, "entityInside");
         }
     };
     private static final ClassValue<Boolean> STATES = new ClassValue<>() {
         @Override
         protected Boolean computeValue(final Class<?> type) {
-            return overrides(type, BlockBehaviour.BlockStateBase.class, "entityInside", false);
+            return OwnMethods.has(type, BlockBehaviour.BlockStateBase.class, "entityInside");
         }
     };
     private static final ClassValue<Boolean> ENTITIES = new ClassValue<>() {
         @Override
         protected Boolean computeValue(final Class<?> type) {
-            return !overrides(type, Entity.class, "onInsideBlock", false) && !overrides(type, Entity.class, "makeBoundingBox", true);
+            return !OwnMethods.has(type, Entity.class, "onInsideBlock") && !OwnMethods.hasOutsideGame(type, Entity.class, "makeBoundingBox");
         }
     };
 
@@ -75,25 +75,6 @@ public final class InsideBlocks {
      */
     public static boolean skips(final Class<?> entity) {
         return ENTITIES.get(entity);
-    }
-
-    /** 從這個類別往上找到 {@code base} 為止，有沒有哪一層自己寫了這個方法。讀不到時當成有。 */
-    private static boolean overrides(final Class<?> type, final Class<?> base, final String name, final boolean onlyPlugins) {
-        try {
-            for (Class<?> at = type; at != null && at != base; at = at.getSuperclass()) {
-                if (onlyPlugins && at.getName().startsWith("net.minecraft.")) {
-                    continue;
-                }
-                for (final Method method : at.getDeclaredMethods()) {
-                    if (method.getName().equals(name)) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        } catch (final LinkageError | RuntimeException ex) {
-            return true;
-        }
     }
 
     /** 碰撞盒在這次移動裡掃過的範圍。 */

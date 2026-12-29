@@ -37,6 +37,8 @@ abstract class SimulatedThreads implements ThreadControl {
         }
     }
 
+    record Entered(long confirmedEra, boolean nested) {}
+
     static final class SimThread {
         final String name;
         final Random random;
@@ -64,6 +66,8 @@ abstract class SimulatedThreads implements ThreadControl {
         volatile boolean atEvent;
         /** 和 PluginContext 相同：這段獨占裡已經確認過、不必再問協調器的區域。 */
         long confirmedEra;
+        /** 每一層外掛呼叫各一個：進入時的 {@link #confirmedEra}，以及是不是用 enterNested 進入的。 */
+        final java.util.ArrayDeque<Entered> entered = new java.util.ArrayDeque<>();
         final Set<SimulatedWorld.Region> confirmed = new java.util.HashSet<>();
         /** 進入最外層外掛程式碼時的全域次數與鎖循環次數。 */
         long entryMark;

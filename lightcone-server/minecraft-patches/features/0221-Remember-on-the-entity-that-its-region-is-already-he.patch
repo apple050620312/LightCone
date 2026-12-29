@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 20:19:18 +0800
+Subject: [PATCH] Remember on the entity that its region is already held
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+排隊的外掛讀取別的區域裡的實體時，每次都要從座標找出區域，確認已經停住。把確認過的編號記在實體上，換區塊或換世界時歸零，
+之後只要比對編號。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 9014b442fd46a60d23bedb10f58e82ae9b5cb64a..a6499c9f9ac0d0e2204e7667ca5b5e7d51d6516e 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -629,6 +629,7 @@ public abstract class Entity
+     // Folia start - region ticking
+     public long lightcone$tickOrder; // LightCone - 合併後維持執行順序
+     public volatile boolean lightcone$parked; // LightCone - 停放閒置的區塊，不在任何區域的清單上
++    public long lightcone$held; // LightCone - 上次確認所在區域已經停住時的編號，換區塊或世界後歸零
+ 
+     public void updateTicks(long fromTickOffset, long fromRedstoneTimeOffset) {
+         if (this.activatedTick != Integer.MIN_VALUE) {
+@@ -6638,6 +6639,7 @@ public abstract class Entity
+                 this.inBlockState = null;
+                 if (SectionPos.blockToSectionCoord(fx) != this.chunkPosition.x() || SectionPos.blockToSectionCoord(fz) != this.chunkPosition.z()) {
+                     this.chunkPosition = ChunkPos.containing(this.blockPosition);
++                    this.lightcone$held = 0L; // LightCone - 換了區塊，要重新確認所在的區域
+                 }
+             }
+ 
+@@ -6888,6 +6890,7 @@ public abstract class Entity
+ 
+     public void setLevel(final Level level) {
+         this.level = level;
++        this.lightcone$held = 0L; // LightCone - 換了世界，要重新確認所在的區域
+     }
+ 
+     public DamageSources damageSources() {

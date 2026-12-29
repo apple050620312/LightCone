@@ -58,20 +58,39 @@ public final class PluginCalls {
         /** null 表示不需要排隊，只負責把目前區域換回來。 */
         private final String plugin;
         private final boolean exclusive;
-        private final long start = System.nanoTime();
+        /** 開始的時間；不需要排隊的不計時。 */
+        private final long start;
         private final ThreadedRegion<TickRegionData, TickRegionSectionData> region = TickRegionScheduler.getCurrentRegion();
         private final RegionizedWorldData worldData = TickRegionScheduler.getCurrentRegionizedWorldData();
 
         private final boolean suspended;
         private final String outer;
+        private final long confirmedEra;
+
+        /** 監聽者所屬的事件；不是監聽者時是 null。 */
+        private final Scope event;
+        /** 用 {@link PluginGate#enterNested} 進入的監聽者。 */
+        private final boolean nested;
+        /** 這個事件裡，上一個監聽者結束的時間；下一個監聽者和事件本身接著用。0 代表要重新讀。 */
+        private long last;
+        /** 這個事件裡，計在其他外掛身上的時間。 */
+        private long others;
 
         /** @param suspended 這段期間是否當成不在排隊的外掛裡 */
         private Scope(final String plugin, final boolean exclusive, final boolean suspended) {
+            this(null, plugin, exclusive, suspended, false, 0L);
+        }
+
+        private Scope(final Scope event, final String plugin, final boolean exclusive, final boolean suspended, final boolean nested, final long start) {
+            this.event = event;
             this.plugin = plugin;
             this.exclusive = exclusive;
+            this.nested = nested;
+            this.start = start;
             final PluginContext context = PluginContext.current();
             this.suspended = context.suspended;
             this.outer = context.plugin;
+            this.confirmedEra = context.confirmedEra;
             context.suspended = suspended;
         }
     }
@@ -204,7 +223,7 @@ public final class PluginCalls {
     }
 
     static Scope begin(final String plugin, final boolean exclusive) {
-        return begin(plugin, exclusive, null, null);
+        return begin(null, plugin, exclusive, null, null);
     }
 
     /**
@@ -214,14 +233,15 @@ public final class PluginCalls {
      * @throws CrossRegionConflictException 正在關閉伺服器
      */
     static Scope beginExclusive(final String plugin, final StopAttempts attempts) {
-        return begin(plugin, true, null, attempts);
+        return begin(null, plugin, true, null, attempts);
     }
 
     /**
+     * @param event 監聽者所屬的事件；不是監聽者時是 {@code null}
      * @param cause 只在診斷時顯示類別名稱
      * @param attempts 不是 {@code null} 時不會讓大家一直陪著等
      */
-    private static Scope begin(final String plugin, final boolean exclusive, final Object cause, final StopAttempts attempts) {
+    private static Scope begin(final Scope event, final String plugin, final boolean exclusive, final Object cause, final StopAttempts attempts) {
         final PluginContext context = PluginContext.current();
         if (context.areaLocks != 0) {
             reportAreaLock(plugin);
@@ -256,7 +276,25 @@ public final class PluginCalls {
             ++context.task;
             MainThread.entered(context);
         }
-        final Scope scope = new Scope(plugin, exclusive, false);
+        final Scope scope = new Scope(event, plugin, exclusive, false, false, GATE.clock());
+        context.plugin = plugin;
+        return scope;
+    }
+
+    /**
+     * 事件已經取得權杖，輪到另一個外掛的監聽者。只換記在誰身上：剩下的堆疊、區塊系統的鎖與世界還在不在，事件開始時都在同一層
+     * 確認過。
+     */
+    private static Scope beginNested(final Scope event, final String plugin) {
+        final PluginContext context = PluginContext.current();
+        final long now = event.last != 0L ? event.last : System.nanoTime();
+        if (context.depth == 0 || context.areaLocks != 0 || !GATE.enterNested(plugin, now)) {
+            event.last = 0L;
+            return begin(event, plugin, false, null, null);
+        }
+        waited(context, false);
+        ++context.depth;
+        final Scope scope = new Scope(event, plugin, false, false, true, now);
         context.plugin = plugin;
         return scope;
     }
@@ -324,15 +362,22 @@ public final class PluginCalls {
         }
         final PluginContext context = PluginContext.current();
         context.suspended = scope.suspended;
+        final Scope event = scope.event;
         if (scope.plugin == null) {
+            if (event != null) {
+                event.last = 0L; // 這段時間算在事件上，下一個監聽者要從現在開始算
+            }
             // 標示支援的外掛等鎖時，外層或核心保留的權利可能暫時讓給別人。沒有等它歸還就繼續，做到一半的搬移會改到別人正在用的區域
             if ((context.depth != 0 || context.retained) && context.areaLocks == 0) {
                 GATE.checkOwned();
             }
             return;
         }
-        final long elapsed = System.nanoTime() - scope.start;
-        context.confirmedEra = 0L; // 外層可能還不知道別人前進過，要由 touchForeign 告訴它
+        final long now = scope.last != 0L ? scope.last : System.nanoTime();
+        final long elapsed = now - scope.start;
+        if (context.confirmedEra != scope.confirmedEra) {
+            context.confirmedEra = 0L; // 外層可能還不知道別人前進過，要由 touchForeign 告訴它
+        }
         if (--context.depth != 0) {
             context.plugin = scope.outer;
         } else {
@@ -341,15 +386,21 @@ public final class PluginCalls {
                 RegionAccess.release(context);
             }
         }
-        if (scope.exclusive) {
-            GATE.exitExclusive();
+        if (scope.nested) {
+            event.last = GATE.exitNested(now) ? now : 0L;
+        } else if (scope.exclusive) {
+            GATE.exitExclusive(now);
         } else {
-            GATE.exit();
+            GATE.exit(now);
         }
+        if (event != null) {
+            event.others += elapsed;
+        }
+        final long own = elapsed - scope.others;
         final int limit = LightConeConfig.get().plugins.slowWarningMillis();
         // 關閉伺服器時各區域都已經停住，沒有人在等它
-        if (limit > 0 && elapsed > limit * 1_000_000L && !TickThread.isShutdownThread()) {
-            warnSlow(scope.plugin, elapsed);
+        if (limit > 0 && own > limit * 1_000_000L && !TickThread.isShutdownThread()) {
+            warnSlow(scope.plugin, own);
         }
     }
 
@@ -375,8 +426,9 @@ public final class PluginCalls {
             return null;
         }
         for (final RegisteredListener listener : listeners) {
-            if (PluginTiers.isQueued(listener)) {
-                return begin(listener.getPlugin().getName(), false, event, null);
+            final String plugin = PluginTiers.queuedName(listener);
+            if (plugin != null) {
+                return begin(null, plugin, false, event, null);
             }
         }
         // 監聽者都不排隊，但外層是排隊的外掛，或這個工作單位還持有獨占
@@ -393,11 +445,11 @@ public final class PluginCalls {
         if (event == null) {
             return null;
         }
-        if (!PluginTiers.isQueued(listener)) {
-            return new Scope(null, false, true);
+        final String plugin = PluginTiers.queuedName(listener);
+        if (plugin == null || plugin.equals(event.plugin)) {
+            return new Scope(event, null, false, plugin == null, false, 0L);
         }
-        final String plugin = listener.getPlugin().getName();
-        return plugin.equals(event.plugin) ? new Scope(null, false, false) : begin(plugin, false);
+        return event.plugin == null ? begin(plugin, false) : beginNested(event, plugin);
     }
 
     // ───── 指令 ─────

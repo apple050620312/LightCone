@@ -196,6 +196,8 @@ These settings do not change gameplay or save files.
 | `release-retired-tasks` | `true` | Tasks that plugins scheduled on an entity never run once the entity is gone, so they are released after the plugins have been told. When off, as in Folia, they stay in memory for as long as a plugin keeps the entity. |
 | `release-client-borders` | `true` | When a plugin gives a player their own border with `Player.setWorldBorder`, the border no longer keeps track of the player after they leave. It can still be read from the offline player object. When off, as in Folia, players who left stay in memory for as long as the plugin keeps using the same border. |
 
+On Linux with ZGC, we recommend setting `-Xms` to the same value as `-Xmx`. When they differ, Java keeps asking the operating system for memory while the server runs. If a sampling profiler (such as spark's background profiler) keeps interrupting threads while several of them ask for memory at the same time, Java can wrongly conclude that there is not enough memory. It then lowers the maximum heap size until the next restart, and the GC log shows `Forced to lower max Java heap size`. With equal values, all the memory is taken at startup, so this cannot happen. The cost is a slower startup: about 3 seconds per 10 GB on our test machine.
+
 ## Connections
 
 Under `connections` in the file.

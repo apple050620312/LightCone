@@ -200,14 +200,14 @@ class ParallelPoolTest {
         try {
             Watchdog.run(TIMEOUT, () -> {
                 Thread self = Thread.currentThread();
-                AtomicInteger helped = new AtomicInteger();
+                CountDownLatch helped = new CountDownLatch(20);
                 pool.run(late, kind, 100, i -> {
-                    if (Thread.currentThread() != self) {
-                        helped.incrementAndGet();
+                    if (Thread.currentThread() == self) {
+                        await(helped); // 自己停在第一包，工作者一直不來就會等到逾時
+                    } else {
+                        helped.countDown();
                     }
-                    sleepMillis(1);
                 });
-                assertTrue(helped.get() >= 20, "工作者只做了 " + helped.get() + " 包");
             });
         } finally {
             stop.set(true);

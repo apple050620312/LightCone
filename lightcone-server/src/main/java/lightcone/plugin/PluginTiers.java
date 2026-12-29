@@ -187,11 +187,17 @@ public final class PluginTiers {
     }
 
     static boolean isQueued(final RegisteredListener listener) {
-        if (!QUEUED.contains(listener.getPlugin().getName())) {
-            return false;
+        return queuedName(listener) != null;
+    }
+
+    /** 監聽者所屬的排隊外掛；不必排隊時是 {@code null}。 */
+    static String queuedName(final RegisteredListener listener) {
+        final String plugin = listener.getPlugin().getName();
+        if (!QUEUED.contains(plugin)) {
+            return null;
         }
         final HandlerPolicy policy = handlerPolicy;
-        return policy == null || !policy.mayRunUnqueued(listener);
+        return policy == null || !policy.mayRunUnqueued(listener) ? plugin : null;
     }
 
     public static void setHandlerPolicy(final HandlerPolicy policy) {

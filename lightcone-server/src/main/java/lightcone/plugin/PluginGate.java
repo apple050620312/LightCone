@@ -730,7 +730,58 @@ public final class PluginGate<R> {
     }
 
     public void exit() {
-        exit(false);
+        exit(false, threads.nanoTime());
+    }
+
+    /** 和 {@link #exit()} 相同，時間由呼叫者提供。 */
+    void exit(long now) {
+        exit(false, now);
+    }
+
+    /** 最近一次進出外掛或等待結束的時間。剛 {@link #enter} 之後就是這次呼叫開始的時間，不必為了同一刻再讀一次。 */
+    long clock() {
+        return slots.get().callStart;
+    }
+
+    /**
+     * 已經在外掛程式碼內、也持有權杖時，換成另一個外掛執行。結果和 {@link #enter} 相同，但一定不必等待，時間由呼叫者提供。
+     * 一個事件常有好幾個外掛監聽，每個都只執行幾十奈秒，各自讀好幾次時間會比外掛本身還久。
+     *
+     * @param now 現在的時間，可以是剛才 {@link #exitNested} 用過的同一個值
+     * @return {@code false} 代表什麼都沒有做，要改用 {@link #enter}：權杖不在手上，或別人前進過、要告訴呼叫者
+     */
+    boolean enterNested(String plugin, long now) {
+        Slot<R> me = slots.get();
+        Call caller = me.call;
+        if (token != me || caller == null || caller.seenByEnter != me.overtakes) {
+            return false;
+        }
+        GateStats entry = entry(plugin);
+        chargeRun(me, now);
+        me.call = new Call(entry, false, caller, me.overtakes);
+        me.blame = entry;
+        entry.calls++;
+        return true;
+    }
+
+    /**
+     * 結束一次 {@link #enterNested}。
+     *
+     * @return 沒有等待過，下一個外掛可以接著從 {@code now} 開始算
+     */
+    boolean exitNested(long now) {
+        Slot<R> me = slots.get();
+        Call call = me.call;
+        if (call == null || call.outer == null || call.exclusive) {
+            throw new IllegalStateException("沒有對應的 enterNested");
+        }
+        chargeRun(me, now);
+        me.call = call.outer;
+        me.blame = call.outer.stats;
+        if (me.listed) {
+            checkOwned();
+        }
+        return me.callStart == now;
     }
 
     /**
@@ -745,7 +796,12 @@ public final class PluginGate<R> {
     }
 
     public void exitExclusive() {
-        exit(true);
+        exit(true, threads.nanoTime());
+    }
+
+    /** 和 {@link #exitExclusive()} 相同，時間由呼叫者提供。 */
+    void exitExclusive(long now) {
+        exit(true, now);
     }
 
     /**
@@ -825,7 +881,7 @@ public final class PluginGate<R> {
         chargeRun(me, now);
         me.call = new Call(entry, reserve, me.call, me.overtakes);
         me.blame = entry;
-        entry.calls.increment();
+        entry.calls++;
         return waited;
     }
 
@@ -955,29 +1011,32 @@ public final class PluginGate<R> {
         me.blame.borrowWaitNanos.add(threads.nanoTime() - start);
     }
 
-    private void exit(boolean reserve) {
+    private void exit(boolean reserve, long now) {
         Slot<R> me = slots.get();
         Call call = me.call;
         if (call == null) {
             throw new IllegalStateException("沒有對應的 enter");
         }
-        chargeRun(me, threads.nanoTime());
+        chargeRun(me, now);
         me.call = call.outer;
         if (me.call != null) {
             me.blame = me.call.stats;
         } else {
             me.cause = null;
-            mutex.lock();
-            try {
-                if (me.region == null) {
-                    endUnit(me);
-                    unlist(me);
-                } else {
-                    leavePlugin(me);
+            // 權利留到工作單位結束時，這次呼叫結束不會改變任何人能不能往前走，不必搶 mutex；關閉伺服器時要記下有進展
+            if (me.region == null || !me.used || closed) {
+                mutex.lock();
+                try {
+                    if (me.region == null) {
+                        endUnit(me);
+                        unlist(me);
+                    } else {
+                        leavePlugin(me);
+                    }
+                    settle();
+                } finally {
+                    unlock();
                 }
-                settle();
-            } finally {
-                unlock();
             }
         }
         if (me.listed) {
@@ -1290,18 +1349,25 @@ public final class PluginGate<R> {
         }
     }
 
-    /** 目前的持有者用完了：交給最近一個還需要的出借者，沒有就釋放。 */
+    /**
+     * 目前的持有者用完了：交給最近一個還需要的出借者，沒有就釋放。
+     *
+     * <p>已經離開的出借者不可以經過，即使馬上會換人：{@link #enter} 不拿 mutex 就看 {@link #token}，那個人剛好在這時
+     * 進來的話，會以為輪到自己而不排隊。
+     */
     private void handDown() {
         for (Loan<R> loan; (loan = loans.poll()) != null; ) {
-            token = loan.from;
             // 關閉伺服器時可能中途失去獨占，這時其他人已經在執行，不能再還給出借者
-            if (loan.withExclusive && exclusive != null) {
-                giveExclusive(loan.from);
-            } else {
+            boolean withExclusive = loan.withExclusive && exclusive != null;
+            if (!withExclusive) {
                 resumeOthers();
             }
             // 出借者離開了，但它自己的權利也是轉來的，而且要保留到工作單位結束
             if (!loan.fromDone || !loans.isEmpty() && !loans.peek().toDone) {
+                if (withExclusive) {
+                    giveExclusive(loan.from);
+                }
+                token = loan.from;
                 return;
             }
         }
@@ -1807,7 +1873,11 @@ public final class PluginGate<R> {
 
     private void chargeRun(Slot<R> me, long now) {
         if (me.call != null) {
-            me.call.stats.runNanos.add(now - me.callStart);
+            long elapsed = now - me.callStart;
+            if (elapsed <= 0L) {
+                return; // 這一刻已經算過，或讀了時間之後又等待過
+            }
+            me.call.stats.runNanos += elapsed;
         }
         me.callStart = now;
     }

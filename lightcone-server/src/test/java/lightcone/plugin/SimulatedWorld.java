@@ -133,6 +133,7 @@ final class SimulatedWorld {
     final AtomicLong lent = new AtomicLong();
     /** 靠先前確認過的答案直接存取的次數。 */
     final AtomicLong reused = new AtomicLong();
+    final AtomicLong nestedCalls = new AtomicLong();
     /** 其中權杖在別人手上而短暫等待，以及等到的次數。 */
     final AtomicLong awaited = new AtomicLong();
     final AtomicLong awaitedKept = new AtomicLong();
@@ -409,13 +410,19 @@ final class SimulatedWorld {
             me.stuckMark = lockCycles();
         }
         me.atEvent = !reserve && me.depth == 0;
+        boolean quick = !reserve && me.depth != 0 && me.random.nextInt(4) != 0; // 和事件換下一個外掛時相同
+        boolean[] nested = {false};
         gated(() -> {
             if (reserve) {
                 gate.enterExclusive(plugin);
+            } else if (quick && gate.enterNested(plugin, threads.nanoTime())) {
+                nested[0] = true;
+                nestedCalls.incrementAndGet();
             } else {
                 waited[0] = gate.enter(plugin);
             }
         });
+        me.entered.push(new SimulatedThreads.Entered(me.confirmedEra, nested[0]));
         me.atEvent = false;
         if (me.depth++ == 0) {
             me.lockMark = lockTransfers();
@@ -455,7 +462,10 @@ final class SimulatedWorld {
     private void exit(boolean reserve) {
         SimThread me = current();
         me.depth--;
-        me.confirmedEra = 0L;
+        SimulatedThreads.Entered entered = me.entered.pop();
+        if (me.confirmedEra != entered.confirmedEra()) {
+            me.confirmedEra = 0L;
+        }
         // 先讀次數再查鎖循環：反過來的話，中間才發生的循環會被當成沒有原因的插隊
         if (me.depth == 0 && entries.get() != me.entryMark && lockTransfers() == me.lockMark) {
             throw threads.fail("插隊：" + me + " 的處理函式還沒結束，別的執行緒就越過了事件呼叫點");
@@ -467,6 +477,8 @@ final class SimulatedWorld {
         gated(() -> {
             if (reserve) {
                 gate.exitExclusive();
+            } else if (entered.nested()) {
+                gate.exitNested(threads.nanoTime());
             } else {
                 gate.exit();
             }

@@ -104,6 +104,14 @@ public final class ActionHold {
         return wanted() && acquire(events, false);
     }
 
+    /**
+     * 現在呼叫 {@link #beforeAction(Events)} 要去取得排隊的外掛的權杖。有的動作多半什麼都不會改變，而且先看出來的成本很低；要去
+     * 取得時才先看，不必為了什麼都不做而等待。
+     */
+    public static boolean mustAcquire(final Events events) {
+        return PluginTiers.hasQueued() && !PluginCalls.GATE.hasToken() && events.queued() != null;
+    }
+
     /** 和 {@link #beforeAction(Events)} 相同，用在已經知道是哪個排隊的外掛時。 */
     public static boolean beforeAction(final String plugin) {
         return Thread.currentThread() instanceof final TickThread thread && canAcquire(thread.lightcone$plugins) && acquire(thread.lightcone$plugins, plugin, 0L, false);

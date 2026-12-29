@@ -28,6 +28,7 @@ class PluginGateSimulationTest {
         long lateWakes;
         long lent;
         long reused;
+        long nested;
         long awaited;
         long awaitedKept;
         long quits;
@@ -90,6 +91,7 @@ class PluginGateSimulationTest {
             totals.seedsWithHandoff += handoff ? 1 : 0;
             totals.lent += world.lent.get();
             totals.reused += world.reused.get();
+            totals.nested += world.nestedCalls.get();
             totals.awaited += world.awaited.get();
             totals.awaitedKept += world.awaitedKept.get();
             totals.quits += world.quits.get();
@@ -121,6 +123,7 @@ class PluginGateSimulationTest {
             assertEquals(0, totals.lateWakes, "沒有鎖時，每次等待都應該由歸還的人喚醒");
         }
         assertTrue(totals.reused > seeds, "幾乎沒有測到：" + totals.reused);
+        assertTrue(totals.nested > seeds, "幾乎沒有換到另一個外掛：" + totals.nested);
     }
 
     private static void verifyNatives(boolean real, boolean locks, int seeds) {

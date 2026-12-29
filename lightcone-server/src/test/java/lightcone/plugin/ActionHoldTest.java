@@ -6,14 +6,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import io.papermc.paper.threadedregions.TickRegionScheduler;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginDescriptionFile;
+import org.bukkit.plugin.RegisteredListener;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -115,6 +122,50 @@ class ActionHoldTest {
             RegionAccess.endRegion();
         }).get(10L, TimeUnit.SECONDS);
         assertFalse(ActionHold.beforeAction(ActionHold.ANY), "不是 tick 執行緒");
+    }
+
+    /** 沒有排隊的外掛在聽，或已經持有時，不必先看這個動作會不會改變什麼。 */
+    @Test
+    void mustAcquireOnlyForQueuedListenersWhileNotHolding() throws Exception {
+        final HandlerList quiet = new HandlerList();
+        final HandlerList other = new HandlerList();
+        final HandlerList heard = new HandlerList();
+        other.register(listener("不排隊的外掛"));
+        heard.register(listener("排隊的外掛"));
+        final var field = PluginTiers.class.getDeclaredField("QUEUED");
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        final Set<String> queued = (Set<String>)field.get(null);
+        queued.add("排隊的外掛");
+        try {
+            start(() -> {
+                RegionAccess.beginRegion(null, new Object());
+                assertFalse(ActionHold.mustAcquire(ActionHold.events(quiet, other)));
+                assertTrue(ActionHold.mustAcquire(ActionHold.events(quiet, other, heard)));
+                ActionHold.beforeAction(ActionHold.events(heard));
+                assertFalse(ActionHold.mustAcquire(ActionHold.events(heard)), "已經持有");
+                RegionAccess.safepoint();
+                assertTrue(ActionHold.mustAcquire(ActionHold.events(heard)), "已經歸還");
+                RegionAccess.endRegion();
+            }).get(10L, TimeUnit.SECONDS);
+            active(false);
+            start(() -> assertFalse(ActionHold.mustAcquire(ActionHold.events(heard)))).get(10L, TimeUnit.SECONDS);
+        } finally {
+            queued.remove("排隊的外掛");
+        }
+    }
+
+    private static RegisteredListener listener(final String name) {
+        final PluginDescriptionFile meta = new PluginDescriptionFile("Hold", "1.0", "x.Main");
+        final Plugin plugin = (Plugin)Proxy.newProxyInstance(ActionHoldTest.class.getClassLoader(), new Class<?>[] {Plugin.class}, (proxy, method, args) ->
+            switch (method.getName()) {
+                case "getName" -> name;
+                case "getPluginMeta", "getDescription" -> meta;
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0];
+                default -> null;
+            });
+        return new RegisteredListener(new Listener() {}, (target, event) -> {}, EventPriority.NORMAL, plugin, false);
     }
 
     @Test

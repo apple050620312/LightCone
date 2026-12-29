@@ -15,6 +15,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import lightcone.config.TestRegistries;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.RegistryAccess;
@@ -26,7 +27,6 @@ import net.minecraft.nbt.StringTag;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.CompoundContainer;
 import net.minecraft.world.ContainerHelper;
-import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -38,7 +38,6 @@ import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.storage.TagValueOutput;
-import org.bukkit.support.RegistryHelper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -56,8 +55,7 @@ class LazyItemsTest {
     @BeforeAll
     static void setup() {
         System.setProperty("lightcone.lazy-containers.verify", "true"); // 要在 LazyItems 載入前設定
-        RegistryHelper.setup(FeatureFlags.VANILLA_SET);
-        registries = RegistryHelper.registryAccess();
+        registries = TestRegistries.prepare();
         samples = new ItemSamples(registries);
     }
 

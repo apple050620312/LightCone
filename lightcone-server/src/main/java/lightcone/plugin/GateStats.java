@@ -30,8 +30,9 @@ public final class GateStats {
     }
 
     final String plugin;
-    final LongAdder calls = new LongAdder();
-    final LongAdder runNanos = new LongAdder();
+    /** 這兩項每次呼叫都會變，但只有持有權杖的執行緒會寫，所以不需要原子操作。剛從鎖上醒來時可能少算一次。 */
+    long calls;
+    long runNanos;
     final LongAdder blockedNanos = new LongAdder();
     final LongAdder borrows = new LongAdder();
     final LongAdder borrowWaitNanos = new LongAdder();
@@ -51,7 +52,7 @@ public final class GateStats {
     }
 
     Snapshot snapshot() {
-        return new Snapshot(calls.sum(), runNanos.sum(), blockedNanos.sum(), borrows.sum(), borrowWaitNanos.sum(),
+        return new Snapshot(calls, runNanos, blockedNanos.sum(), borrows.sum(), borrowWaitNanos.sum(),
             reserves.sum(), reserveWaitNanos.sum(), followBorrows.sum(), stuckFollows.sum(), holds.sum(),
             advances.sum(), lockHandoffs.sum(), halfDone.sum(), lockPasses.sum(), conflicts.sum());
     }

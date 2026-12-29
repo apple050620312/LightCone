@@ -30,10 +30,26 @@ public final class PluginReads {
         }
     }
 
-    /** 實體所在的區域先前已經停住。停放中的實體例外：它要先回到區域的名單上。 */
-    private static boolean isHeld(final Entity entity) {
+    /**
+     * 實體所在的區域先前已經停住。停放中的實體例外：它要先回到區域的名單上。
+     *
+     * <p>外掛每讀一次實體都會問，所以確認過的結果記在實體上，不必每次都從座標找區域。停住期間只有目前的執行緒會移動它，
+     * 而換區塊和換世界都會把紀錄歸零。
+     */
+    static boolean isHeld(final Entity entity) {
+        final PluginContext context = PluginContext.current();
+        if (entity.lightcone$parked || !RegionAccess.isStopped(context)) {
+            return false;
+        }
+        if (entity.lightcone$held == context.ticket) {
+            return true;
+        }
         final ChunkPos pos = entity.chunkPosition();
-        return !entity.lightcone$parked && entity.level() instanceof final ServerLevel world && RegionAccess.isConfirmed(PluginContext.current(), world, pos.x(), pos.z());
+        if (!(entity.level() instanceof final ServerLevel world) || !RegionAccess.isConfirmed(context, world, pos.x(), pos.z())) {
+            return false;
+        }
+        entity.lightcone$held = context.ticket;
+        return true;
     }
 
     /**
