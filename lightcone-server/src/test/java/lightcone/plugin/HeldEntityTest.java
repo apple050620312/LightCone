@@ -19,6 +19,8 @@ import it.unimi.dsi.fastutil.objects.Reference2ReferenceOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import java.lang.reflect.Field;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.locks.ReentrantLock;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
@@ -46,6 +48,8 @@ class HeldEntityTest {
     /** 三個互不相連的區域：外掛從 0 執行，實體在 FAR，之後移到 FARTHER。 */
     private static final int FAR = 100;
     private static final int FARTHER = 200;
+    /** 做到一半卡在鎖上的區域。 */
+    private static final int STUCK = 300;
     private static Unsafe unsafe;
 
     private interface Body {
@@ -81,7 +85,7 @@ class HeldEntityTest {
         put(world, ServerLevel.class, "regioniser", regions);
         put(world, Level.class, "dimension", ResourceKey.create(Registries.DIMENSION, Identifier.withDefaultNamespace(name)));
         put(world, Level.class, "worldRegionData", new RegionizedData<>(null, region -> data(), new Keep()));
-        for (final int x : new int[] {0, FAR, FARTHER}) {
+        for (final int x : new int[] {0, FAR, FARTHER, STUCK}) {
             regions.addChunk(x, 0);
         }
         return world;
@@ -157,18 +161,126 @@ class HeldEntityTest {
         }
     }
 
+    /**
+     * 和 {@link #units} 相同，但另一個區域正做到一半，卡在目前執行緒拿著的鎖上。這時不能讀取整個伺服器，每個區域都要逐一確認。
+     */
+    private void unitsWhileStuck(final Body... bodies) throws Exception {
+        final ReentrantLock lock = new ReentrantLock();
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> region = this.region(this.world, STUCK);
+        final CountDownLatch locked = new CountDownLatch(1);
+        final TickThread other = new TickThread(() -> {
+            try {
+                locked.await();
+            } catch (final InterruptedException e) {
+                throw new AssertionError(e);
+            }
+            RegionAccess.beginRegion(region, region);
+            lock.lock();
+            lock.unlock();
+            RegionAccess.endRegion();
+        }, "卡在鎖上");
+        other.start();
+        final Body[] all = new Body[bodies.length + 2];
+        all[0] = () -> {
+            lock.lock();
+            locked.countDown();
+            while (!lock.hasQueuedThreads()) {
+                Thread.sleep(1L);
+            }
+        };
+        System.arraycopy(bodies, 0, all, 1, bodies.length);
+        all[bodies.length + 1] = lock::unlock;
+        this.units(all);
+        other.join(10_000L);
+        assertFalse(other.isAlive(), "沒有做完");
+    }
+
     /** 讀取之後，實體現在的位置一定已經取得。 */
     private void readAndCheck(final ServerLevel in, final int chunkX) {
         PluginReads.beforeEntity(this.entity);
         final PluginContext context = PluginContext.current();
         assertTrue(RegionAccess.isStopped(context));
+        assertNotEquals(context.ticket, context.readsAll, "有人做到一半");
         assertEquals(context.ticket, this.region(in, chunkX).lightcone$ticket, "這個位置還沒有取得");
         assertTrue(PluginReads.isHeld(this.entity));
     }
 
+    /** 其他區域都停在乾淨的地方時，停住的當下就一次確認完。 */
+    @Test
+    void 停住所有人之後讀取哪裡都不必再找區域() throws Exception {
+        this.units(() -> {
+            assertFalse(PluginReads.isHeld(this.entity), "還沒有停住任何區域");
+            PluginReads.beforeEntity(this.entity);
+            final PluginContext context = PluginContext.current();
+            assertTrue(RegionAccess.isStopped(context));
+            assertEquals(context.ticket, context.readsAll);
+            final Object regions = this.world.regioniser;
+            put(this.world, ServerLevel.class, "regioniser", null); // 還去找的話會丟出例外
+            try {
+                assertTrue(PluginReads.isHeld(this.entity));
+                this.entity.setPosRaw(FARTHER * 16 + 8.0, 64.0, 8.0, false);
+                PluginReads.beforeEntity(this.entity);
+                RegionAccess.beforeRead(this.world, FAR, 0);
+                this.entity.lightcone$parked = true;
+                assertFalse(PluginReads.isHeld(this.entity), "停放中的實體要先回到區域的名單上");
+                this.entity.lightcone$parked = false;
+            } finally {
+                put(this.world, ServerLevel.class, "regioniser", regions);
+            }
+        });
+    }
+
+    @Test
+    void 讀取整個伺服器之後修改時仍然要取得那個區域() throws Exception {
+        this.units(() -> {
+            RegionAccess.claimShared();
+            final PluginContext context = PluginContext.current();
+            final ThreadedRegion<TickRegionData, TickRegionSectionData> far = this.region(this.world, FAR);
+            assertTrue(PluginReads.isHeld(this.entity));
+            assertNotEquals(context.ticket, far.lightcone$ticket);
+            assertFalse(context.borrowed.contains(far));
+            assertTrue(RegionAccess.claim(this.world, FAR, 0));
+            assertEquals(context.ticket, far.lightcone$ticket);
+            assertTrue(context.borrowed.contains(far));
+        });
+    }
+
+    @Test
+    void 整個伺服器的確認只到有人前進或工作單位結束為止() throws Exception {
+        final long[] first = {0L};
+        this.units(() -> {
+            RegionAccess.claimShared();
+            first[0] = PluginContext.current().readsAll;
+            assertTrue(PluginReads.isHeld(this.entity));
+        }, () -> {
+            assertFalse(PluginReads.isHeld(this.entity), "上一個工作單位已經放開");
+            RegionAccess.claimShared();
+            assertNotEquals(first[0], PluginContext.current().readsAll);
+            assertTrue(PluginReads.isHeld(this.entity));
+            final Field era = PluginGate.class.getDeclaredField("era");
+            era.setAccessible(true);
+            era.setLong(PluginCalls.GATE, era.getLong(PluginCalls.GATE) + 1L);
+            assertFalse(PluginReads.isHeld(this.entity), "別人前進過");
+            RegionAccess.claimShared();
+            assertTrue(PluginReads.isHeld(this.entity));
+        });
+    }
+
+    /** 只取得一個區域時，不知道其他人停在哪裡。 */
+    @Test
+    void 只取得一個區域時不能讀取整個伺服器() throws Exception {
+        this.units(() -> {
+            RegionAccess.beforeRead(this.world, FARTHER, 0);
+            final PluginContext context = PluginContext.current();
+            assertTrue(RegionAccess.isStopped(context));
+            assertNotEquals(context.ticket, context.readsAll);
+            assertFalse(PluginReads.isHeld(this.entity));
+        });
+    }
+
     @Test
     void 確認過之後不再從座標找區域() throws Exception {
-        this.units(() -> {
+        this.unitsWhileStuck(() -> {
             assertFalse(PluginReads.isHeld(this.entity), "還沒有停住任何區域");
             this.readAndCheck(this.world, FAR);
             assertEquals(PluginContext.current().ticket, this.entity.lightcone$held);
@@ -185,7 +297,7 @@ class HeldEntityTest {
 
     @Test
     void 換到沒有取得的區域之後要重新確認() throws Exception {
-        this.units(() -> {
+        this.unitsWhileStuck(() -> {
             this.readAndCheck(this.world, FAR);
             this.entity.setPosRaw(FARTHER * 16 + 8.0, 64.0, 8.0, false);
             assertEquals(new ChunkPos(FARTHER, 0), this.entity.chunkPosition());
@@ -196,7 +308,7 @@ class HeldEntityTest {
 
     @Test
     void 在同一個區塊裡移動時紀錄仍然有效() throws Exception {
-        this.units(() -> {
+        this.unitsWhileStuck(() -> {
             this.readAndCheck(this.world, FAR);
             this.entity.setPosRaw(FAR * 16 + 9.0, 70.0, 9.0, false);
             assertEquals(PluginContext.current().ticket, this.entity.lightcone$held);
@@ -206,7 +318,7 @@ class HeldEntityTest {
 
     @Test
     void 換世界之後要重新確認() throws Exception {
-        this.units(() -> {
+        this.unitsWhileStuck(() -> {
             this.readAndCheck(this.world, FAR);
             this.entity.setLevel(this.other);
             assertFalse(PluginReads.isHeld(this.entity), "另一個世界的同一個座標還沒有取得");
@@ -216,7 +328,7 @@ class HeldEntityTest {
 
     @Test
     void 停放中的實體不算已經停住() throws Exception {
-        this.units(() -> {
+        this.unitsWhileStuck(() -> {
             this.readAndCheck(this.world, FAR);
             this.entity.lightcone$parked = true;
             assertFalse(PluginReads.isHeld(this.entity));
@@ -229,7 +341,7 @@ class HeldEntityTest {
     @Test
     void 換了工作單位之後要重新確認() throws Exception {
         final long[] first = {0L};
-        this.units(() -> {
+        this.unitsWhileStuck(() -> {
             this.readAndCheck(this.world, FAR);
             first[0] = this.entity.lightcone$held;
         }, () -> {
@@ -246,7 +358,7 @@ class HeldEntityTest {
     /** 自己卡在鎖上時別人可能前進過，那之後每個區域都要重新確認。 */
     @Test
     void 別人前進過之後要重新確認() throws Exception {
-        this.units(() -> {
+        this.unitsWhileStuck(() -> {
             this.readAndCheck(this.world, FAR);
             final Field era = PluginGate.class.getDeclaredField("era");
             era.setAccessible(true);

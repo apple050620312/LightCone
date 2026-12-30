@@ -14,6 +14,8 @@ public final class FastPaths {
 
     /** 實體經過的方塊全部不會影響實體時，不逐格檢查。 */
     public static final boolean HARMLESS_BLOCKS = LightConeConfig.get().performance.harmlessBlocks();
+    /** 生物自己記住目前的生命值，不必每次都從同步資料查。 */
+    public static final boolean HEALTH_LOOKUP = LightConeConfig.get().performance.healthLookup();
 
     private FastPaths() {}
 }

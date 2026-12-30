@@ -28,6 +28,7 @@ class PluginGateSimulationTest {
         long lateWakes;
         long lent;
         long reused;
+        long readsAll;
         long nested;
         long awaited;
         long awaitedKept;
@@ -46,7 +47,7 @@ class PluginGateSimulationTest {
         @Override
         public String toString() {
             double handlers = Math.max(1, counts[0]) / 1000.0;
-            return seeds + " 個種子，核心失敗 " + failed() + " " + failures + "，沿用確認過的答案 " + reused + "，中途借用 " + lent + "（短暫等過 " + awaited + "，等到 " + awaitedKept + "）" + "，外掛狀態被插隊 " + interrupted + "，因為鎖而讓行的種子 "
+            return seeds + " 個種子，核心失敗 " + failed() + " " + failures + "，沿用確認過的答案 " + reused + "，直接讀取整個伺服器 " + readsAll + "，中途借用 " + lent + "（短暫等過 " + awaited + "，等到 " + awaitedKept + "）" + "，外掛狀態被插隊 " + interrupted + "，因為鎖而讓行的種子 "
                 + seedsWithHandoff + "，呼叫 " + counts[0] + "／臨時獨占 " + counts[1] + "（其中跟著被碰過的對象 " + counts[6]
                 + "，仍有區域不能碰 " + counts[10] + "）／預先獨占 " + counts[2] + "／先取得權杖 " + counts[7] + "／讓醒來的人前進 " + counts[3] + "／鎖循環轉移 "
                 + counts[4] + "（可能改到一半 " + counts[8] + "）／讓對方往下走 " + counts[12] + "／等過鎖後照舊寫回 " + counts[13] + "／例外 " + counts[5] + "／核心放棄的操作 " + counts[11] + "，靠期限醒來 " + lateWakes
@@ -91,6 +92,7 @@ class PluginGateSimulationTest {
             totals.seedsWithHandoff += handoff ? 1 : 0;
             totals.lent += world.lent.get();
             totals.reused += world.reused.get();
+            totals.readsAll += world.readsAll.get();
             totals.nested += world.nestedCalls.get();
             totals.awaited += world.awaited.get();
             totals.awaitedKept += world.awaitedKept.get();
@@ -123,6 +125,7 @@ class PluginGateSimulationTest {
             assertEquals(0, totals.lateWakes, "沒有鎖時，每次等待都應該由歸還的人喚醒");
         }
         assertTrue(totals.reused > seeds, "幾乎沒有測到：" + totals.reused);
+        assertTrue(totals.readsAll > seeds, "幾乎沒有讀取整個伺服器：" + totals.readsAll);
         assertTrue(totals.nested > seeds, "幾乎沒有換到另一個外掛：" + totals.nested);
     }
 

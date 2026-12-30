@@ -324,6 +324,46 @@ class PluginGateTest {
         assertFree();
     }
 
+    /** 等著執行外掛的人停在可以存取的地方；做到一半、卡在鎖上的人不是，要碰到那個區域時才讓他先走。 */
+    @Test
+    void 沒有人停在做到一半的地方時才能讀取整個伺服器() throws Exception {
+        final ReentrantLock lock = new ReentrantLock();
+        gate.beginRegion("甲");
+        gate.enter("甲外掛");
+        assertFalse(gate.reachesEveryone(), "還沒有停住別人");
+        final Task queued = start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("乙外掛");
+            gate.exit();
+            gate.endRegion();
+        });
+        untilState("乙", "QUEUED");
+        gate.touchForeign(null);
+        assertTrue(gate.reachesEveryone());
+        gate.exit();
+        gate.endRegion();
+        queued.join();
+
+        lock.lock();
+        gate.beginRegion("甲");
+        gate.enter("甲外掛");
+        final Task stuck = start("丙", () -> {
+            gate.beginRegion("丙");
+            lock.lock();
+            lock.unlock();
+            gate.endRegion();
+        });
+        until(lock::hasQueuedThreads);
+        gate.touchForeign(null);
+        assertTrue(gate.isExclusive());
+        assertFalse(gate.reachesEveryone(), "丙做到一半");
+        lock.unlock();
+        gate.exit();
+        gate.endRegion();
+        stuck.join();
+        assertFree();
+    }
+
     /** 只用 mayAccess 也算存取過：宣告過一個區域之後，核心可能直接走到另一個區域。 */
     @Test
     void onlyRegionsThatWereReallyAccessedFollow() throws Exception {

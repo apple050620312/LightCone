@@ -642,6 +642,20 @@ public final class PluginGate<R> {
         return since == era && !closed;
     }
 
+    /**
+     * 目前執行緒持有獨占，而且其他人都停在可以讓別人存取的地方。到 {@link #era} 改變之前，讀取哪個區域都不必再用
+     * {@link #touchForeign} 逐一確認。要移動或移除對象時仍然要，對方才會知道自己的區域被碰過。
+     */
+    public boolean reachesEveryone() {
+        Slot<R> me = slots.get();
+        lock(me);
+        try {
+            return exclusive == me && unfinished(me) == null && lenderAbroad(me) == null;
+        } finally {
+            unlock();
+        }
+    }
+
     /** 目前執行緒持有權杖期間，因為自己卡在鎖上而讓別人前進過幾次。只用來比較前後是否相同。 */
     public int overtakes() {
         return slots.get().overtakes;

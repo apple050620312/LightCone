@@ -69,6 +69,8 @@ abstract class SimulatedThreads implements ThreadControl {
         /** 每一層外掛呼叫各一個：進入時的 {@link #confirmedEra}，以及是不是用 enterNested 進入的。 */
         final java.util.ArrayDeque<Entered> entered = new java.util.ArrayDeque<>();
         final Set<SimulatedWorld.Region> confirmed = new java.util.HashSet<>();
+        /** 和 {@link #confirmedEra} 相同時，這段獨占裡讀取哪裡都不必再確認。 */
+        long readsAll = -1L;
         /** 進入最外層外掛程式碼時的全域次數與鎖循環次數。 */
         long entryMark;
         long lockMark;

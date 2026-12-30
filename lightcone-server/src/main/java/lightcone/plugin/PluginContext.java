@@ -84,6 +84,8 @@ public final class PluginContext {
     long confirmedEra;
     /** 那之後確認過的區域，記的都是這個號碼。 */
     long ticket;
+    /** 和 {@link #ticket} 相同時，不必逐一確認區域就可以讀取整個伺服器；見 {@link RegionAccess#claimShared}。 */
+    long readsAll = -1L;
     /** 為了在沒有區域的位置建立區域而加的工作參照。 */
     final List<Reference> references = new ArrayList<>();
 

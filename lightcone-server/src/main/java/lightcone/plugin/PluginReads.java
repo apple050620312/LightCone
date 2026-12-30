@@ -33,15 +33,15 @@ public final class PluginReads {
     /**
      * 實體所在的區域先前已經停住。停放中的實體例外：它要先回到區域的名單上。
      *
-     * <p>外掛每讀一次實體都會問，所以確認過的結果記在實體上，不必每次都從座標找區域。停住期間只有目前的執行緒會移動它，
-     * 而換區塊和換世界都會把紀錄歸零。
+     * <p>外掛每讀一次實體都會問，所以通常在停住其他區域時就一次確認完。當時有人停在做到一半的地方時才逐一確認，結果記在
+     * 實體上，不必每次都從座標找區域：停住期間只有目前的執行緒會移動它，而換區塊和換世界都會把紀錄歸零。
      */
     static boolean isHeld(final Entity entity) {
         final PluginContext context = PluginContext.current();
         if (entity.lightcone$parked || !RegionAccess.isStopped(context)) {
             return false;
         }
-        if (entity.lightcone$held == context.ticket) {
+        if (context.readsAll == context.ticket || entity.lightcone$held == context.ticket) {
             return true;
         }
         final ChunkPos pos = entity.chunkPosition();

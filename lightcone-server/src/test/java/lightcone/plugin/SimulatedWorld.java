@@ -133,6 +133,8 @@ final class SimulatedWorld {
     final AtomicLong lent = new AtomicLong();
     /** 靠先前確認過的答案直接存取的次數。 */
     final AtomicLong reused = new AtomicLong();
+    /** 不逐一確認就讀取整個伺服器的次數。 */
+    final AtomicLong readsAll = new AtomicLong();
     final AtomicLong nestedCalls = new AtomicLong();
     /** 其中權杖在別人手上而短暫等待，以及等到的次數。 */
     final AtomicLong awaited = new AtomicLong();
@@ -597,11 +599,36 @@ final class SimulatedWorld {
         if (target == null || !gate.isExclusive()) {
             return;
         }
+        renew(me, era);
+        me.confirmed.add(target);
+    }
+
+    private static void renew(SimThread me, long era) {
         if (me.confirmedEra != era) {
             me.confirmedEra = era;
             me.confirmed.clear();
         }
-        me.confirmed.add(target);
+    }
+
+    /** 和 RegionAccess 相同：剛停住其他人時沒有人做到一半的話，這段獨占裡讀取哪裡都不必再確認。 */
+    private void rememberAll(SimThread me) {
+        long era = gate.era();
+        if (gate.reachesEveryone()) {
+            renew(me, era);
+            me.readsAll = era;
+        }
+    }
+
+    /** 外掛從清單讀得到的所有內容。 */
+    private long everything() {
+        long all = 1L;
+        for (Drop d : drops) {
+            all = ((all * 31L + d.count) * 31L + d.section) * 31L + (d.removed ? 1 : 0);
+        }
+        for (Player p : online) {
+            all = (all * 31L + p.items) * 31L + p.section;
+        }
+        return all;
     }
 
     /** 這段獨占還沒有變的話，裡面確認過的每個區域都要還能存取。 */
@@ -612,6 +639,14 @@ final class SimulatedWorld {
                 if (!gate.isSettled(target)) {
                     throw threads.fail("版本號：" + me + " 以為 " + target + " 還可以存取");
                 }
+            }
+            if (me.readsAll == me.confirmedEra) {
+                long before = everything();
+                threads.step();
+                if (before != everything() && gate.isUnchanged(me.confirmedEra)) {
+                    throw threads.fail("前後不一致：" + me + " 以為可以讀取整個伺服器，內容卻變了");
+                }
+                readsAll.incrementAndGet();
             }
         }
     }
@@ -916,6 +951,7 @@ final class SimulatedWorld {
         boolean listed = r.nextBoolean();
         if (listed) {
             gated(gate::touchGlobal);
+            rememberAll(current());
         }
         Object[] now = drops.toArray();
         if (now.length == 0) {

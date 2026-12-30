@@ -224,6 +224,7 @@ public final class RegionAccess {
             final PluginContext context = PluginContext.current();
             if (context.areaLocks == 0 && !isStopped(context)) {
                 touch(context, null);
+                confirmReads(context);
             }
         }
     }
@@ -526,27 +527,51 @@ public final class RegionAccess {
     }
 
     /**
-     * 該位置的區域先前已經停住、確認過可以讀寫，而且到現在都沒有人前進過。這時不必再取得一次：讀取整個世界的清單時，每個實體都要問一遍。
+     * 該位置先前已經停住、確認過可以讀取，而且到現在都沒有人前進過。這時不必再取得一次：讀取整個世界的清單時，每個實體都要問一遍。
      * 取得過的區域到工作單位結束前都不會消失，也不會少掉位置。
      */
     static boolean isConfirmed(final PluginContext context, final ServerLevel world, final int chunkX, final int chunkZ) {
         if (!isStopped(context)) {
             return false;
         }
+        if (context.readsAll == context.ticket) {
+            return true;
+        }
         final ThreadedRegion<TickRegionData, TickRegionSectionData> region = world.regioniser.getRegionAtUnsynchronised(chunkX, chunkZ);
         return region != null && region.lightcone$ticket == context.ticket;
     }
 
+    /**
+     * 剛停住其他區域時呼叫。沒有人停在做到一半的地方時，之後讀取哪裡都可以，不必逐一從座標找區域：外掛常常會把整個世界的實體
+     * 都讀一遍。
+     *
+     * <p>外掛改實體的自訂資料與共用的物品欄時也只經過這裡，因為那些不會移動對象，等過的人本來就會重新確認。會移動、移除對象或改變
+     * 方塊的，仍然要取得那個區域。
+     */
+    private static void confirmReads(final PluginContext context) {
+        final long era = PluginCalls.GATE.era();
+        if (PluginCalls.GATE.reachesEveryone() && renew(context, era)) {
+            context.readsAll = context.ticket;
+        }
+    }
+
     /** @param era 開始確認之前的 {@link PluginGate#era} */
     private static void confirm(final PluginContext context, final ThreadedRegion<TickRegionData, TickRegionSectionData> region, final long era) {
+        if (renew(context, era)) {
+            region.lightcone$ticket = context.ticket;
+        }
+    }
+
+    /** 從 {@code era} 到現在都由目前的執行緒獨占時，之後確認過的都記同一個號碼。 */
+    private static boolean renew(final PluginContext context, final long era) {
         if (era != PluginCalls.GATE.era() || !PluginCalls.GATE.isExclusive()) {
-            return;
+            return false;
         }
         if (context.confirmedEra != era) {
             context.confirmedEra = era;
             context.ticket = TICKETS.incrementAndGet();
         }
-        region.lightcone$ticket = context.ticket;
+        return true;
     }
 
     /**
