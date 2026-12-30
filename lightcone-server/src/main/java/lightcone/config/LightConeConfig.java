@@ -13,6 +13,7 @@ import java.util.stream.Collectors;
 import lightcone.compat.CanvasOptions;
 import lightcone.compat.CanvasSettings;
 import lightcone.cpu.CpuAffinity;
+import lightcone.memory.HeapAdvice;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -130,7 +131,7 @@ public final class LightConeConfig {
      * @param releaseRetiredTasks 實體消失後放掉排在它身上、不會再執行的工作
      * @param releaseClientBorders 玩家離開後，外掛給他看的世界邊界不再記著他
      */
-    public record Memory(boolean sharedAdvancements, boolean compactSections, boolean lazyRandomTickIndex, boolean skipUnreadRanges, boolean trackOfflinePlayers, boolean lazyContainers, boolean releaseRetiredTasks, boolean releaseClientBorders) {}
+    public record Memory(boolean sharedAdvancements, boolean compactSections, boolean lazyRandomTickIndex, boolean skipUnreadRanges, boolean trackOfflinePlayers, boolean lazyContainers, boolean releaseRetiredTasks, boolean releaseClientBorders, boolean heapAdvice) {}
 
     /**
      * 少做白工。每一項的結果都和原版相同。
@@ -142,7 +143,7 @@ public final class LightConeConfig {
      * @param harmlessBlocks 實體經過的方塊全部不會影響實體時，不逐格檢查
      * @param healthLookup 生物自己記住目前的生命值
      */
-    public record Performance(boolean mobCounts, boolean biomeLookup, boolean blockEffects, boolean textConversion, boolean harmlessBlocks, boolean healthLookup) {}
+    public record Performance(boolean mobCounts, boolean biomeLookup, boolean blockEffects, boolean textConversion, boolean harmlessBlocks, boolean healthLookup, boolean dataLookup) {}
 
     /**
      * 傳送。
@@ -401,7 +402,8 @@ public final class LightConeConfig {
             bool(yaml, "memory.track-offline-players", true, "記錄離線後仍留在記憶體裡的玩家，用 /lightcone offline 查看，可以找出沒有釋放玩家的外掛。只記名稱與時間，不會延長玩家物件留在記憶體的時間。"),
             bool(yaml, "memory.lazy-containers", true, "區塊載入時，箱子、木桶與界伏盒的物品先壓縮保留，第一次有人用到才解析，存檔內容不變。關閉時與 Folia 相同，載入時就解析。"),
             bool(yaml, "memory.release-retired-tasks", true, "實體消失後，外掛先前排在它身上的工作不會再執行，通知外掛之後就放掉。關閉時與 Folia 相同，外掛還留著這個實體時，工作也一起留在記憶體裡。"),
-            bool(yaml, "memory.release-client-borders", true, "外掛用 setWorldBorder 給玩家看的邊界，在玩家離開後不再記著他。關閉時與 Folia 相同，外掛一直使用同一個邊界時，離開的玩家會留在記憶體裡。")
+            bool(yaml, "memory.release-client-borders", true, "外掛用 setWorldBorder 給玩家看的邊界，在玩家離開後不再記著他。關閉時與 Folia 相同，外掛一直使用同一個邊界時，離開的玩家會留在記憶體裡。"),
+            bool(yaml, "memory.heap-advice", true, "使用 ZGC 而且 -Xms 小於 -Xmx 時，啟動時印一行提醒。只影響訊息。關閉時與 Folia 相同，不提醒。")
         );
         this.performance = new Performance(
             bool(yaml, "performance.mob-counts", true, "計算自然生成的數量時，只有可能有生成成本的種類才查所在的生態域，結果和原版相同。關閉時與 Folia 相同，每一隻都查。"),
@@ -409,7 +411,8 @@ public final class LightConeConfig {
             bool(yaml, "performance.block-effects", true, "實體碰到的方塊沒有任何效果時，不整理效果的清單，結果和原版相同。關閉時與 Folia 相同，每次都整理。"),
             bool(yaml, "performance.text-conversion", true, "外掛的文字（Adventure）和原版文字互相轉換時，純文字、顏色與粗體這類常見的內容直接對應，結果相同。關閉時與 Folia 相同，每次都先編碼成通用的格式再解讀一次。"),
             bool(yaml, "performance.harmless-blocks", true, "實體經過的方塊全部不會影響實體時，不再逐格檢查，結果和原版相同。火、壓力板、傳送門與液體這類方塊照常檢查。關閉時與 Folia 相同，每個實體每個 tick 都逐格檢查。"),
-            bool(yaml, "performance.health-lookup", true, "生物自己記住目前的生命值，判斷牠是否活著時直接看，結果和原版相同。關閉時與 Folia 相同，每次都從同步給玩家的資料裡查。")
+            bool(yaml, "performance.health-lookup", true, "生物自己記住目前的生命值，判斷牠是否活著時直接看，結果和原版相同。關閉時與 Folia 相同，每次都從同步給玩家的資料裡查。"),
+            bool(yaml, "performance.data-lookup", true, "外掛用 PersistentDataContainer 查實體、區塊或方塊上的資料時，沒有那個鍵就不必查整張表，結果和 Paper 相同。關閉時與 Folia 相同，每次都查。")
         );
         this.travel = new Travel(
             auto.read("travel.keep-open-screens", "玩家傳送到同一個世界的其他區域時，true 是開著的畫面、游標與合成格的物品都照原版保留；false 與 Folia 相同，傳送前一律關閉，不通知外掛與用戶端。auto 平常是 true；從 CanvasMC 換過來時照它的做法，傳送到還沒載入的遠處之前關閉，並通知外掛與用戶端。"),
@@ -623,6 +626,9 @@ public final class LightConeConfig {
         }
         instance = loaded;
         blockStateSnapshots = loaded.plugins.blockStateSnapshots();
+        if (loaded.memory.heapAdvice()) {
+            HeapAdvice.announce();
+        }
     }
 
     /** @return 記號的內容；這個核心還沒有在這裡執行過時是 null */

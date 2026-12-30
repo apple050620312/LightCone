@@ -294,6 +294,8 @@ After an entity moves, vanilla walks along its path and checks every block it to
 
 Within one tick, the server checks many times whether a mob is alive, and each check looks up its health in the data that is synchronised to players. Now the health is also stored on the mob itself whenever it changes, and the checks read it there (`performance.health-lookup`). With 5,000 mobs in one place, each tick takes about 1 to 3% less time.
 
+Plugins often use custom data to recognise their own entities, so they keep asking whether an entity has a certain key, and the answer is usually no. Each set of data now has a 64-bit number that records which keys could be present. If the bit for a key is 0, the key is certainly not there, so there is no need to build its full name and look it up (`performance.data-lookup`). Bits are only ever added, so none is lost when a plugin writes from several threads. Once a plugin has been given the whole map, every query does the lookup again. In tests with many plugins, TPS rose by about 1 to 3% on three machines.
+
 The results are the same as with these settings turned off, with one exception: a mob that stops acting because no player is nearby may keep using an earlier line-of-sight result. The five settings under `entities` and `parallel.pathfinding` can be turned off separately.
 
 In a test with a flat world and one player, with everything turned on compared with everything turned off on the same build, each tick took about 30% less time with 2,000 mobs and about 34 to 37% less with 5,000. Most of the gain comes from doing less repeated work, not from using several cores. With 5,000 mobs a tick still takes about 90 to 170 milliseconds, depending on the machine and how busy it is, which is too slow for 20 TPS.

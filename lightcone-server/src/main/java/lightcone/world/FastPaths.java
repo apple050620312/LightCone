@@ -17,5 +17,8 @@ public final class FastPaths {
     /** 生物自己記住目前的生命值，不必每次都從同步資料查。 */
     public static final boolean HEALTH_LOOKUP = LightConeConfig.get().performance.healthLookup();
 
+    /** 外掛存在實體、區塊等物件上的資料，沒有的鍵不必查表。 */
+    public static final boolean DATA_LOOKUP = LightConeConfig.get().performance.dataLookup();
+
     private FastPaths() {}
 }
