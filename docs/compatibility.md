@@ -90,36 +90,36 @@ If you may want to switch back, note that CanvasMC stores an extra field in ever
 
 You can keep the same server folder here too: just replace the jar. Stop the server and make a backup first.
 
-- On the first start, if `paper-global.yml` has a `threaded-regions` section, LightCone takes it that the server ran Folia before and writes `events.native-plugins: false`. It also leaves a file named `.lightcone` next to the configuration file, so that it does not check again if you delete the configuration to have it created anew. Please keep it. Plugins that declare support for region threads then do not receive events such as teleports, world changes and respawns, the same as before. Plugins written for Folia often check by themselves whether a player has changed worlds, and would handle the same change twice if they also received the event. In our tests, one plugin that keeps a separate inventory for each world lost items that way.
+- On the first start, if `paper-global.yml` has a `threaded-regions` section, LightCone takes it that the server ran Folia before and writes `events.native-plugins: false`. It also leaves a file named `.lightcone` next to the configuration file, so that it does not check again if you delete the configuration to have it created anew. Please keep it. Plugins that declare support for region threads then do not receive events such as teleports, world changes and respawns, the same as before. Plugins written for Folia often check by themselves whether a player has changed worlds, and would handle the same change twice if they also received the event. In our tests, one plugin that keeps a separate inventory for each world (Worlds Inventories Folia) lost items that way, and it does the same on Paper.
 - Plugins that also support Paper can do more when they receive these events. Once you know that your plugins cope with them, you can set this to `true`.
 - A new server, or one that ran Paper before, sends these events by default. If you install plugins written for Folia there, we recommend `false`.
 - Everything else that differs from Folia is on as usual. See [Configuration](configuration.md) to turn off a part of it.
 
-## Basic actions with 502 public plugins
+## Basic actions with 497 public plugins
 
-The actions compared line by line are logging in, running commands, breaking and placing blocks, using chests and hoppers, fighting, teleporting, entering the Nether, and dying and respawning.
+The actions compared line by line are logging in, running commands, breaking and placing blocks, using chests and hoppers, fighting, teleporting, entering the Nether, and dying and respawning. These are the results of build 94. Plugins that open their own port or need an outside service are not included.
 
 | Result | Plugins |
 | --- | ---: |
-| Exactly the same as on Paper | 431 |
-| Different for reasons unrelated to compatibility, such as random results, messages arriving earlier or later, or a displayed time | 42 |
-| Kicks test players that have not logged in or lack a client mod, so not really tested | 5 |
-| Confirmed problem on our side, fixed now | 1 |
-| No result to compare | 2 |
+| Exactly the same as on Paper | 444 |
+| Different for reasons unrelated to compatibility, such as random results, messages arriving earlier or later, or a displayed time | 27 |
+| Kicks test players that have not logged in or lack a client mod, so not really tested | 4 |
+| Did not finish on Paper, so nothing to compare | 1 |
 | Not enabled by Paper in our test environment | 21 |
 
-- The fixed one is Level = Border, which could not hurt players in other regions.
-- Of the two with no result, one did not finish, and the other (VzBackpack) does not understand the version string of our test environment. It can be enabled with the release jar.
+- This is higher than the number we published before (431 of 479), partly because the test tool now waits more accurately. Not all of it is an improvement in the server.
+- An earlier round found that Level = Border could not hurt players in other regions. That is fixed.
 
 ## 174 plugins that affect gameplay
 
-We ran commands and clicked through menus automatically, twice on LightCone and twice on Paper. There was a limit per plugin, so not every command and menu was covered.
+We ran commands and clicked through menus automatically, twice on LightCone build 94 and twice on Paper. There was a limit per plugin, so not every command and menu was covered.
 
-- 168 of them gave complete results; for 145 of these, the test actually reached a command or a menu.
-- There were no crashes and no lost or duplicated items in the whole set.
-- 115 of the 168 matched Paper exactly. The other 53 were checked one by one: 32 differ because of timing, randomness or ordering, 8 matched Paper when run again, 11 are differences by design, and 2 were problems on our side that are fixed now: PvPManager could fail to save player data when the server stopped, and IridiumSkyblock created islands much more slowly than on Paper.
+- 168 of them gave complete results; for 148 of these, the test actually reached a command or a menu.
+- There were no crashes in the whole set.
+- 120 of the 168 matched Paper exactly. We went through the logs of the other 48: 40 appear to differ because of timing, randomness or ordering, 7 are differences by design, and 1 was a problem on our side that is fixed in build 95: IridiumSkyblock was refused when it read blocks on its own thread, so it could not set the biome of a new island.
+- An earlier round found two problems, both fixed: PvPManager could fail to save player data when the server stopped, and IridiumSkyblock created islands much more slowly than on Paper.
 
-An example of a difference by design: `max-tnt-per-tick` is counted separately in each region, as on Folia, while Paper shares one limit across the whole world. Three of the 11, WorldEdit, Towny and SellGUI, differed because they recognised this as a Folia-based server. They now [queue by default](#plugins-that-queue-automatically) and match Paper.
+An example of a difference by design: `max-tnt-per-tick` is counted separately in each region, as on Folia, while Paper shares one limit across the whole world. WorldEdit, Towny and SellGUI used to differ because they recognised this as a Folia-based server. They now [queue by default](#plugins-that-queue-automatically) and match Paper.
 
 ## 14 large gameplay plugins
 
@@ -175,6 +175,7 @@ The cost is that other regions wait while these plugins work. When WorldEdit cha
 - **Many heavy plugins still make the server lag.** With 48 simulated players and 41 plugins it runs at 11.3 TPS, compared with 3.2 on Paper. When a plugin queues too many synchronous tasks at once, they are done in batches and only that plugin falls behind. A single long task cannot be split, so every region waits for it. See [Benchmarks](benchmarks.md#with-many-heavy-plugins) for the numbers.
 - The busier the queued plugins are, the longer the other regions wait and the less several cores help. See [design, section 8.6](design.md#86-cost).
 - LightCone already does what Folia For All and UniversalFolia do, so you can remove them. Leaving Folia For All in place does not stop the server.
+- When a plugin that supports region threads creates a world for the first time while someone else is creating one, the later one can fail with a message that the world cannot be created now (`現在不能建立世界` in the console). No world is created, and running it again works. We saw this with MoreFoWorld, a plugin written for Folia.
 - A plugin that replaces the server's plugin manager with another class crashes the JVM. The same happens on CanvasMC.
 
 [Section 11.2 of the design](design.md#112-what-plugins-need-to-watch-out-for) lists the differences plugin developers should know about.

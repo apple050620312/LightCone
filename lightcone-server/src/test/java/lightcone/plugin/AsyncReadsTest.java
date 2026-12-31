@@ -13,14 +13,20 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.function.IntFunction;
 import java.util.function.Supplier;
 import lightcone.config.LightConeConfig;
+import lightcone.config.TestWorlds;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
+import org.bukkit.block.BlockFace;
+import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.entity.HandleProbe;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginDescriptionFile;
@@ -32,7 +38,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /** 排隊的外掛在自己的執行緒上可以略過哪些擁有權檢查。 */
-class AsyncReadsTest {
+public class AsyncReadsTest {
 
     /** 由外掛的載入器重新載入，堆疊上才是外掛的類別。 */
     public static final class GetsHandle implements Callable<Boolean> {
@@ -68,6 +74,38 @@ class AsyncReadsTest {
         @Override
         public Boolean call() {
             return HandleProbe.kick();
+        }
+    }
+
+    /** 呼叫真正的方塊 API。世界是空殼，通過檢查之後才會因為缺少內容而失敗。 */
+    private static boolean passes(final Runnable read) {
+        try {
+            read.run();
+        } catch (final RuntimeException ex) {
+            // 空殼的世界沒有名稱，被拒絕時在組出錯誤訊息的途中就會失敗
+            return Arrays.stream(ex.getStackTrace()).noneMatch(frame -> frame.getClassName().equals(TickThread.class.getName()));
+        }
+        return true;
+    }
+
+    public static boolean read(final int method) {
+        final CraftBlock block = CraftBlock.at(TestWorlds.world(), BlockPos.ZERO);
+        return passes(switch (method) {
+            case 0 -> block::getBlockState;
+            case 1 -> block::getBiome;
+            case 2 -> block::getComputedBiome;
+            case 3 -> () -> block.setBiome(null);
+            case 4 -> () -> block.getBlockPower(BlockFace.SELF);
+            case 5 -> () -> block.isBlockFaceIndirectlyPowered(BlockFace.UP);
+            case 6 -> () -> block.canPlace(null);
+            default -> throw new IllegalArgumentException();
+        });
+    }
+
+    public static final class ReadsBlock implements IntFunction<Callable<Boolean>> {
+        @Override
+        public Callable<Boolean> apply(final int method) {
+            return () -> read(method);
         }
     }
 
@@ -189,6 +227,17 @@ class AsyncReadsTest {
     @Test
     void queuedPluginGetsHandleOnItsOwnThread() throws Exception {
         assertTrue(onOwnThread(new PluginLoader("AsyncQueued").load(GetsHandle.class)));
+    }
+
+    /** 每個方法都用新的執行緒：確認過一次之後會直接放行一陣子，看不出是哪一個方法被擋下。 */
+    @Test
+    void queuedPluginReadsBlocksOnItsOwnThread() throws Exception {
+        final IntFunction<Callable<Boolean>> queued = new PluginLoader("AsyncQueued").load(ReadsBlock.class);
+        final IntFunction<Callable<Boolean>> supported = new PluginLoader("AsyncNative").load(ReadsBlock.class);
+        for (int method = 0; method < 7; ++method) {
+            assertFalse(onOwnThread(supported.apply(method)), "標示支援的外掛，方法 " + method);
+            assertTrue(onOwnThread(queued.apply(method)), "排隊的外掛，方法 " + method);
+        }
     }
 
     /** 區域執行緒碰到別的區域的實體時要取得獨占，不可以在這裡放行。 */

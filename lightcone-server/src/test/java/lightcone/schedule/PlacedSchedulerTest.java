@@ -256,7 +256,10 @@ final class PlacedSchedulerTest {
         light.during = () -> {
             if (Thread.currentThread().getName().equals("t0") && blocked.compareAndSet(false, true)) {
                 final int before = heavy.ticks.get();
-                LockSupport.parkNanos(1_000L * MILLI);
+                // 排程器可能剛好送來喚醒，只呼叫一次會馬上結束
+                for (final long until = System.nanoTime() + 1_000L * MILLI; until - System.nanoTime() > 0L; ) {
+                    LockSupport.parkNanos(until - System.nanoTime());
+                }
                 during.set(heavy.ticks.get() - before);
             }
         };

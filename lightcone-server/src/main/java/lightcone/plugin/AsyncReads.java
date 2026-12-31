@@ -6,6 +6,7 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import lightcone.config.LightConeConfig;
+import lightcone.region.IdleChunks;
 import net.minecraft.world.entity.Entity;
 import org.bukkit.plugin.Plugin;
 
@@ -45,9 +46,9 @@ public final class AsyncReads {
         "lightcone.region.OwnedQueries", Set.of("ensureSearchable", "mustClip", "mustSkip"),
         "net.minecraft.world.entity.projectile.Projectile", Set.of("getOwnerRaw"));
 
-    /** 檢查本身所在的類別，下一層才是要求檢查的方法。 */
+    /** 檢查本身所在的類別，下一層才是要求檢查的方法。包裝檢查的類別也要列進來，否則經過它的檢查全部會被拒絕。 */
     private static final Set<String> CHECKERS = Set.of(
-        AsyncReads.class.getName(), "ca.spottedleaf.moonrise.common.util.TickThread", "io.papermc.paper.threadedregions.RegionizedServer");
+        AsyncReads.class.getName(), IdleChunks.class.getName(), "ca.spottedleaf.moonrise.common.util.TickThread", "io.papermc.paper.threadedregions.RegionizedServer");
 
     /** 外掛可能把方法參照直接交給執行緒池，那時堆疊上只剩下隱藏的類別屬於外掛。 */
     private static final StackWalker STACK = StackWalker.getInstance(
