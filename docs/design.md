@@ -453,9 +453,12 @@ In order of importance: the synchronous scheduler, synchronous teleports, scoreb
 
 - They can read and change entities, read blocks, chunks and worlds, and change biomes, the weather, clocks and force-loaded chunks. As on Paper, they may read something that is half changed, and their changes and the server's may overwrite each other.
 - Operations that fire a synchronous event, adding and removing entities, teleports, mounting and dismounting, opening or closing screens and kicking players all throw an exception. The check always comes before the first change, so nothing is left half done.
+- Game events sent with `World.sendGameEvent` run in the region that owns the position, because only that region can reach the sculk sensors nearby.
 - What is allowed depends on which check failed. Only checks known not to need a current region are on the list; everything else is refused.
 - On Paper, changing the attributes of a mob too often in this way stops the server. Here the background thread changes a copy and swaps it in when it is finished, and the region that owns the mob sends the changed attributes to players.
 - Plugins marked as supporting region threading still follow the rules of Folia, except in two cases: asynchronous tasks they schedule through `BukkitScheduler`, and code of theirs that an asynchronous task of a queued plugin calls.
+
+A test plugin called 3,850 API methods one by one from background threads, and the results were compared with Paper. Apart from changing blocks and the operations listed above, it found no other method that works on Paper but fails or hangs here. Each method was tried with one set of arguments, and 120 methods were not tested for lack of suitable arguments.
 
 With `plugins.async-access` turned off, all of these calls throw an exception, as on Folia.
 

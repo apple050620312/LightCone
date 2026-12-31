@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 21:49:38 +0800
+Subject: [PATCH] Match Paper for game events and teleports off the main thread
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+排隊的外掛在自己的執行緒上呼叫 World.sendGameEvent 時，Folia 的檢查會丟出例外，Paper 則會送出。現在排到那個位置所屬的
+區域執行，附近的伏聆振測器才收得到。
+
+同步傳送原本一律丟出 UnsupportedOperationException。現在實體已經移除或玩家已經離線時回傳 false，其他情況丟出
+IllegalStateException，都和 Paper 相同。plugins.async-access 關閉時照 Folia 的做法。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+index e28db07c5e57150e71bc57d67fc3ff946af52874..90b502f91167d8a915b5a1929bdde5ce9c84988b 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+@@ -1988,6 +1988,21 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+ 
+     @Override
+     public void sendGameEvent(Entity sourceEntity, org.bukkit.GameEvent gameEvent, Vector position) {
++        // LightCone start - 一般外掛在自己的執行緒上觸發：只有那個位置所屬的區域找得到附近的伏聆振測器，所以排到那裡執行
++        if (lightcone.plugin.AsyncReads.isQueuedCaller()) {
++            final net.minecraft.world.entity.Entity source = sourceEntity != null ? ((CraftEntity) sourceEntity).getHandleRaw() : null;
++            final net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent> event = net.minecraft.core.registries.BuiltInRegistries.GAME_EVENT.get(org.bukkit.craftbukkit.util.CraftNamespacedKey.toMinecraft(gameEvent.getKey())).orElseThrow();
++            final BlockPos pos = org.bukkit.craftbukkit.util.CraftVector.toBlockPos(position);
++            io.papermc.paper.threadedregions.RegionizedServer.getInstance().taskQueue.queueChunkTask(this.world, pos.getX() >> 4, pos.getZ() >> 4, () -> {
++                try {
++                    this.world.gameEvent(source, event, pos);
++                } catch (final Throwable t) {
++                    if (!lightcone.region.NotOwnedException.skip("外掛在背景觸發的遊戲事件", this.world, pos, t)) throw t;
++                }
++            });
++            return;
++        }
++        // LightCone end - 一般外掛在自己的執行緒上觸發
+         // Folia start - region threading
+         if (sourceEntity != null && !Bukkit.isOwnedByCurrentRegion(sourceEntity)) {
+             throw new IllegalStateException("Cannot send game event asynchronously");
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+index def7f02ac532da251d3d100acf3cce48b356469a..010f5992f76fc45a7605f53d5bcbdfc4199cf180 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+@@ -372,6 +372,14 @@ public abstract class CraftEntity implements org.bukkit.entity.Entity {
+     protected boolean teleport0(Location location, TeleportCause cause, TeleportFlag... flags) {
+         // Folia start - region threading
+         if (!lightcone.plugin.PluginContext.inPluginCode()) { // LightCone - 排隊執行的外掛可以同步傳送
++            // LightCone start - 一般外掛在自己的執行緒上傳送，結果和 Paper 相同
++            if (lightcone.plugin.AsyncReads.isQueuedCaller()) {
++                if (!this.getHandleRaw().isAlive() || !this.getHandleRaw().valid) {
++                    return false;
++                }
++                lightcone.plugin.AsyncReads.denyAsync("entity teleport");
++            }
++            // LightCone end - 一般外掛在自己的執行緒上傳送
+             throw new UnsupportedOperationException("Must use teleportAsync while in region threading");
+         }
+         // Folia end - region threading
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
+index 6f64f10b5ed30ce6da9c30ea72b7ff362e3466d5..8221c918e154849fe9db9209564884bcdbd286ce 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
+@@ -1354,6 +1354,14 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+     protected boolean teleport0(Location location, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause, io.papermc.paper.entity.TeleportFlag... flags) {
+         // Folia start - region threading
+         if (!lightcone.plugin.PluginContext.inPluginCode()) { // LightCone - 排隊執行的外掛可以同步傳送
++            // LightCone start - 一般外掛在自己的執行緒上傳送，結果和 Paper 相同
++            if (lightcone.plugin.AsyncReads.isQueuedCaller()) {
++                if (((ServerPlayer) this.getHandleRaw()).connection == null || this.getHandleRaw().isRemoved() || !this.getHandleRaw().isAlive()) {
++                    return false;
++                }
++                lightcone.plugin.AsyncReads.denyAsync("entity teleport");
++            }
++            // LightCone end - 一般外掛在自己的執行緒上傳送
+             throw new UnsupportedOperationException("Must use teleportAsync while in region threading");
+         }
+         // Folia end - region threading
