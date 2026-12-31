@@ -172,7 +172,7 @@ The cost is that other regions wait while these plugins work. When WorldEdit cha
 
 ## Known problems
 
-- **Many heavy plugins still make the server lag.** With 48 simulated players and 41 plugins it runs at 11.3 TPS, compared with 3.2 on Paper. When a plugin queues too many synchronous tasks at once, they are done in batches and only that plugin falls behind. A single long task cannot be split, so every region waits for it. See [Benchmarks](benchmarks.md#with-many-heavy-plugins) for the numbers.
+- **Many heavy plugins still make the server lag.** With 48 simulated players and 41 plugins it runs at 17.1 TPS, compared with 4.5 on Paper. When a plugin queues too many synchronous tasks at once, they are done in batches and only that plugin falls behind. A single long task cannot be split, so every region waits for it. See [Benchmarks](benchmarks.md#with-many-heavy-plugins) for the numbers.
 - The busier the queued plugins are, the longer the other regions wait and the less several cores help. See [design, section 8.6](design.md#86-cost).
 - LightCone already does what Folia For All and UniversalFolia do, so you can remove them. Leaving Folia For All in place does not stop the server.
 - When a plugin that supports region threads creates a world for the first time while someone else is creating one, the later one can fail with a message that the world cannot be created now (`現在不能建立世界` in the console). No world is created, and running it again works. We saw this with MoreFoWorld, a plugin written for Folia.
