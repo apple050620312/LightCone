@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 10:20:35 +0800
+Subject: [PATCH] Always clean up dead mobs in the scoreboard
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+關閉隊伍效果時，死掉的生物仍然從隊伍與分數移除。外掛和指令仍可以把生物加進去，不清理會一直留在存檔裡。
+
+設定說明補上執行函式的指令需要 commands.extra-commands，以及邊緣重試只在兩個區域正要合併時才會發生。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 60028a293e062b0e4baf36bc84dc9014bf4930ee..d48082e7ae121b9a2a4f228500733ed184ce86f2 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -3383,7 +3383,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+                 ServerLevel.this.getWaypointManager().untrackWaypoint(waypoint);
+             }
+ 
+-            if (lightcone.entity.EntitySwitches.teamEffects) ServerLevel.this.getScoreboard().entityRemoved(entity); // LightCone - 計分板可以跨區域更新
++            ServerLevel.this.getScoreboard().entityRemoved(entity); // LightCone - 計分板可以跨區域更新；關閉隊伍效果時也要清理，否則死掉的生物會一直留在存檔裡
+         }
+ 
+         @Override

@@ -1,15 +1,25 @@
 package lightcone.event;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
+import io.papermc.paper.entity.TeleportFlag;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Set;
+import lightcone.config.LightConeConfig;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Relative;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class TravelFlagsTest {
+
+    @TempDir
+    private Path dir;
 
     private static final long[] FLAGS = {
         Entity.TELEPORT_FLAG_LOAD_CHUNK, Entity.TELEPORT_FLAG_TELEPORT_PASSENGERS, Entity.TELEPORT_FLAG_UNMOUNT,
@@ -47,5 +57,19 @@ class TravelFlagsTest {
         }
         assertEquals(TravelEvents.keepVelocity(Relative.ALL), used);
         assertEquals(0L, TravelEvents.keepVelocity(Set.of()));
+    }
+
+    @Test
+    void 關閉保留速度時去掉相對的旗標但留下其他的() throws IOException {
+        final TeleportFlag[] flags = {TeleportFlag.Relative.VELOCITY_X, TeleportFlag.EntityState.RETAIN_PASSENGERS, TeleportFlag.Relative.VELOCITY_ROTATION};
+        assertArrayEquals(flags, TravelEvents.allowed(flags));
+        assertNotEquals(0L, TravelEvents.keepVelocity(TravelEvents.relatives(TravelEvents.allowed(flags))));
+        LightConeConfig.load(Files.writeString(this.dir.resolve("lightcone.yml"), "travel:\n  keep-velocity: false\n"));
+        try {
+            assertArrayEquals(new TeleportFlag[] {TeleportFlag.EntityState.RETAIN_PASSENGERS}, TravelEvents.allowed(flags));
+            assertEquals(Set.of(), TravelEvents.relatives(TravelEvents.allowed(flags)));
+        } finally {
+            LightConeConfig.load(this.dir.resolve("defaults.yml"));
+        }
     }
 }

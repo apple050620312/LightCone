@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:17:42 +0800
+Subject: [PATCH] Add a switch for keeping the tick order
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+區域合併或分開後，實體、方塊實體與紅石火把的紀錄照原本的先後排列，Folia 則是直接接在後面，原本沒有辦法關閉。
+加上可以分世界的 keep-tick-order，預設開啟。關閉時合併直接接在後面，分割照「全部實體」清單的順序，和 Folia 相同。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+index 37214760fcd55905201c730eb519f17a9ca41ac7..9387d6083caef45515d2c3d08eda7d53dc5e4e7b 100644
+--- a/io/papermc/paper/threadedregions/RegionizedWorldData.java
++++ b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+@@ -123,7 +123,12 @@ public final class RegionizedWorldData {
+             for (final Entity entity : from.loadedEntities) {
+                 into.loadedEntities.add(entity);
+             }
+-            into.entityTickList = lightcone.region.TickOrder.merge(into.entityTickList, from.entityTickList, (final Entity entity) -> entity.lightcone$tickOrder); // LightCone - 合併後維持執行順序
++            // LightCone start - 合併後維持執行順序
++            final boolean lightcone$keepOrder = from.world.lightcone$settings.keepTickOrder; // 關閉時和 Folia 相同，直接接在後面
++            into.entityTickList = lightcone$keepOrder
++                ? lightcone.region.TickOrder.merge(into.entityTickList, from.entityTickList, (final Entity entity) -> entity.lightcone$tickOrder)
++                : lightcone.region.TickOrder.append(into.entityTickList, from.entityTickList);
++            // LightCone end - 合併後維持執行順序
+             for (final Iterator<Mob> iterator = from.navigatingMobs.unsafeIterator(); iterator.hasNext();) {
+                 into.navigatingMobs.add(iterator.next());
+             }
+@@ -156,8 +161,13 @@ public final class RegionizedWorldData {
+                 }
+             } catch (final Throwable thrown) { lightcone.region.RegionBookkeeping.failed("合併", tileEntityWrapped, thrown); } } // LightCone - 合併與分割碰到錯誤時仍要做完
+             // LightCone start - 合併後維持執行順序
++            if (lightcone$keepOrder) {
+             lightcone.region.TickOrder.merge(into.pendingBlockEntityTickers, from.pendingBlockEntityTickers, TickingBlockEntity::lightcone$tickOrder);
+             lightcone.region.TickOrder.merge(into.blockEntityTickers, from.blockEntityTickers, TickingBlockEntity::lightcone$tickOrder);
++            } else {
++                into.pendingBlockEntityTickers.addAll(from.pendingBlockEntityTickers);
++                into.blockEntityTickers.addAll(from.blockEntityTickers);
++            }
+             // LightCone end - 合併後維持執行順序
+ 
+             // ticking chunks
+@@ -183,7 +193,8 @@ public final class RegionizedWorldData {
+                     info.offsetTime(fromRedstoneTimeOffset);
+                     //into.redstoneUpdateInfos.add(info); // LightCone - 過期的紀錄只從最前面移除，必須依時間排列
+                 }
+-                into.redstoneUpdateInfos = lightcone.region.TickOrder.merge(into.redstoneUpdateInfos, from.redstoneUpdateInfos, net.minecraft.world.level.block.RedstoneTorchBlock.Toggle::lightcone$time); // LightCone - 過期的紀錄只從最前面移除，必須依時間排列
++                if (!lightcone$keepOrder) into.redstoneUpdateInfos.addAll(from.redstoneUpdateInfos);
++                else into.redstoneUpdateInfos = lightcone.region.TickOrder.merge(into.redstoneUpdateInfos, from.redstoneUpdateInfos, net.minecraft.world.level.block.RedstoneTorchBlock.Toggle::lightcone$time); // LightCone - 過期的紀錄只從最前面移除，必須依時間排列
+             }
+             into.lightcone$spawnTimers.merge(from.lightcone$spawnTimers); // LightCone - 每個區域各自計時
+             // chunkHoldersToBroadcast
+@@ -229,7 +240,8 @@ public final class RegionizedWorldData {
+                 }
+                 // LightCone end - 座標不屬於所在區域的實體
+                 // Note: entityTickList is a subset of allEntities
+-                lightcone$owners.put(entity, into); // LightCone - 分割後維持執行順序，移到下方。allEntities 移除時會把最後一個搬到空位，順序不可靠
++                if (from.world.lightcone$settings.keepTickOrder) lightcone$owners.put(entity, into);
++                else if (from.entityTickList.contains(entity)) into.entityTickList.add(entity); // LightCone - 分割後維持執行順序，移到下方。allEntities 移除時會把最後一個搬到空位，順序不可靠
+                 // Note: loadedEntities is a subset of allEntities
+                 if (from.loadedEntities.contains(entity)) {
+                     into.loadedEntities.add(entity);
+@@ -244,7 +256,7 @@ public final class RegionizedWorldData {
+                 entity.getBukkitEntity().taskScheduler.registerTo(into.entitySchedulerTickList);
+             } catch (final Throwable thrown) { lightcone.region.RegionBookkeeping.failed("分割", entity, thrown); } } // LightCone - 合併與分割碰到錯誤時仍要做完
+             // LightCone start - 分割後維持執行順序
+-            for (final Iterator<Entity> iterator = from.entityTickList.unsafeIterator(); iterator.hasNext();) {
++            if (from.world.lightcone$settings.keepTickOrder) for (final Iterator<Entity> iterator = from.entityTickList.unsafeIterator(); iterator.hasNext();) {
+                 final Entity entity = iterator.next();
+                 final RegionizedWorldData into = lightcone$owners.get(entity);
+                 if (into != null) {

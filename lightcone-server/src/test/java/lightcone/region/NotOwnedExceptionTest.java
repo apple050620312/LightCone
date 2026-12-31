@@ -59,6 +59,9 @@ class NotOwnedExceptionTest {
             LightConeConfig.load(Files.writeString(dir.resolve("lightcone.yml"), "regions:\n  skip-failed-tasks: false\n"));
             assertFalse(NotOwnedException.skipTask("測試", null, null, thrown));
             assertEquals(0, recoveries(thrown));
+            assertFalse(NotOwnedException.skip("測試", null, null, thrown));
+            assertFalse(NotOwnedException.keep((net.minecraft.server.level.ServerLevel)null, null, thrown));
+            assertFalse(NotOwnedException.keepConnection(thrown, 1, "p"));
         } finally {
             LightConeConfig.load(dir.resolve("defaults.yml"));
         }

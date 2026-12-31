@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:08:26 +0800
+Subject: [PATCH] Add a switch for the plugin scoreboard API
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛的計分板 API 在 Folia 一律丟出 UnsupportedOperationException，這裡原本沒有辦法關閉。
+加上 plugins.scoreboard-api，預設開啟；關閉時在同樣的五個方法開頭丟出相同的例外，不經過任何檢查與等待。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/scoreboard/CraftScoreboard.java b/src/main/java/org/bukkit/craftbukkit/scoreboard/CraftScoreboard.java
+index 321437bb5295496406d5a18cbc5b25616424411d..aa431bf1424f7b64c50fe8ab14f394142922720c 100644
+--- a/src/main/java/org/bukkit/craftbukkit/scoreboard/CraftScoreboard.java
++++ b/src/main/java/org/bukkit/craftbukkit/scoreboard/CraftScoreboard.java
+@@ -32,6 +32,7 @@ public final class CraftScoreboard implements org.bukkit.scoreboard.Scoreboard {
+ 
+     @Override
+     public Objective registerNewObjective(String name, Criteria criteria, net.kyori.adventure.text.Component displayName, RenderType renderType) throws IllegalArgumentException {
++        lightcone.plugin.ScoreboardApi.check(); // LightCone - 可以關閉
+         if (displayName == null) {
+             displayName = net.kyori.adventure.text.Component.empty();
+         }
+@@ -181,6 +182,7 @@ public final class CraftScoreboard implements org.bukkit.scoreboard.Scoreboard {
+ 
+     @Override
+     public Team registerNewTeam(String name) {
++        lightcone.plugin.ScoreboardApi.check(); // LightCone - 可以關閉
+         Preconditions.checkArgument(name != null, "Team name cannot be null");
+         Preconditions.checkArgument(name.length() <= Short.MAX_VALUE, "Team name '%s' is longer than the limit of 32767 characters (%s)", name, name.length());
+         final Scoreboard board = this.getHandle(); synchronized (board) { // LightCone - 多個區域可能同時新增同名的項目
+@@ -210,6 +212,7 @@ public final class CraftScoreboard implements org.bukkit.scoreboard.Scoreboard {
+ 
+     @Override
+     public void clearSlot(DisplaySlot slot) {
++        lightcone.plugin.ScoreboardApi.check(); // LightCone - 可以關閉
+         Preconditions.checkArgument(slot != null, "Slot cannot be null");
+         this.getHandle().setDisplayObjective(CraftScoreboardTranslations.fromBukkitSlot(slot), null);
+     }
+diff --git a/src/main/java/org/bukkit/craftbukkit/scoreboard/CraftScoreboardManager.java b/src/main/java/org/bukkit/craftbukkit/scoreboard/CraftScoreboardManager.java
+index d59ae510bf87b647de53bf4f774b36b0e2b5637f..945120b69abfa759debde98d4bb9db874f1ecaab 100644
+--- a/src/main/java/org/bukkit/craftbukkit/scoreboard/CraftScoreboardManager.java
++++ b/src/main/java/org/bukkit/craftbukkit/scoreboard/CraftScoreboardManager.java
+@@ -36,6 +36,7 @@ public final class CraftScoreboardManager implements ScoreboardManager {
+ 
+     @Override
+     public CraftScoreboard getNewScoreboard() {
++        lightcone.plugin.ScoreboardApi.check(); // LightCone - 可以關閉
+         org.spigotmc.AsyncCatcher.catchOp("scoreboard creation"); // Spigot
+         CraftScoreboard scoreboard = new CraftScoreboard(new ServerScoreboard(this.server));
+         if (io.papermc.paper.configuration.GlobalConfiguration.get().scoreboards.trackPluginScoreboards) {
+@@ -56,6 +57,7 @@ public final class CraftScoreboardManager implements ScoreboardManager {
+     }
+ 
+     public void setPlayerBoard(CraftPlayer player, CraftScoreboard scoreboard) {
++        lightcone.plugin.ScoreboardApi.check(); // LightCone - 可以關閉
+         // LightCone start - 持有下面的鎖時不可以等待，先取得獨占與玩家所在的區域，之後才讀目前的計分板
+         lightcone.plugin.RegionAccess.claimShared();
+         final ServerPlayer serverPlayer = player.getHandle();

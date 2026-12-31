@@ -13,11 +13,11 @@ This page lists what is finished and usable today. For the differences from Pape
 - Fast-moving entities such as projectiles and falling blocks can cross region borders. Folia stops them at the border.
 - Player input and work handed to a region are processed as soon as they arrive instead of waiting for the next tick. In a test with 8 players, the average wait for player input dropped from 27 ms to 0.14 ms, and teleporting to a distant place that had been visited before went from 209 ms to 46 ms.
 - The regions spread their ticks over time instead of competing for the processor every 50 ms. In a test with 60 players spread across the world, CPU usage dropped from 2.26 to 1.90 cores.
-- Merging and splitting regions does not disturb the order or timing of contraptions. All [190 vanilla mechanics tests](../compat/mechanics/README.md) pass.
+- Merging and splitting regions does not disturb the order or timing of contraptions. All [190 vanilla mechanics tests](../compat/mechanics/README.md) pass. Both can be turned off per world with `keep-tick-order` and `keep-periodic-timing`.
 
 ## Vanilla features
 
-- Vanilla commands, command blocks and data pack functions that Folia disables work again, for example `scoreboard`, `team`, `data`, `function` and `schedule`. Friendly fire, collision and glow colour follow the team settings.
+- Vanilla commands, command blocks and data pack functions that Folia disables work again, for example `scoreboard`, `team`, `data`, `function` and `schedule`. Friendly fire, collision and glow colour follow the team settings. The commands depend on `commands.extra-commands`, and the team settings on `scoreboards.team-effects`.
 - The end credits, the bonus chest and pausing an empty server, which Folia disables, work again.
 - Wandering traders, patrols and phantoms are calculated once for the whole world, so players who spread out do not cause more of them to spawn.
 - The mob cap of each player counts mobs within 128 blocks, the same range as in vanilla. Folia only counts those within the simulation distance, so with a short simulation distance there are more mobs than the cap allows.
@@ -43,7 +43,7 @@ This page lists what is finished and usable today. For the differences from Pape
 
 - When terrain, entities, data shared by the whole world or player data cannot be read, the file on disk is not overwritten with empty content. If a file is damaged so badly that it has to be rewritten, the whole file is backed up first.
 - A player whose data cannot be read is refused instead of joining as a new player.
-- If saving or disconnecting one player fails, the error is logged and the server keeps running.
+- If saving or disconnecting one player fails, the error is logged and the server keeps running. Controlled by `crash-protection.finish-disconnects`.
 - On shutdown, players are saved before chunks, and every core compresses chunks. With 200 players spread out, this takes about 14 seconds on 8 processors, down from about 40.
 - Data shared by the whole world, such as scoreboards, weather and raids, is saved at the autosave interval.
 

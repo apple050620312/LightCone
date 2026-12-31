@@ -58,5 +58,10 @@ class PeriodTest {
         assertEquals(Optional.empty(), selector.chosenCandidate(100L));
         assertEquals(Optional.of(info), selector.chosenCandidate(101L));
         assertEquals(Optional.of(info), selector.chosenCandidate(40L));
+        // 關閉 keep-periodic-timing 時和 Folia 相同，時間變小就繼續等
+        assertEquals(Optional.empty(), selector.lightcone$beforeWorldTime(100L));
+        assertEquals(Optional.of(info), selector.lightcone$beforeWorldTime(101L));
+        assertEquals(Optional.empty(), selector.lightcone$beforeWorldTime(40L));
+        assertEquals(Optional.empty(), new VibrationSelector().lightcone$beforeWorldTime(40L));
     }
 }

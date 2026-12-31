@@ -54,11 +54,16 @@ public final class NotOwnedException extends IllegalStateException {
         return false;
     }
 
+    /** 只是碰到別的區域，而且 regions.skip-failed-tasks 沒有關閉。關閉時和 Folia 相同，照一般的錯誤處理。 */
+    private static boolean skippable(final Throwable thrown) {
+        return LightConeConfig.get().regions.skipFailedTasks() && causedBy(thrown);
+    }
+
     /** 實體 tick 丟出例外後呼叫。@return 實體沒有壞，要保留並在下一個 tick 再試 */
     public static boolean keep(final Entity entity, final Throwable thrown) {
         // 已經不屬於這裡的實體，刪除它本身就是跨區寫入
         final boolean owned = TickThread.isTickThreadFor(entity);
-        if (!causedBy(thrown) && owned) {
+        if (owned && !skippable(thrown)) {
             return false;
         }
         if (owned) {
@@ -77,7 +82,7 @@ public final class NotOwnedException extends IllegalStateException {
 
     /** 方塊實體 tick 丟出例外後呼叫。@return 方塊實體沒有壞，要保留 */
     public static boolean keep(final ServerLevel world, final BlockPos pos, final Throwable thrown) {
-        if (!causedBy(thrown)) {
+        if (!skippable(thrown)) {
             return false;
         }
         final long skipped = LIMIT.acquire("block entity");
@@ -90,7 +95,7 @@ public final class NotOwnedException extends IllegalStateException {
 
     /** 世界 tick 的其中一步丟出例外後呼叫。@return 只是碰到別的區域，略過這一步，繼續處理其他的 */
     public static boolean skip(final String step, final ServerLevel world, final Object where, final Throwable thrown) {
-        if (!causedBy(thrown)) {
+        if (!skippable(thrown)) {
             return false;
         }
         final long skipped = LIMIT.acquire(step);
@@ -108,7 +113,7 @@ public final class NotOwnedException extends IllegalStateException {
      */
     public static boolean skipTask(final String step, final ServerLevel world, final Object where, final Throwable thrown) {
         WorldUnloadedException.rethrow(thrown);
-        return LightConeConfig.get().regions.skipFailedTasks() && skip(step, world, where, thrown);
+        return skip(step, world, where, thrown);
     }
 
     /**
@@ -121,7 +126,7 @@ public final class NotOwnedException extends IllegalStateException {
             work.run();
         } catch (final Throwable thrown) {
             WorldUnloadedException.rethrow(thrown);
-            if (LightConeConfig.get().regions.skipFailedTasks() && causedBy(thrown)) {
+            if (skippable(thrown)) {
                 try {
                     recover.run();
                 } catch (final Throwable again) {
@@ -134,7 +139,7 @@ public final class NotOwnedException extends IllegalStateException {
 
     /** 處理玩家連線丟出例外後呼叫。@return 這次不要斷線 */
     public static boolean keepConnection(final Throwable thrown, final int consecutiveFailures, final String name) {
-        if (!causedBy(thrown) || consecutiveFailures > MAX_CONNECTION_FAILURES) {
+        if (!skippable(thrown) || consecutiveFailures > MAX_CONNECTION_FAILURES) {
             return false;
         }
         final long skipped = LIMIT.acquire("connection");

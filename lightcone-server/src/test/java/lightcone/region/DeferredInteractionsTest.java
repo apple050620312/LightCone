@@ -22,8 +22,14 @@ class DeferredInteractionsTest {
 
         final Queue<Runnable> merges = new ArrayDeque<>();
         final List<Packet<ServerGamePacketListener>> sent = new ArrayList<>();
+        boolean retries = true;
         boolean owned;
         boolean failing;
+
+        @Override
+        public boolean retries() {
+            return this.retries;
+        }
 
         @Override
         public boolean inRange(final BlockPos pos) {
@@ -60,6 +66,15 @@ class DeferredInteractionsTest {
         assertFalse(waiting.defer(POS.above(), packet(1)));
         host.owned = true;
         assertFalse(waiting.defer(POS, packet(2)));
+        assertTrue(host.merges.isEmpty());
+    }
+
+    /** 呼叫端接著檢查歸屬，直接拒絕，和 Folia 相同。 */
+    @Test
+    void 關閉時不等待() {
+        final FakeHost host = new FakeHost();
+        host.retries = false;
+        assertFalse(new DeferredInteractions(host).defer(POS, packet(1)));
         assertTrue(host.merges.isEmpty());
     }
 

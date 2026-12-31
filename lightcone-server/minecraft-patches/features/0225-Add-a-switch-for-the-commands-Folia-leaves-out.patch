@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:07:51 +0800
+Subject: [PATCH] Add a switch for the commands Folia leaves out
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+提供 Folia 停用的管理指令，原本只看 plugins.allow-unsupported，沒有辦法只關指令、保留一般外掛。
+改由 commands.extra-commands 決定要不要登記，預設開啟；關閉時和 Folia 一樣沒有這 23 個指令。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/commands/Commands.java b/net/minecraft/commands/Commands.java
+index ce1faa64d544bf19dbf54b8ef9f9b768fb898ec2..f3f84e4ac504cd0c85cd90e9ddb1ab667b15863d 100644
+--- a/net/minecraft/commands/Commands.java
++++ b/net/minecraft/commands/Commands.java
+@@ -213,16 +213,16 @@ public class Commands {
+         AdvancementCommands.register(this.dispatcher);
+         AttributeCommand.register(this.dispatcher, context);
+         ExecuteCommand.register(this.dispatcher, context);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) BossBarCommands.register(this.dispatcher, context); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) BossBarCommands.register(this.dispatcher, context); // LightCone - 在獨占下執行
+         ClearInventoryCommands.register(this.dispatcher, context);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) CloneCommands.register(this.dispatcher, context); // LightCone - 在獨占下執行
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) ComputeCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) CloneCommands.register(this.dispatcher, context); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) ComputeCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
+         DamageCommand.register(this.dispatcher, context);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) DataCommands.register(this.dispatcher, context); // LightCone - 在獨占下執行
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) DataPackCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) DebugCommand.register(this.dispatcher); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) DataCommands.register(this.dispatcher, context); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) DataPackCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) DebugCommand.register(this.dispatcher); // LightCone - 在獨占下執行
+         DefaultGameModeCommands.register(this.dispatcher);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) DialogCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) DialogCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
+         DifficultyCommand.register(this.dispatcher);
+         EffectCommands.register(this.dispatcher, context);
+         EmoteCommands.register(this.dispatcher);
+@@ -231,17 +231,17 @@ public class Commands {
+         FillCommand.register(this.dispatcher, context);
+         FillBiomeCommand.register(this.dispatcher, context);
+         ForceLoadCommand.register(this.dispatcher);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) FunctionCommand.register(this.dispatcher); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) FunctionCommand.register(this.dispatcher); // LightCone - 在獨占下執行
+         GameModeCommand.register(this.dispatcher);
+         GameRuleCommand.register(this.dispatcher, context);
+         GiveCommand.register(this.dispatcher, context);
+         HelpCommand.register(this.dispatcher);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) ItemCommands.register(this.dispatcher, context); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) ItemCommands.register(this.dispatcher, context); // LightCone - 在獨占下執行
+         KickCommand.register(this.dispatcher);
+         KillCommand.register(this.dispatcher);
+         ListPlayersCommand.register(this.dispatcher);
+         LocateCommand.register(this.dispatcher, context);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) LootCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) LootCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
+         MsgCommand.register(this.dispatcher);
+         SwingCommand.register(this.dispatcher);
+         ParticleCommand.register(this.dispatcher, context);
+@@ -249,36 +249,36 @@ public class Commands {
+         PlaySoundCommand.register(this.dispatcher);
+         PostEffectCommand.register(this.dispatcher);
+         RandomCommand.register(this.dispatcher);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) ReloadCommand.register(this.dispatcher); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) ReloadCommand.register(this.dispatcher); // LightCone - 在獨占下執行
+         RecipeCommand.register(this.dispatcher);
+         FetchProfileCommand.register(this.dispatcher);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) ReturnCommand.register(this.dispatcher); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) ReturnCommand.register(this.dispatcher); // LightCone - 在獨占下執行
+         RideCommand.register(this.dispatcher);
+         RotateCommand.register(this.dispatcher);
+         SayCommand.register(this.dispatcher);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) ScheduleCommand.register(this.dispatcher); // LightCone - 在獨占下執行
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) ScoreboardCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) ScheduleCommand.register(this.dispatcher); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) ScoreboardCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
+         SeedCommand.register(this.dispatcher, commandSelection != Commands.CommandSelection.INTEGRATED);
+         VersionCommand.register(this.dispatcher, commandSelection != Commands.CommandSelection.INTEGRATED);
+         SetBlockCommand.register(this.dispatcher, context);
+         SetSpawnCommand.register(this.dispatcher);
+         SetWorldSpawnCommand.register(this.dispatcher);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) SpectateCommand.register(this.dispatcher); // LightCone - 在獨占下執行
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) SpreadPlayersCommand.register(this.dispatcher); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) SpectateCommand.register(this.dispatcher); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) SpreadPlayersCommand.register(this.dispatcher); // LightCone - 在獨占下執行
+         StopSoundCommand.register(this.dispatcher);
+         StopwatchCommand.register(this.dispatcher);
+         SummonCommand.register(this.dispatcher, context);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) TagCommand.register(this.dispatcher); // LightCone - 在獨占下執行
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) TeamCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) TeamMsgCommand.register(this.dispatcher); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) TagCommand.register(this.dispatcher); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) TeamCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) TeamMsgCommand.register(this.dispatcher); // LightCone - 在獨占下執行
+         TeleportCommand.register(this.dispatcher);
+         TellRawCommand.register(this.dispatcher, context);
+         //TestCommand.register(this.dispatcher, context); // Folia - region threading
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) TickCommand.register(this.dispatcher); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) TickCommand.register(this.dispatcher); // LightCone - 在獨占下執行
+         TimeCommand.register(this.dispatcher, context);
+         TitleCommand.register(this.dispatcher, context);
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) TriggerCommand.register(this.dispatcher); // LightCone - 在獨占下執行
+-        if (lightcone.plugin.ExclusiveCommands.isEnabled()) WaypointCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) TriggerCommand.register(this.dispatcher); // LightCone - 在獨占下執行
++        if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) WaypointCommand.register(this.dispatcher, context); // LightCone - 在獨占下執行
+         WeatherCommand.register(this.dispatcher);
+         WorldBorderCommand.register(this.dispatcher);
+         if (JvmProfiler.INSTANCE.isAvailable()) {
+@@ -310,7 +310,7 @@ public class Commands {
+             PardonCommand.register(this.dispatcher);
+             PardonIpCommand.register(this.dispatcher);
+             //PerfCommand.register(this.dispatcher); // Folia - region threading - TODO later
+-            if (lightcone.plugin.ExclusiveCommands.isEnabled()) SaveAllCommand.register(this.dispatcher); // LightCone - 在獨占下執行
++            if (lightcone.plugin.ExclusiveCommands.hasExtraCommands()) SaveAllCommand.register(this.dispatcher); // LightCone - 在獨占下執行
+             SaveOffCommand.register(this.dispatcher);
+             SaveOnCommand.register(this.dispatcher);
+             SetPlayerIdleTimeoutCommand.register(this.dispatcher);

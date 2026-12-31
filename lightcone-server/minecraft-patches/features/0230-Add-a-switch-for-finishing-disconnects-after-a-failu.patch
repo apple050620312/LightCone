@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:23:27 +0800
+Subject: [PATCH] Add a switch for finishing disconnects after a failure
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+玩家離線、存檔與關閉伺服器時，其中一步失敗只留下紀錄，其他步驟照常做完。Folia 會直接中斷，原本沒有辦法關閉。
+加上 crash-protection.finish-disconnects，預設開啟。關閉時例外照原樣往外丟，後面的步驟都不做，和 Folia 相同，
+只適合和 Folia 比較時使用。最後一次存檔成功後不再被舊資料蓋掉的保護不受這個設定影響。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/RegionShutdownThread.java b/io/papermc/paper/threadedregions/RegionShutdownThread.java
+index aa517752c3165f78e477aa6c2ab9d88b39c92f36..659f05063a7078ce98a7b82f91c54ad0e03d81f4 100644
+--- a/io/papermc/paper/threadedregions/RegionShutdownThread.java
++++ b/io/papermc/paper/threadedregions/RegionShutdownThread.java
+@@ -204,12 +204,21 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
+             LOGGER.error("Failed to " + description + " while shutting down", thr);
+         }
+     }
++
++    /** Folia 原本就有的步驟。關閉 crash-protection.finish-disconnects 時和 Folia 相同，失敗後不再往下做。 */
++    private static void attemptOriginal(final String description, final Runnable step) {
++        if (net.minecraft.server.players.PlayerList.lightcone$finishesDisconnects()) {
++            attempt(description, step);
++        } else {
++            step.run();
++        }
++    }
+     // LightCone end - 其中一步失敗，後面的資料仍要存檔，程序也要結束
+ 
+     // LightCone start - 關閉伺服器時加快存檔
+     private void savePlayers() {
+         LOGGER.info("Saving all player data...");
+-        attempt("save player data", () -> MinecraftServer.getServer().getPlayerList().saveAll()); // 其中一步失敗，後面的資料仍要存檔，程序也要結束
++        attemptOriginal("save player data", () -> MinecraftServer.getServer().getPlayerList().saveAll()); // 其中一步失敗，後面的資料仍要存檔，程序也要結束
+         LOGGER.info("Saved all player data");
+     }
+     // LightCone end - 關閉伺服器時加快存檔
+@@ -237,7 +246,7 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
+         attempt("run submitted tasks", lightcone.plugin.MainTasks::finish); // LightCone - 外掛提交的主執行緒工作
+         attempt("run remaining functions", lightcone.command.Functions::finishLater); // LightCone - 進度已經記為完成，獎勵函式要在玩家離線之前做完
+ 
+-        attempt("stop the server", MinecraftServer.getServer()::stopServer); // LightCone - 其中一步失敗，後面的資料仍要存檔，程序也要結束 // stop part 1: most logic, kicking players, plugins, etc
++        attemptOriginal("stop the server", MinecraftServer.getServer()::stopServer); // LightCone - 其中一步失敗，後面的資料仍要存檔，程序也要結束 // stop part 1: most logic, kicking players, plugins, etc
+         final List<ServerLevel> worlds = lightcone.world.WorldOperations.worldsForShutdown(); // LightCone - 執行中建立與卸載世界 - 正在卸載的世界不可以同時存檔
+         // halt all chunk systems first so that any in-progress chunk generation stops
+         LOGGER.info("Halting chunk systems...");
+@@ -314,7 +323,7 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
+         LOGGER.info("Saved all worlds");
+ 
+         LOGGER.info("Saving global world data...");
+-        attempt("save global world data", () -> MinecraftServer.getServer().saveGlobalData(true)); // LightCone - 其中一步失敗，後面的資料仍要存檔，程序也要結束
++        attemptOriginal("save global world data", () -> MinecraftServer.getServer().saveGlobalData(true)); // LightCone - 其中一步失敗，後面的資料仍要存檔，程序也要結束
+         LOGGER.info("Saved global world data.");
+         // Note: only save after world data and pending teleportations
+         if (!playersFirst) this.savePlayers(); // LightCone - 關閉伺服器時加快存檔
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index e121ab30da0934ef2c564b6aa992d7057a57c50d..dde02596ef615df4504b41e3a7413e1bfe2defca 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -1089,6 +1089,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+                     try {
+                         disconnectListener.onDisconnect(details);
+                     } catch (final RuntimeException | StackOverflowError ex) {
++                        if (!net.minecraft.server.players.PlayerList.lightcone$finishesDisconnects()) throw ex;
+                         LOGGER.error("Failed to finish the disconnection of {}", disconnectListener instanceof net.minecraft.server.network.ServerCommonPacketListenerImpl player
+                             ? player.getOwner().name() : this.getLoggableAddress(net.minecraft.server.MinecraftServer.getServer().logIPs()), ex);
+                     }
+@@ -1116,7 +1117,8 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+                 // Paper end - Add PlayerConnectionCloseEvent
+                 // Folia start - region threading
+                 // LightCone start - 離線處理失敗時伺服器繼續執行，同一個名稱也能重新登入
+-                if (packetListener instanceof net.minecraft.server.network.ServerGamePacketListenerImpl gameListener
++                if (net.minecraft.server.players.PlayerList.lightcone$finishesDisconnects()
++                    && packetListener instanceof net.minecraft.server.network.ServerGamePacketListenerImpl gameListener
+                     && !net.minecraft.server.MinecraftServer.getServer().getPlayerList().lightcone$isGone(gameListener.player)) {
+                     // 釋放名稱會讓世界裡出現兩個相同的玩家
+                     LOGGER.error("{} could not be removed from the world, the name stays in use until the server restarts", gameListener.player.getPlainTextName());
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 0d07938212c820783fa2ad21a22ea4ea3b56dcb0..04a457ee9b93d375a0f55dfe8882b2528f731019 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1157,7 +1157,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+         try { // LightCone - 其中一步失敗，後面的資料仍要存檔，程序也要結束
+         this.savedDataStorage.close();
+         this.resources.close();
+-        } catch (final RuntimeException ex) { LOGGER.error("Exception stopping the server", ex); } // LightCone - 其中一步失敗，後面的資料仍要存檔，程序也要結束
++        } catch (final RuntimeException ex) { if (!net.minecraft.server.players.PlayerList.lightcone$finishesDisconnects()) throw ex; LOGGER.error("Exception stopping the server", ex); } // LightCone - 其中一步失敗，後面的資料仍要存檔，程序也要結束
+ 
+         try {
+             this.storageSource.close();
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index 70858228253a8b481cab5d3d1d766939c8e83a82..54eb65f9cffb652bf3a6c8b55bd95c7af2d7dc1e 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -2520,6 +2520,7 @@ public class ServerGamePacketListenerImpl
+         try {
+             this.player.disconnect();
+         } catch (final RuntimeException | StackOverflowError ex) {
++            if (!net.minecraft.server.players.PlayerList.lightcone$finishesDisconnects()) throw ex;
+             LOGGER.error("Failed to dismount or wake up {}", this.player.getPlainTextName(), ex);
+         }
+         // LightCone end - 其中一步失敗，仍要把玩家移出世界
+@@ -2539,6 +2540,7 @@ public class ServerGamePacketListenerImpl
+         }
+         // LightCone start - 其中一步失敗，仍要把玩家移出世界
+         } catch (final RuntimeException | StackOverflowError ex) {
++            if (!net.minecraft.server.players.PlayerList.lightcone$finishesDisconnects()) throw ex;
+             LOGGER.error("Failed to create the leave message of {}", this.player.getPlainTextName(), ex);
+             quitMessage = null;
+         }
+@@ -3100,6 +3102,11 @@ public class ServerGamePacketListenerImpl
+         this.removePlayerFromWorld();
+         // LightCone start - 其中一步失敗時，玩家已經離開世界就照常切換，否則中斷連線，由原本的區域收尾
+         } catch (final Throwable ex) {
++            if (!net.minecraft.server.players.PlayerList.lightcone$finishesDisconnects()) { // 和 Folia 相同，區域不再管理這個連線
++                this.player.level().getCurrentWorldData().removeConnection(this.player);
++                this.server.getPlayerList().lightcone$release(this.connection);
++                throw ex;
++            }
+             if (!this.server.getPlayerList().lightcone$isGone(this.player)) {
+                 this.hackSwitchingConfig = false;
+                 this.lightcone$holdRegion();
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index 5fc0ef34a5c3d7e94a01fa8f88aa0568684f8a9b..5cca2c9a99d7cd99894fb7b54c01861a64aa4152 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -566,10 +566,16 @@ public abstract class PlayerList {
+         try {
+             step.run();
+         } catch (final RuntimeException | StackOverflowError ex) {
++            if (!lightcone$finishesDisconnects()) throw ex; // 和 Folia 相同，後面的步驟都不做
+             LOGGER.error("Failed to {} of {}", description, player.getPlainTextName(), ex);
+         }
+     }
+ 
++    /** 離線與存檔的其中一步失敗時，是否做完其他步驟。 */
++    public static boolean lightcone$finishesDisconnects() {
++        return lightcone.config.LightConeConfig.get().crashProtection.finishDisconnects();
++    }
++
+     /** 玩家是否已經完全離開世界與名單。還沒離開就讓同一個名稱登入，會有兩個相同的玩家。 */
+     public boolean lightcone$isGone(final ServerPlayer player) {
+         return player.isRemoved() && !this.players.contains(player) && player.level().getEntity(player.getUUID()) != player;

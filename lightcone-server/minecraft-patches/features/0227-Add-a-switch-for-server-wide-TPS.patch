@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:10:18 +0800
+Subject: [PATCH] Add a switch for server-wide TPS
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+在區域以外查詢 TPS 與 tick 耗時，Folia 會丟出例外；這裡改成回答整台伺服器的數值，並恢復 /mspt，但沒有辦法關閉。
+加上 plugins.server-wide-tps，預設開啟。關閉時照 Folia 的方式找目前的區域，找不到就丟出相同的例外；
+全伺服器的 tick 耗時也不寫入，和 Folia 一樣是空的，也不登記 /mspt。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 4564ef9a7474f2656d91f45185f74b1a2516ee55..0d07938212c820783fa2ad21a22ea4ea3b56dcb0 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -411,7 +411,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+     }
+ 
+     public double[] getTPS() {
+-        if (true) return lightcone.metrics.Metrics.serverTps(); // LightCone - 全伺服器 TPS 以玩家得到的 tick 數計算
++        if (lightcone.plugin.GlobalView.isServerWide()) return lightcone.metrics.Metrics.serverTps(); // LightCone - 全伺服器 TPS 以玩家得到的 tick 數計算
+         synchronized (this.statsLock) {
+             double @Nullable [] tps = this.tps;
+             if (tps == null) {
+@@ -2785,11 +2785,17 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+     }
+ 
+     public long getAverageTickTimeNanos() {
+-        return this.server == null ? 0L : (long)Math.ceil(this.server.getAverageTickTime() * 1.0E6); // Folia - region threading // LightCone - 不在區域內時是全伺服器的數值
++        if (lightcone.plugin.GlobalView.isServerWide()) return this.server == null ? 0L : (long)Math.ceil(this.server.getAverageTickTime() * 1.0E6); // LightCone - 不在區域內時是全伺服器的數值
++        // Folia start - region threading
++        if (io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentTickingTask() instanceof io.papermc.paper.threadedregions.TickRegionScheduler.RegionScheduleHandle handle) {
++            return (long)Math.ceil(handle.getTickReport5s(System.nanoTime()).timePerTickData().segmentAll().average());
++        }
++        return 0L;
++        // Folia end - region threading
+     }
+ 
+     public long[] getTickTimesNanos() {
+-        return this.server == null ? this.tickTimesNanos : this.server.getTickTimes(); // LightCone - 不在區域內時是全伺服器的數值
++        return this.server == null || !lightcone.plugin.GlobalView.isServerWide() ? this.tickTimesNanos : this.server.getTickTimes(); // LightCone - 不在區域內時是全伺服器的數值
+     }
+ 
+     public LevelBasedPermissionSet getProfilePermissions(final NameAndId nameAndId) {

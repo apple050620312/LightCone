@@ -85,12 +85,14 @@ public final class LightConeConfig {
      * @param blockStateSnapshots {@code Block.getState()} 給方塊實體的副本，不是本體
      * @param yieldWhileWaiting 標示支援區域執行緒的外掛停下來等別人做完一件事時，讓別人先走
      * @param mergeRecipeUpdates 外掛連續加入或移除配方時，整理與重送合併成一次，同時別的區域照樣可以查詢
+     * @param scoreboardApi 外掛可以建立計分板、目標與隊伍，並替玩家換計分板
+     * @param serverWideTps 不在任何區域時也能查詢 TPS 與 tick 耗時，並提供 {@code /mspt}
      */
     public record Plugins(boolean allowUnsupported, Set<String> nativePlugins, Set<String> queuedPlugins, boolean queueKnown, int slowWarningMillis, boolean partialSearches,
                           boolean sharedMainThread, boolean legacyScheduler, boolean directCalls, boolean suggestQueued, boolean borrowRegions, boolean paperTeleports, boolean paperOwnership, boolean stoppingAccess,
                           boolean asyncAccess, boolean adaptiveQueue,
                           boolean foliaBrand, boolean worldMetadata, boolean defaultPermissions, boolean blockEntityCount, boolean ownedChunkCallbacks, int syncTaskLimitMillis, boolean regionTurns, boolean canvasApi, boolean blockStateSnapshots,
-                          boolean yieldWhileWaiting, boolean mergeRecipeUpdates) {}
+                          boolean yieldWhileWaiting, boolean mergeRecipeUpdates, boolean scoreboardApi, boolean serverWideTps) {}
 
     /**
      * 單一區域內的平行計算。
@@ -152,8 +154,9 @@ public final class LightConeConfig {
      * @param keepScreens 傳送到同一個世界的其他區域時，玩家開著的畫面照原版保留
      * @param paperRespawn 死亡後重生時重設的狀態與觸發的事件和 Paper 相同
      * @param loadingScreen 傳送到遠處或別的世界時，一離開原地就顯示載入畫面
+     * @param keepVelocity 外掛用 {@code teleportAsync} 傳送並要求保留速度時照做
      */
-    public record Travel(boolean keepScreens, boolean paperRespawn, boolean loadingScreen) {}
+    public record Travel(boolean keepScreens, boolean paperRespawn, boolean loadingScreen, boolean keepVelocity) {}
 
     /**
      * 大量生物時的重複計算。結果都和關閉時相同，{@code targetSearch} 的例外見設定說明。
@@ -174,6 +177,13 @@ public final class LightConeConfig {
     public record Time(boolean clocksCatchUp) {}
 
     /**
+     * 計分板。
+     *
+     * @param teamEffects 隊伍影響友傷、碰撞、發光與名稱顏色，登入時送出整份計分板
+     */
+    public record Scoreboards(boolean teamEffects) {}
+
+    /**
      * 指令。
      *
      * @param keepRotation 傳送指令沒有指定方向時保留原本的方向
@@ -181,9 +191,10 @@ public final class LightConeConfig {
      * @param blockAndProxiedSenders 所有外掛都可以用方塊與代理發送者執行指令
      * @param commandBlocks 指令方塊與指令方塊礦車會執行指令
      * @param functions 資料包可以自己執行函式
+     * @param extraCommands 提供 Folia 停用的管理指令
      * @param waitForTargets 對象在別的區域時，停住所有區域當場做完；否則交給對象所在的區域執行，見 {@link lightcone.command.CommandTargets}
      */
-    public record Commands(boolean keepRotation, boolean restart, boolean blockAndProxiedSenders, boolean commandBlocks, boolean functions, boolean waitForTargets) {}
+    public record Commands(boolean keepRotation, boolean restart, boolean blockAndProxiedSenders, boolean commandBlocks, boolean functions, boolean extraCommands, boolean waitForTargets) {}
 
     /**
      * 避免整台伺服器停止的修正。
@@ -198,12 +209,15 @@ public final class LightConeConfig {
      * @param keepCoreParts 外掛換掉伺服器的排程器時，核心仍用自己的，見 {@link lightcone.plugin.CoreParts}
      * @param prepareClasses 啟動時先初始化出錯時才會用到的類別，見 {@link lightcone.plugin.ReadyClasses}
      * @param stopEndlessEvents 事件一直觸發下一個事件時，在堆疊用完之前就不再通知外掛，見 {@link lightcone.plugin.NestedEvents}
+     * @param finishDisconnects 玩家離線、切換到設定階段或關閉伺服器時，其中一步失敗仍做完其他步驟
+     * @param redoTeleportConfirmations 確認傳送時目的地已經屬於別的區域，就再傳送一次，不踢出玩家
      * @param reserveStack 動到區塊系統或把實體移出世界之前，先確認堆疊還夠做完，見 {@link lightcone.plugin.AreaLock}
      */
     public record CrashProtection(boolean playersMovedWhileTracked, boolean playersLeavingWhileTracked, boolean misplacedEntities,
                                   boolean delayTeleports, boolean verifyArrivals, boolean rejectForeignMoves,
                                   boolean finishRegionChanges, boolean keepCoreParts, boolean prepareClasses,
-                                  boolean stopEndlessEvents, boolean reserveStack) {}
+                                  boolean stopEndlessEvents, boolean reserveStack, boolean finishDisconnects,
+                                  boolean redoTeleportConfirmations) {}
 
     /**
      * 存檔。
@@ -211,11 +225,12 @@ public final class LightConeConfig {
      * @param autosaveSharedData 定期儲存整個世界共用的資料
      * @param protectSharedData 讀不出來的共用資料先備份再寫入，寫入失敗時下次再試
      * @param protectPlayerData 玩家資料讀不出來時拒絕登入，進度與統計先備份再寫入
+     * @param protectChunkData 讀不出來的區塊、實體與興趣點不寫回硬碟，見 {@link lightcone.world.LoadFailures}
      * @param loadWithoutLock 讀取共用資料時不持有快取的鎖
      * @param fastShutdown 關閉伺服器時用全部的核心壓縮區塊，並同時等待全部的檔案寫入硬碟
      * @param playersFirst 關閉伺服器時先存玩家再存區塊
      */
-    public record Saving(boolean autosaveSharedData, boolean protectSharedData, boolean protectPlayerData, boolean loadWithoutLock,
+    public record Saving(boolean autosaveSharedData, boolean protectSharedData, boolean protectPlayerData, boolean protectChunkData, boolean loadWithoutLock,
                          boolean fastShutdown, boolean playersFirst, boolean saveAllByRegion) {}
 
     /**
@@ -306,6 +321,7 @@ public final class LightConeConfig {
     public final Entities entities;
     public final Time time;
     public final Commands commands;
+    public final Scoreboards scoreboards;
     public final CrashProtection crashProtection;
     public final Saving saving;
     public final Threads threads;
@@ -343,7 +359,7 @@ public final class LightConeConfig {
             integer(yaml, "regions.release-delay-ticks", 60, 0, 12_000, "區塊離開範圍後，等幾個 tick 才卸下。太短會反覆分合。"),
             bool(yaml, "regions.precise-borders", true, "區域邊界只看區塊實際屬於誰，旁邊沒有區域的位置不會變成隱形牆，已載入的範圍內傳送都當場完成。關閉時照 Folia 的方式多留幾個區塊。"),
             bool(yaml, "regions.early-split", true, "兩邊遠到不會再合併時就分開。關閉時和 Folia 一樣，要多離開一段緩衝的距離才分開。"),
-            bool(yaml, "regions.skip-failed-tasks", true, "伺服器排定的工作碰到別的區域時，記錄後只放棄那一件；登入與傳送做到一半時會收拾好，必要時請玩家重新連線。關閉時和 Folia 相同，整台伺服器會停止。"),
+            bool(yaml, "regions.skip-failed-tasks", true, "伺服器排定的工作或世界更新的某一步碰到別的區域時，記錄後只放棄那一件；登入與傳送做到一半時會收拾好，必要時請玩家重新連線；生物、箱子這類方塊與玩家碰到別的區域時保留，下一個 tick 再試。關閉時和 Folia 相同，只適合和 Folia 比較時使用：整台伺服器會停止，或刪除那個生物、清掉箱子的內容、把玩家踢下線。"),
             bool(yaml, "regions.early-chunk-tasks", true, "外掛等待區塊載入時，在兩個 tick 之間就處理那個區塊，和 Paper 相同。沒有外掛在等的時候不影響排程。關閉時與 Folia 相同，每個區塊要等大約三個 tick。只在伺服器啟動時讀取。"),
             bool(yaml, "regions.wait-for-chunks", true, "結構方塊與拼圖方塊的範圍超出目前的區域時，先載入整個範圍再執行，會晚幾個 tick。關閉時和 Folia 相同，立刻執行，範圍太遠時會失敗。"),
             bool(yaml, "regions.park-idle-chunks", false, "實驗中。載入範圍外圈的區塊，裡面沒有任何東西會動時不影響區域大小，玩家靠得更近也能各自執行。有東西要改變它時才恢復。precise-borders 關閉時沒有作用。"),
@@ -378,7 +394,9 @@ public final class LightConeConfig {
             bool(yaml, "plugins.canvas-api", true, "提供 CanvasMC 的外掛 API，plugin.yml 或 paper-plugin.yml 寫了 canvas-supported: true 的外掛也算標示支援區域執行緒。排隊執行的外掛看不到這些類別。關閉時和 Folia 相同，標示不算數，所有外掛都找不到這些類別。"),
             blockStateSnapshots(yaml, canvas, announce),
             bool(yaml, "plugins.yield-while-waiting", true, "標示支援區域執行緒的外掛在區域執行緒上停下來等別的區域做完一件事（例如 CompletableFuture.join）時，等超過 50 毫秒，而且排隊的外掛或別的區域也在等它，就讓別人先走，做完再繼續，和在 Folia 上一樣等得到。關閉時兩邊可能互相等待，全伺服器一起停住，直到外掛自己放棄。只在有排隊執行的外掛時才有作用，沒有的話完全不改動外掛的類別。只在載入外掛時讀取。"),
-            bool(yaml, "plugins.merge-recipe-updates", true, "外掛加入或移除配方時只記下改過了，下一次有人用到時才整理一次，重新送給玩家也合併成一次；其他區域同時在合成或燒東西時，查到的一定是完整的配方表。關閉時與 Folia 相同，每加一個就整份重算並重送給所有玩家：一次加幾百個會停住好幾秒，這段期間別的區域查配方可能出錯。")
+            bool(yaml, "plugins.merge-recipe-updates", true, "外掛加入或移除配方時只記下改過了，下一次有人用到時才整理一次，重新送給玩家也合併成一次；其他區域同時在合成或燒東西時，查到的一定是完整的配方表。關閉時與 Folia 相同，每加一個就整份重算並重送給所有玩家：一次加幾百個會停住好幾秒，這段期間別的區域查配方可能出錯。"),
+            bool(yaml, "plugins.scoreboard-api", true, "外掛可以建立計分板、目標與隊伍，並替玩家換計分板，和 Paper 相同。關閉時與 Folia 相同，這些呼叫會丟出 UnsupportedOperationException：側邊欄、名牌、計分板小遊戲這類外掛沒有作用或無法啟動，排隊執行的外掛也一樣。計分板的指令由 commands.extra-commands 決定。"),
+            bool(yaml, "plugins.server-wide-tps", true, "外掛在任何執行緒都能查詢 TPS 與每個 tick 花的時間，不在任何區域時得到整台伺服器的數值，並提供 /mspt 指令。關閉時與 Folia 相同，只能查目前所在的區域，在其他執行緒查 TPS 會丟出例外，狀態面板與側邊欄上的 TPS 可能顯示不出來；沒有 /mspt。/tps 不受影響。")
         );
         this.parallel = new Parallel(
             bool(yaml, "parallel.enabled", true, "把單一區域內的唯讀計算分給閒置的執行緒。"),
@@ -420,7 +438,8 @@ public final class LightConeConfig {
             auto.read("travel.keep-open-screens", "玩家傳送到同一個世界的其他區域時，true 是開著的畫面、游標與合成格的物品都照原版保留；false 與 Folia 相同，傳送前一律關閉，不通知外掛與用戶端。auto 平常是 true；從 CanvasMC 換過來時照它的做法，傳送到還沒載入的遠處之前關閉，並通知外掛與用戶端。"),
             auto.read("travel.paper-respawn", "玩家死亡後重生、看完終界片尾回到主世界時和 Paper 相同：外掛給的飛行能力會重設，滲漿、織網等死亡時的效果會發生，沒有打開畫面就不會觸發關閉畫面的事件。關閉時與 Folia 相同，保留飛行能力、沒有這些效果，並多一次關閉事件。auto 平常是 true；從 CanvasMC 換過來時是 false，和原本相同。"),
             fromCanvas(yaml, "travel.loading-screen", "true 是玩家傳送到遠處或別的世界時，一離開原地就顯示載入畫面，到達後才消失。false 和 Paper、Folia 相同，等目的地準備好才換過去，傳到同一個世界的遠處時沒有載入畫面。傳到附近已經載入的地方時都不顯示。auto 是照 CanvasMC 的 display-world-load-screen-for-cross-region-transfers，沒有它的設定檔時是 false。",
-                canvas, "display-world-load-screen-for-cross-region-transfers", true, false).announce("傳送時先顯示載入畫面", announce)
+                canvas, "display-world-load-screen-for-cross-region-transfers", true, false).announce("傳送時先顯示載入畫面", announce),
+            bool(yaml, "travel.keep-velocity", true, "外掛用 teleportAsync 傳送玩家或實體，並指定保留速度時，抵達後照原本的速度繼續移動，和 Paper 相同。關閉時與 Folia 相同，不理會這個指定，抵達後一律停下來；彈射板、傳送門這類外掛會少了衝出去的效果。只影響 teleportAsync。")
         );
         this.entities = new Entities(
             bool(yaml, "entities.section-boxes", true, "查詢範圍內的實體時，先用連續存放的碰撞範圍排除碰不到的。結果與關閉時相同。"),
@@ -437,13 +456,17 @@ public final class LightConeConfig {
             bool(yaml, "commands.restart", true, "提供 /restart 指令，全部存檔後才執行 spigot.yml 的 restart-script，並用 messages.restart 踢出玩家。關閉時與 Folia 相同，沒有這個指令；外掛呼叫重新啟動時，可能來不及存檔就結束，遺失最近的進度，也可能卡住不結束。"),
             bool(yaml, "commands.block-and-proxied-senders", true, "所有外掛都可以用指令方塊或代理的身分執行指令。關閉時只有排隊執行的外掛可以，其他外掛和在 Folia 上一樣收到例外。"),
             auto.read("commands.command-blocks", "server.properties 的 enable-command-block 開啟時，指令方塊與指令方塊礦車會執行指令。關閉時與 Folia 相同，指令方塊沒有作用。auto 平常是 true；從 CanvasMC 換過來時是 false，和原本相同。"),
-            auto.read("commands.functions", "資料包可以自己執行函式，包括啟動時、每個 tick、進度獎勵、附魔效果與排定的函式。關閉時與 Folia 相同，都不執行；管理員仍可以用 /function 執行。auto 平常是 true；從 CanvasMC 換過來時是 false，和原本相同。"),
+            auto.read("commands.functions", "資料包可以自己執行函式，包括啟動時、每個 tick、進度獎勵、附魔效果與排定的函式。關閉時與 Folia 相同，都不執行；管理員仍可以用 /function 執行（需要 commands.extra-commands）。auto 平常是 true；從 CanvasMC 換過來時是 false，和原本相同。"),
+            bool(yaml, "commands.extra-commands", true, "提供 Folia 停用的管理指令：bossbar、clone、compute、data、datapack、debug、dialog、function、item、loot、reload、return、schedule、scoreboard、spectate、spreadplayers、tag、team、teammsg、tick、trigger、waypoint、save-all。關閉時與 Folia 相同，輸入這些指令會說找不到；指令方塊與資料包的函式也用不到它們，用到的函式會載入失敗。需要 plugins.allow-unsupported 開啟，那一項關閉時沒有這些指令。"),
             auto.read("commands.wait-for-targets", "從主控台給玩家物品這類指令，對象在別的區域時，true 是停住所有區域、當場做完，結果和 Paper 相同。false 和 CanvasMC 相同，give、effect、tp、setblock、time 這類指令交給對象所在的區域執行，前面加上 execute as、execute at 時也一樣；其他區域不會停下來，但指令結束時對方可能還沒收到。計分板、隊伍、data 這類指令一律停住所有區域。auto 平常是 true；從 CanvasMC 換過來時是 false，和原本相同。")
+        );
+        this.scoreboards = new Scoreboards(
+            bool(yaml, "scoreboards.team-effects", true, "隊伍和原版一樣有作用：同隊的友傷與碰撞、名稱與發光的顏色、看得到隱形的隊友、死亡訊息給誰看，以及 paper-global.yml 的 enable-player-collisions；玩家登入時會收到整份計分板。關閉時與 Folia 相同，隊伍還在，但伺服器把每個人都當成沒有隊伍；剛登入的玩家看不到已經顯示的側邊欄與隊伍顏色。")
         );
         this.crashProtection = new CrashProtection(
             bool(yaml, "crash-protection.players-moved-while-tracked", true, "外掛在玩家開始看見某個實體的事件裡把玩家傳走時，伺服器照常執行。關閉時與 Folia 相同，整台伺服器可能因此停止。"),
             bool(yaml, "crash-protection.players-leaving-while-tracked", true, "外掛在同一個事件裡把玩家或實體傳到別的區域後，不再送出那個實體。關閉時與 Folia 相同，玩家畫面上會留下已經不在的實體；實體是裝著地圖的展示框時，整台伺服器會停止。"),
-            bool(yaml, "crash-protection.misplaced-entities", true, "實體的座標因為錯誤而指到別的區域時，拉回它所在的區塊並留下紀錄。關閉時與 Folia 相同，這個實體下一次移動會讓整台伺服器停止。"),
+            bool(yaml, "crash-protection.misplaced-entities", true, "實體的座標因為錯誤而指到別的區域時，拉回它所在的區塊並留下紀錄；區域分開時找不到某項資料屬於哪一邊，就交給其中一個新的區域。關閉時與 Folia 相同，只適合和 Folia 比較時使用：這個實體下一次移動，或找不到歸屬時，整台伺服器會停止。要完全相同，crash-protection.finish-region-changes 也要關閉。"),
             bool(yaml, "crash-protection.delay-teleports", true, "實體正要加入世界、正要換區塊，或玩家還在加入途中時，外掛的傳送延後一個 tick。關閉時與 Folia 相同，整台伺服器會停止。"),
             bool(yaml, "crash-protection.verify-arrivals", true, "玩家或實體傳送抵達時核對座標與載具，被改掉就改回來；玩家離開後，原本的區域才發生的錯誤只留下紀錄。關閉時與 Folia 相同，這些情況會讓整台伺服器停止，或把玩家踢下線。"),
             bool(yaml, "crash-protection.reject-foreign-moves", true, "外掛直接改變別的區域的實體，或正在傳送、重生、登入的玩家與實體的位置時，位置維持不變，並在主控台寫出是哪個外掛；Folia 會丟出例外的情況仍會丟出相同的例外。關閉時與 Folia 相同，座標會先被改掉，實體抵達時可能讓整台伺服器停止。"),
@@ -451,12 +474,15 @@ public final class LightConeConfig {
             bool(yaml, "crash-protection.keep-core-parts", true, "外掛把伺服器的排程器換成自己的時，核心仍使用原本的，外掛拿到的是它換上去的。關閉時核心也會用外掛換上去的，類別不同時整台伺服器會停止，而且可能來不及存檔。"),
             bool(yaml, "crash-protection.prepare-classes", true, "啟動時先準備好所有事件，以及處理錯誤時才會用到的程式，外掛無限呼叫自己時，伺服器照常執行。關閉時與 Folia 相同，要用到時才準備；那時堆疊剛好用完的話，之後生物出錯或水往下流這類事情就會讓整台伺服器停止。"),
             bool(yaml, "crash-protection.stop-endless-events", true, "外掛在事件裡做的事又觸發事件，一直重複到堆疊快用完時，不再往下通知外掛，並記錄是哪個事件與外掛。關閉時與 Folia 相同，會執行到堆疊用完；剛好停在伺服器改到一半的地方時，整台伺服器會停止。"),
-            bool(yaml, "crash-protection.reserve-stack", true, "載入區塊、傳送實體或排入區域的工作之前，先確認堆疊還夠做完整件事；外掛無限呼叫自己而不夠時不開始做，直接對外掛丟出 StackOverflowError。關閉時與 Folia 相同，做到一半才用完時，整台伺服器可能停住，或正在傳送的實體消失。")
+            bool(yaml, "crash-protection.reserve-stack", true, "載入區塊、傳送實體或排入區域的工作之前，先確認堆疊還夠做完整件事；外掛無限呼叫自己而不夠時不開始做，直接對外掛丟出 StackOverflowError。關閉時與 Folia 相同，做到一半才用完時，整台伺服器可能停住，或正在傳送的實體消失。"),
+            bool(yaml, "crash-protection.finish-disconnects", true, "玩家離線、伺服器存檔或關閉時，其中一步失敗只留下紀錄，其他步驟照常做完：玩家會離開世界，資料會存檔，伺服器會關閉。關閉時與 Folia 相同，後面的步驟都不做，只適合和 Folia 比較時使用：整台伺服器可能停止，同一個玩家再也登入不了，背包、載具或世界資料可能沒有存到，關閉伺服器也可能停在一半。"),
+            bool(yaml, "crash-protection.redo-teleport-confirmations", true, "玩家的用戶端確認傳送時，目的地剛好分到別的區域，就再傳送一次到同一個位置。關閉時與 Folia 相同，玩家會被踢下線，理由是收到無效的移動封包；只適合和 Folia 比較時使用。")
         );
         this.saving = new Saving(
             bool(yaml, "saving.autosave-shared-data", true, "依 bukkit.yml 的 ticks-per.autosave，定期儲存計分板、天氣、時間、突襲、龍戰這類整個世界共用的資料。關閉時與 Folia 相同，只定期儲存地圖，其他等到正常關機才存；伺服器當機會退回上次開機時的內容。"),
             bool(yaml, "saving.protect-shared-data", true, "共用資料的檔案讀不出來時，先備份再寫入新的內容；寫入失敗時下次再試。關閉時與 Folia 相同，讀不出來的檔案會直接被蓋掉，資料找不回來；某次寫入失敗後可能不再存檔。"),
             bool(yaml, "saving.protect-player-data", true, "玩家的資料檔讀不出來時拒絕登入，檔案保持原樣；進度與統計讀不出來時先備份。關閉時與 Folia 相同，會當成新玩家登入，離線時用空的背包蓋掉原本的資料。"),
+            bool(yaml, "saving.protect-chunk-data", true, "區塊的地形、實體或興趣點讀不出來時，硬碟上的資料保持原樣，那個區塊暫時不存檔，並在主控台寫出檔案與位置。關閉時與 Folia 相同，當成沒有資料：地形重新生成，生物與箱子不見，存檔時蓋掉原本的內容，再也救不回來。只適合和 Folia 比較時使用。"),
             bool(yaml, "saving.load-without-lock", true, "第一次讀取共用資料時，外掛可以同時讀取別的資料。關閉時與 Folia 相同，這種外掛會遇到 Recursive update 例外，或讓伺服器卡住。"),
             bool(yaml, "saving.fast-shutdown", true, "停止伺服器時，等所有區域都停住，就用全部的核心壓縮區塊，並同時等待全部的檔案寫入硬碟。存檔內容不受影響。停用這項設定時與 Folia 相同，依 paper-global.yml 的執行緒數壓縮，檔案一次等一個，玩家很分散時會停很久。"),
             bool(yaml, "saving.players-first-on-shutdown", true, "停止伺服器時先存玩家再存區塊，和 Paper 相同。區塊還沒存完就被面板強制結束時，玩家的背包與位置已經存好。停用這項設定時與 Folia 相同，玩家最後才存。"),

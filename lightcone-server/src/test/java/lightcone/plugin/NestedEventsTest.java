@@ -189,13 +189,13 @@ class NestedEventsTest {
         assertEquals(List.of(), this.logged);
     }
 
-    /** 已經疊了 {@code nested} 層，離堆疊用完約 60 KB 時會不會通知外掛。 */
+    /** 已經疊了 {@code nested} 層，堆疊剩下不到 200 層時會不會通知外掛。 */
     private static int nearTheEnd(final int nested) throws Exception {
         final int[] result = new int[1];
         StackRoomTest.onTickThread(() -> {
             final PluginContext context = PluginContext.current();
             context.events = nested;
-            StackRoomTest.dig(StackRoomTest.deepest() - 4_000, () -> result[0] = NestedEvents.enter(new Changed()));
+            StackRoomTest.whenShort(200, () -> result[0] = NestedEvents.enter(new Changed()));
         });
         return result[0];
     }

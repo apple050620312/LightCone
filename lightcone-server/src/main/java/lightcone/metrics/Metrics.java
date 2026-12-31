@@ -1,6 +1,7 @@
 package lightcone.metrics;
 
 import com.google.common.collect.Lists;
+import lightcone.plugin.GlobalView;
 import io.papermc.paper.threadedregions.RegionizedServer;
 import io.papermc.paper.threadedregions.ThreadedRegionizer.ThreadedRegion;
 import io.papermc.paper.threadedregions.TickRegionScheduler;
@@ -27,7 +28,9 @@ public final class Metrics {
         final List<TickMeter> players = Lists.transform(server.getPlayerList().getPlayers(), player -> player.connection.lightcone$tickMeter);
         SERVER.tick(now, players);
         final long busy = ServerTps.busyNanos(players, RegionizedServer.getGlobalTickData().lightcone$lastTickNanos());
-        server.lightcone$addTickTime(now, busy);
+        if (GlobalView.isServerWide()) { // Folia 不寫入這份統計，查到的是空的
+            server.lightcone$addTickTime(now, busy);
+        }
         return busy;
     }
 
@@ -37,8 +40,14 @@ public final class Metrics {
      * @return 全伺服器時是 null
      */
     public static RegionScheduleHandle visibleRegion() {
+        final RegionScheduleHandle handle = currentHandle();
+        return handle == null || handle.region == null ? null : handle;
+    }
+
+    /** @return 目前執行緒正在執行的 tick，全域區域也算；都不是時是 null */
+    public static RegionScheduleHandle currentHandle() {
         if (TickRegionScheduler.getCurrentTickingTask() instanceof RegionScheduleHandle handle) {
-            return handle.region == null ? null : handle;
+            return handle;
         }
         // 關閉伺服器的執行緒沒有正在執行的 tick，但可能正在處理某個區域
         final ThreadedRegion<TickRegionData, TickRegionSectionData> region = TickRegionScheduler.getCurrentRegion();

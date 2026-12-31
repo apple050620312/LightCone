@@ -58,6 +58,14 @@ public final class TickOrder {
         return ret;
     }
 
+    /** 不看序號，照 {@code from} 的順序接在 {@code into} 後面。回傳 {@code into}。 */
+    public static <E> IteratorSafeOrderedReferenceSet<E> append(final IteratorSafeOrderedReferenceSet<E> into, final IteratorSafeOrderedReferenceSet<E> from) {
+        for (final Iterator<E> iterator = from.unsafeIterator(); iterator.hasNext();) {
+            into.add(iterator.next());
+        }
+        return into;
+    }
+
     /** 把 {@code from} 併入 {@code into}。從後面往前放，{@code into} 開頭不受影響的部分不會搬動。 */
     public static <E> void merge(final List<E> into, final List<E> from, final ToLongFunction<? super E> order) {
         int a = into.size() - 1;

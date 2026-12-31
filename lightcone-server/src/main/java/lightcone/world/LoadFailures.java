@@ -12,6 +12,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
+import lightcone.config.LightConeConfig;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -73,6 +74,20 @@ public final class LoadFailures {
     private static final Set<Warned> WARNED = ConcurrentHashMap.newKeySet();
 
     private LoadFailures() {}
+
+    /**
+     * 區塊資料讀不出來時呼叫，任何執行緒都可以。
+     *
+     * @return 是否要保留硬碟上的內容。關閉 saving.protect-chunk-data 時和 Folia 相同，當成沒有資料，之後存檔會蓋掉它
+     */
+    public static boolean protect(final ServerLevel level, final Kind kind, final int x, final int z, final Throwable cause) {
+        if (LightConeConfig.get().saving.protectChunkData()) {
+            failed(level, kind, x, z, cause);
+            return true;
+        }
+        LOGGER.error("{}讀取失敗，當成沒有資料，原本的內容會被新的內容蓋掉（saving.protect-chunk-data 是 false）", Key.of(level, kind, x, z), cause);
+        return false;
+    }
 
     /** 任何執行緒都可以呼叫。同一個位置恢復之前只回報一次。 */
     public static void failed(final ServerLevel level, final Kind kind, final int x, final int z, final Throwable cause) {

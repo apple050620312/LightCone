@@ -26,6 +26,9 @@ public final class DeferredInteractions {
     /** 和伺服器的接點，測試時替換。 */
     interface Host {
 
+        /** 要不要等。關閉時和 Folia 相同，由一般的檢查直接拒絕。 */
+        boolean retries();
+
         boolean inRange(BlockPos pos);
 
         boolean canInteract(BlockPos pos);
@@ -53,7 +56,7 @@ public final class DeferredInteractions {
 
     /** @return 已經排隊，呼叫端要直接結束；之後會重新收到同一個封包 */
     public boolean defer(final BlockPos pos, final Packet<ServerGamePacketListener> packet) {
-        if (!this.host.inRange(pos) || this.waiting.isEmpty() && this.host.canInteract(pos)) {
+        if (!this.host.retries() || !this.host.inRange(pos) || this.waiting.isEmpty() && this.host.canInteract(pos)) {
             return false;
         }
         this.waiting.add(packet);
@@ -75,6 +78,11 @@ public final class DeferredInteractions {
     }
 
     private record PlayerHost(ServerPlayer player) implements Host {
+
+        @Override
+        public boolean retries() {
+            return this.player.level().lightcone$settings.retryInteractions;
+        }
 
         @Override
         public boolean inRange(final BlockPos pos) {

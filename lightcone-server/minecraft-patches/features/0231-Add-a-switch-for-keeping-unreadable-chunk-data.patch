@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:24:33 +0800
+Subject: [PATCH] Add a switch for keeping unreadable chunk data
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+區塊的地形、實體或興趣點讀不出來時，硬碟上的資料保持原樣。Folia 會當成沒有資料，存檔時蓋掉原本的內容，原本沒有辦法關閉。
+加上 saving.protect-chunk-data，預設開啟。關閉時和 Folia 相同，只適合和 Folia 比較時使用。
+容器物品延後讀取時的保護，以及區域檔標頭重建前的備份不受這個設定影響：前者是自己的最佳化才會用到，後者 Folia 也會備份與重建。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java
+index df82c02c88e085590de5a0cc971358e08babb5d7..61de2323e0f88bc0b2629b351c77efe47de1e691 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/NewChunkHolder.java
+@@ -126,8 +126,7 @@ public final class NewChunkHolder {
+                 ((ChunkSystemServerLevel)this.world).moonrise$getEntityLookup().addEntityChunkEntities(entities, pos);
+                 // LightCone start - 載入失敗的內容不可以寫回硬碟
+                 } catch (final Throwable thr) {
+-                    ret.lightcone$loadFailed = true;
+-                    lightcone.world.LoadFailures.failed(this.world, lightcone.world.LoadFailures.Kind.ENTITIES, this.chunkX, this.chunkZ, thr);
++                    ret.lightcone$loadFailed = lightcone.world.LoadFailures.protect(this.world, lightcone.world.LoadFailures.Kind.ENTITIES, this.chunkX, this.chunkZ, thr);
+                     throw thr;
+                 }
+                 // LightCone end - 載入失敗的內容不可以寫回硬碟
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkLoadTask.java b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkLoadTask.java
+index 745d89f6a69f4e569afa6a1b09924df9910befb9..fcf38f2821a9ebaf3a1fc43e0514333f4a1b718d 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkLoadTask.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/task/ChunkLoadTask.java
+@@ -373,8 +373,7 @@ public final class ChunkLoadTask extends ChunkProgressionTask {
+ 
+         // LightCone start - 載入失敗的內容不可以寫回硬碟
+         private TaskResult<ReadChunk, Throwable> lightcone$fail(final Throwable cause) {
+-            this.lightcone$failed = true;
+-            lightcone.world.LoadFailures.failed(this.world, lightcone.world.LoadFailures.Kind.CHUNK, this.chunkX, this.chunkZ, cause);
++            this.lightcone$failed = lightcone.world.LoadFailures.protect(this.world, lightcone.world.LoadFailures.Kind.CHUNK, this.chunkX, this.chunkZ, cause);
+             return new TaskResult<>(null, null);
+         }
+         // LightCone end - 載入失敗的內容不可以寫回硬碟
+@@ -446,9 +445,8 @@ public final class ChunkLoadTask extends ChunkProgressionTask {
+         }
+ 
+         private TaskResult<PoiChunk, Throwable> lightcone$fail(final Throwable cause) {
+-            lightcone.world.LoadFailures.failed(this.world, lightcone.world.LoadFailures.Kind.POI, this.chunkX, this.chunkZ, cause);
+             final PoiChunk ret = PoiChunk.empty(this.world, this.chunkX, this.chunkZ);
+-            ret.lightcone$loadFailed = true;
++            ret.lightcone$loadFailed = lightcone.world.LoadFailures.protect(this.world, lightcone.world.LoadFailures.Kind.POI, this.chunkX, this.chunkZ, cause);
+             return new TaskResult<>(ret, null);
+         }
+         // LightCone end - 載入失敗的內容不可以寫回硬碟
+@@ -515,8 +513,7 @@ public final class ChunkLoadTask extends ChunkProgressionTask {
+ 
+         // 帶著例外完成，持有者才分得出「沒有實體」和「讀不出來」
+         private TaskResult<CompoundTag, Throwable> lightcone$fail(final Throwable cause) {
+-            lightcone.world.LoadFailures.failed(this.world, lightcone.world.LoadFailures.Kind.ENTITIES, this.chunkX, this.chunkZ, cause);
+-            return new TaskResult<>(null, cause);
++            return new TaskResult<>(null, lightcone.world.LoadFailures.protect(this.world, lightcone.world.LoadFailures.Kind.ENTITIES, this.chunkX, this.chunkZ, cause) ? cause : null);
+         }
+         // LightCone end - 載入失敗的內容不可以寫回硬碟
+ 

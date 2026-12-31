@@ -157,6 +157,108 @@ class RegionDataMergeTest {
         }
     }
 
+    /** 關閉時和 Folia 相同：合併時直接接在後面，分割時照「全部實體」清單的順序。這裡用普通的清單照 Folia 的寫法做一次來比對。 */
+    @Test
+    void 關閉維持順序時和Folia的接法相同() throws Exception {
+        final String off = "keep-tick-order";
+        for (int seed = 0; seed < 200; ++seed) {
+            final Random random = new Random(seed);
+            final Map<String, Entity> alive = new HashMap<>();
+            RegionizedWorldData[] parts = {data(off), data(off)};
+            Folia[] models = {new Folia(), new Folia()};
+            RegionizedWorldData whole = null;
+            Folia model = null;
+            for (int step = 0; step < 120; ++step) {
+                final int side = random.nextInt(2);
+                final RegionizedWorldData target = whole != null ? whole : parts[side];
+                final Folia expected = model != null ? model : models[side];
+                final int action = random.nextInt(10);
+                final String name = side + ":" + step;
+                if (action < 4) {
+                    final Entity entity = entity(name, side == 0 ? 1 : 20);
+                    track(target, entity);
+                    alive.put(name, entity);
+                    expected.all.add(name);
+                    expected.ticking.add(name);
+                } else if (action < 7) {
+                    addTicker(target, name, side == 0 ? 1 : 20);
+                    expected.tickers.add(name);
+                } else if (action < 9) {
+                    if (!expected.all.isEmpty()) {
+                        final String gone = expected.all.get(random.nextInt(expected.all.size()));
+                        expected.remove(gone);
+                        untrack(target, alive.remove(gone));
+                    }
+                } else if (whole == null) {
+                    final int into = random.nextInt(2);
+                    merge(parts[1 - into], parts[into]);
+                    whole = parts[into];
+                    model = models[into];
+                    model.append(models[1 - into]);
+                } else {
+                    parts = split(whole, off);
+                    models = model.split();
+                    whole = null;
+                    model = null;
+                }
+                for (int i = 0; i < 2; ++i) {
+                    final RegionizedWorldData actual = whole != null ? whole : parts[i];
+                    final Folia wanted = model != null ? model : models[i];
+                    assertEquals(wanted.ticking, entities(actual), "實體，亂數種子 " + seed + "，第 " + step + " 步");
+                    assertEquals(wanted.tickers, tickers(actual), "方塊實體，亂數種子 " + seed + "，第 " + step + " 步");
+                }
+            }
+        }
+    }
+
+    /** Folia 的清單與接法。 */
+    private static final class Folia {
+        private final List<String> all = new ArrayList<>();
+        private final List<String> ticking = new ArrayList<>();
+        private final List<String> tickers = new ArrayList<>();
+
+        /** {@link ReferenceList} 移除時把最後一個搬到空位。 */
+        private void remove(final String name) {
+            final int index = this.all.indexOf(name);
+            final String last = this.all.removeLast();
+            if (index < this.all.size()) {
+                this.all.set(index, last);
+            }
+            this.ticking.remove(name);
+        }
+
+        private void append(final Folia from) {
+            this.all.addAll(from.all);
+            this.ticking.addAll(from.ticking);
+            this.tickers.addAll(from.tickers);
+        }
+
+        private Folia[] split() {
+            final Folia[] parts = {new Folia(), new Folia()};
+            for (final String name : this.all) {
+                final Folia into = parts[name.charAt(0) - '0'];
+                into.all.add(name);
+                into.ticking.add(name);
+            }
+            for (final String name : this.tickers) {
+                parts[name.charAt(0) - '0'].tickers.add(name);
+            }
+            return parts;
+        }
+    }
+
+    @Test
+    void 關閉維持順序時火把的切換紀錄直接接在後面() throws Exception {
+        final RegionizedWorldData left = data("keep-tick-order");
+        final RegionizedWorldData right = data("keep-tick-order");
+        left.setRedstoneGameTime(100L);
+        right.setRedstoneGameTime(1000L);
+        left.redstoneUpdateInfos = new ArrayDeque<>(List.of(toggle(1, 50L), toggle(1, 90L)));
+        right.redstoneUpdateInfos = new ArrayDeque<>(List.of(toggle(20, 970L), toggle(20, 995L)));
+        merge(left, right);
+        assertEquals(List.of(970L, 995L, 950L, 990L), times(right));
+    }
+
     /** 過期的紀錄只從最前面移除，所以合併後必須依時間排列，否則火把會提早燒毀。 */
     @Test
     void 合併後火把的切換紀錄依時間排列() throws Exception {
@@ -167,13 +269,17 @@ class RegionDataMergeTest {
         left.redstoneUpdateInfos = new ArrayDeque<>(List.of(toggle(1, 50L), toggle(1, 90L)));
         right.redstoneUpdateInfos = new ArrayDeque<>(List.of(toggle(20, 970L), toggle(20, 995L)));
         merge(left, right);
+        assertEquals(List.of(950L, 970L, 990L, 995L), times(right));
+    }
+
+    private static List<Long> times(final RegionizedWorldData data) throws Exception {
         final Field when = RedstoneTorchBlock.Toggle.class.getDeclaredField("when");
         when.setAccessible(true);
         final List<Long> times = new ArrayList<>();
-        for (final RedstoneTorchBlock.Toggle toggle : right.redstoneUpdateInfos) {
+        for (final RedstoneTorchBlock.Toggle toggle : data.redstoneUpdateInfos) {
             times.add(when.getLong(toggle));
         }
-        assertEquals(List.of(950L, 970L, 990L, 995L), times);
+        return times;
     }
 
     /** 反覆合併到時間不同的區域，每個區塊自己的時間仍然每個 tick 只前進 1。 */
@@ -279,8 +385,8 @@ class RegionDataMergeTest {
         RegionizedWorldData.REGION_CALLBACK.merge(from, into, 0L);
     }
 
-    private static RegionizedWorldData[] split(final RegionizedWorldData from) throws Exception {
-        final RegionizedWorldData[] parts = {data(), data()};
+    private static RegionizedWorldData[] split(final RegionizedWorldData from, final String... off) throws Exception {
+        final RegionizedWorldData[] parts = {data(off), data(off)};
         final Long2ReferenceOpenHashMap<RegionizedWorldData> sections = new Long2ReferenceOpenHashMap<>();
         for (int x = 0; x < 30; ++x) {
             sections.put(CoordinateUtils.getChunkKey(x, 0), parts[x < 10 ? 0 : 1]);
@@ -355,6 +461,11 @@ class RegionDataMergeTest {
 
     /** 不經過建構子，因為建構需要一個真正的世界；只補上合併與分割會用到的集合。 */
     private static RegionizedWorldData data() throws Exception {
+        return data(new String[0]);
+    }
+
+    /** @param off 要關閉的分世界設定 */
+    private static RegionizedWorldData data(final String... off) throws Exception {
         final RegionizedWorldData data = (RegionizedWorldData)UNSAFE.allocateInstance(RegionizedWorldData.class);
         for (final Field field : RegionizedWorldData.class.getDeclaredFields()) {
             if (Modifier.isStatic(field.getModifiers())) {
@@ -369,7 +480,7 @@ class RegionDataMergeTest {
             } else if (type == LevelTicks.class) {
                 value = new LevelTicks<>(key -> true, lightcone.config.TestWorlds.world(), true);
             } else if (type == net.minecraft.server.level.ServerLevel.class) {
-                value = lightcone.config.TestWorlds.world();
+                value = lightcone.config.TestWorlds.world(off);
             } else if (type == lightcone.world.SpawnTimers.class) {
                 value = new lightcone.world.SpawnTimers();
             } else if (type == Set.class) {

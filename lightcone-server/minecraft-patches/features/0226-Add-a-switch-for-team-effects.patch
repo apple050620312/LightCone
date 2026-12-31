@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:09:06 +0800
+Subject: [PATCH] Add a switch for team effects
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Folia 把每個實體都當成沒有隊伍，登入時也不送出計分板；這裡恢復了原版的做法，但沒有辦法關閉。
+加上 scoreboards.team-effects，預設開啟。關閉時 getTeam() 一律回傳 null，登入、離線與實體消失時都不動計分板。
+每個實體每次推擠都會問隊伍，所以啟動時固定成常數。計分板與隊伍資料的鎖和設定無關，照樣保留。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index a6f022d3a502cb3667f88a4e42e2a2afdf8fa400..60028a293e062b0e4baf36bc84dc9014bf4930ee 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -3383,7 +3383,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+                 ServerLevel.this.getWaypointManager().untrackWaypoint(waypoint);
+             }
+ 
+-            ServerLevel.this.getScoreboard().entityRemoved(entity); // LightCone - 計分板可以跨區域更新
++            if (lightcone.entity.EntitySwitches.teamEffects) ServerLevel.this.getScoreboard().entityRemoved(entity); // LightCone - 計分板可以跨區域更新
+         }
+ 
+         @Override
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index 86432834b45aa2587604e0372850926737f31961..5fc0ef34a5c3d7e94a01fa8f88aa0568684f8a9b 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -309,7 +309,7 @@ public abstract class PlayerList {
+         this.sendPlayerPermissionLevel(player);
+         player.getStats().markAllDirty();
+         player.getRecipeBook().sendInitialRecipeBook(player);
+-        this.lightcone$join(player, level.getScoreboard()); // LightCone - 其他區域可能同時更新分數
++        if (lightcone.entity.EntitySwitches.teamEffects) this.lightcone$join(player, level.getScoreboard()); // LightCone - 其他區域可能同時更新分數
+         this.server.invalidateStatus();
+         MutableComponent component;
+         if (player.getGameProfile().name().equalsIgnoreCase(oldName)) {
+@@ -328,7 +328,7 @@ public abstract class PlayerList {
+         }
+ 
+         // player.connection.send(ClientboundPlayerInfoUpdatePacket.createPlayerInitializing(this.players)); // CraftBukkit - replaced with loop below
+-        // this.players.add(player); // LightCone - 移到 lightcone$join
++        if (!lightcone.entity.EntitySwitches.teamEffects) this.players.add(player); // LightCone - 要送出計分板時，在 lightcone$join 就加入了
+         this.playersByName.put(player.getScoreboardName().toLowerCase(java.util.Locale.ROOT), player); // Spigot
+         this.playersByUUID.put(player.getUUID(), player);
+         // LightCone start - 登入途中可能有外掛加入新的進度
+@@ -421,7 +421,7 @@ public abstract class PlayerList {
+         // Paper start - Configurable player collision; Add to collideRule team if needed
+         final net.minecraft.world.scores.Scoreboard scoreboard = this.getServer().getLevel(Level.OVERWORLD).getScoreboard();
+         final PlayerTeam collideRuleTeam = scoreboard.getPlayerTeam(this.collideRuleTeamName);
+-        if (this.collideRuleTeamName != null && collideRuleTeam != null && player.getTeam() == null) { // LightCone - 隊伍可以跨區域更新
++        if (lightcone.entity.EntitySwitches.teamEffects && this.collideRuleTeamName != null && collideRuleTeam != null && player.getTeam() == null) { // LightCone - 隊伍可以跨區域更新
+             scoreboard.addPlayerToTeam(player.getScoreboardName(), collideRuleTeam);
+         }
+         // Paper end - Configurable player collision
+@@ -598,7 +598,7 @@ public abstract class PlayerList {
+         // CraftBukkit end
+ 
+         // Paper start - Configurable player collision; Remove from collideRule team if needed
+-        if (this.collideRuleTeamName != null) { // LightCone - 隊伍可以跨區域更新
++        if (lightcone.entity.EntitySwitches.teamEffects && this.collideRuleTeamName != null) { // LightCone - 隊伍可以跨區域更新
+             final net.minecraft.world.scores.Scoreboard scoreBoard = this.server.getLevel(Level.OVERWORLD).getScoreboard();
+             final PlayerTeam team = scoreBoard.getPlayersTeam(this.collideRuleTeamName);
+             if (player.getTeam() == team && team != null) {
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index a6499c9f9ac0d0e2204e7667ca5b5e7d51d6516e..fe1c5d7c357da863edba1bc3156f3ea7b9b1c4fe 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -4096,7 +4096,7 @@ public abstract class Entity
+     }
+ 
+     public @Nullable PlayerTeam getTeam() {
+-        // LightCone - 隊伍成員的查詢不上鎖，各區域可以同時讀取
++        if (!lightcone.entity.EntitySwitches.teamEffects) return null; // LightCone - 隊伍成員的查詢不上鎖，各區域可以同時讀取
+         if (!this.level().paperConfig().scoreboards.allowNonPlayerEntitiesOnScoreboards && !(this instanceof Player)) { return null; } // Paper - Perf: Disable Scoreboards for non players by default
+         return this.level().getScoreboard().getPlayersTeam(this.getScoreboardName());
+     }

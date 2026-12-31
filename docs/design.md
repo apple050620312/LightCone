@@ -231,7 +231,7 @@ When a task that the server queued for a region or an entity touches another reg
 - If a teleport fails halfway, the entity is first added to the destination completely, so it does not disappear. A player who is riding something is disconnected and saved at the destination.
 - If an end gateway fails to find its exit, the search state is cleared and the next entity that enters searches again.
 
-With `regions.skip-failed-tasks` turned off, the whole server stops, as on Folia. We have not found anything in normal play that triggers this. It is a safeguard.
+With `regions.skip-failed-tasks` turned off, the whole server stops, as on Folia. The same switch also covers mobs, block entities, player connections and each step of the world tick. We have not found anything in normal play that triggers this. It is a safeguard.
 
 When a plugin keeps calling itself, the stack can run out at any step. If that is in the middle of a change to the core, the whole server may stall. This is handled in three places:
 
@@ -559,18 +559,26 @@ In principle, every change that differs from Folia has a switch, listed in [Conf
 | Change | Without it |
 | --- | --- |
 | Entities riding each other are always in the same region; a respawning player does not take passengers along | Two regions read and write the vehicle and its passengers at the same time |
-| After a plugin moves a player to another region during an event, the original region stops handling that player's packets, screens and vehicle | The original region modifies a player that another region is already handling |
+| After a plugin moves a player or entity to another region during an event, the original region stops handling it, including a player's packets, screens and vehicle | The original region modifies a player or entity that another region is already handling |
 | A player who is leaving is not handed to another region; if a plugin teleports them during the quit event, the remaining steps are done at the new position | The player stays in the online list after leaving, or the item on their cursor disappears |
 | Advancements, default permissions, boss bar viewers and plugin inventories can be accessed at the same time | Several regions modify the same data at the same time |
 | Queued plugins get the token before changing the world, and blocks and entities are checked again after waiting | A plugin interrupts an action halfway through, or overwrites a block that was just changed |
 | Steps of loading and unloading a chunk that notify plugins get the token before they start and return it as soon as they are done; notices to plugins that an entity has left are sent once the whole batch is unloaded | When a plugin asks for the same chunk at that moment, two regions wait for each other and the server hangs |
 | When a queued plugin uses `getChunkAtAsync` for a chunk that is already loaded, the request finishes at once, as on Paper | If the plugin then waits for the result, two regions wait for each other and the server hangs |
 | When a plugin searches an area as large as a whole world, the existing regions are walked instead | The server runs out of memory |
-| Before changing the state of the token or of a shared inventory, the server checks that enough stack is left, in case a plugin keeps calling itself | The token is never handed back, and the whole server stalls |
+| Before changing the state of the token or of a shared inventory, the server checks that enough stack is left, in case a plugin keeps calling itself; the checks in other places depend on `crash-protection.reserve-stack` | The token is never handed back, and the whole server stalls |
 | When the server itself searches an area for entities, the part outside the current region is skipped | It reads entities that another region is modifying, or two regions write to the same cache at the same time |
 | Raids skip places in other regions when they choose where to appear | Raiders appear in another region, and two regions change the same data at the same time |
 | Finding out which structure a position belongs to does not require owning the chunk where the structure starts | After a world is reopened from disk, the server may stop when players come near a structure |
-| When one step of the world tick touches another region, only that step is skipped and logged | The whole server stops |
+| An entity that no longer belongs to the current region is not deleted when an error occurs | Two regions change the same entity at once |
+| Data already saved when a player leaves is not overwritten by later steps | Vehicles and the items in them are lost |
+| When container items are read late and their content is damaged in memory, the chunk is no longer saved | The items in the chest are overwritten with nothing |
+| The header of a region file is only rewritten after a backup succeeds | When the disk is full, a damaged file is rewritten without a backup, and its chunks cannot be recovered |
+| Attribute modifiers can be changed by background threads and regions at the same time | The list changes while it is being read, so the entity fails to tick or gets a wrong value |
+| Scoreboards, teams and entity tags can be accessed at the same time | Two regions modify the same data at once, and scores or team members are lost |
+| When the server stops, items in the crafting grid go back to the inventory or drop on the ground before saving | Those items disappear |
+| When a player cannot take a vehicle along, it is saved with its chunk | The vehicle and the items inside disappear |
+| Temporary state is restored when a redstone or screen update fails halfway | Redstone in that region stops working properly |
 | After a plugin moves a mob far away directly, the paths and targets it still remembers but can no longer read are cleared | The mob fails on every tick and stays where it is |
 | When many players share a world border made by a plugin, players in different regions can start or stop watching it at the same time | Two regions modify the same list at the same time, and some players no longer see changes to the border |
 | A mob's goals and potion effects can be added and removed while they are being walked | When another plugin gets its turn halfway through, the mob is deleted or stays stuck in one behaviour |
@@ -584,4 +592,4 @@ The parts that belong to queueing plugins can be turned off together with `plugi
 
 The three items in [section 8.6](#86-cost) only make taking turns faster. Their results are exactly the same as before, and they have no switch of their own either.
 
-Some other changes simply do not have a switch yet. They are not in this table.
+Two more things do not have a switch at the moment: usage statistics are not reported, and updates are not checked for.

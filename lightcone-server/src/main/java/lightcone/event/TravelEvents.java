@@ -7,6 +7,7 @@ import lightcone.config.LightConeConfig;
 import lightcone.plugin.PluginContext;
 import lightcone.plugin.PluginTiers;
 import io.papermc.paper.entity.TeleportFlag;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
@@ -114,6 +115,12 @@ public final class TravelEvents {
      */
     public static long keepVelocity(final Set<Relative> relatives) {
         return (long)Relative.pack(relatives) << VELOCITY_SHIFT & VELOCITY_MASK;
+    }
+
+    /** {@code teleportAsync} 的旗標。設定關閉時去掉保留速度的部分，和 Folia 一樣不理會。 */
+    public static TeleportFlag[] allowed(final TeleportFlag... flags) {
+        return LightConeConfig.get().travel.keepVelocity() ? flags
+            : Arrays.stream(flags).filter(flag -> !(flag instanceof TeleportFlag.Relative)).toArray(TeleportFlag[]::new);
     }
 
     public static Set<Relative> relatives(final TeleportFlag... flags) {

@@ -73,6 +73,12 @@ public final class WorldSettings {
     public final boolean keepTickSaveTime;
     /** 區域分合時保留掛機玩家的生怪範圍 */
     public final boolean keepSpawnRange;
+    /** 挖放的方塊還不屬於玩家的區域時，等合併後再做 */
+    public final boolean retryInteractions;
+    /** 區域分合時，每隔固定時間做一次的機制照原本的節奏 */
+    public final boolean keepPeriodicTiming;
+    /** 區域分合後，實體、方塊實體與火把紀錄維持原本的順序 */
+    public final boolean keepTickOrder;
 
     WorldSettings(final Source source) {
         this.specialMobsPerWorld = source.readAuto("special-mobs-per-world", "流浪商人、掠奪者巡邏隊、夜魅、貓與殭屍圍村以整個世界計時，和原版相同。關閉時每個區域各自計時，玩家越分散，出現得越頻繁，流浪商人的機率也不會存檔。auto 平常是 true；從 CanvasMC 換過來時是 false，和原本相同。");
@@ -101,5 +107,8 @@ public final class WorldSettings {
         this.keepTickPriority = source.read("keep-block-tick-priority", true, "兩個區域合併時，保留中繼器與比較器等方塊的執行順序。關閉時順序會改變，紅石機器的結果可能不同。");
         this.keepTickSaveTime = source.read("keep-block-tick-save-time", true, "兩個區域合併時，一併調整方塊排程的存檔時間。關閉時，自動存檔可能漏掉剛合併的區塊裡還沒執行的方塊排程。");
         this.keepSpawnRange = source.read("keep-idle-player-spawn-range", true, "區域合併或分開後，沒有移動的玩家周圍仍然計入生怪範圍。關閉時，掛機玩家周圍生成的怪物會變少，直到他移動為止。");
+        this.retryInteractions = source.read("retry-interactions-at-borders", true, "玩家在區域邊緣挖掘、放置或使用方塊，而那裡暫時還不歸他所在的區域時，等兩個區域合併後自動完成，和原版的結果相同。只有兩個區域正要合併的那一兩個 tick 才會發生，平常很少遇到。關閉時直接拒絕，方塊會彈回原樣，要再點一次。");
+        this.keepPeriodicTiming = source.read("keep-periodic-timing", true, "日光感測器、烽火台、海靈核心、伏聆振測器、試煉生怪磚、寶庫這類每隔固定時間動作一次的東西，在區域合併或分開後照原本的節奏繼續，和原版相同。關閉時改看所在區域或世界的時間，合併的那一刻可能提早、延後或漏掉一次；伏聆振測器會晚一個遊戲刻。建立世界時決定，之後不變。");
+        this.keepTickOrder = source.read("keep-tick-order", true, "區域合併或分開後，實體、漏斗這類方塊實體照原本的先後執行，紅石火把的燒毀也照原本的時間計算，和一直在同一個區域時相同。關閉時，合併進來的一律排在最後面，跨越兩區的紅石與漏斗機器結果可能不同，火把可能提早燒毀。建立世界時決定，之後不變。");
     }
 }

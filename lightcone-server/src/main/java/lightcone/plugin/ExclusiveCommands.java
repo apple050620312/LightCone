@@ -40,6 +40,11 @@ public final class ExclusiveCommands {
         return PluginTiers.isActive();
     }
 
+    /** Folia 停用的管理指令要不要登記。停住其他區域的流程和這個無關，原本就有的指令照樣使用。 */
+    public static boolean hasExtraCommands() {
+        return isEnabled() && LightConeConfig.get().commands.extraCommands();
+    }
+
     /** 指令方塊與指令方塊礦車會執行指令。 */
     public static boolean runsBlocks() {
         return isEnabled() && LightConeConfig.get().commands.commandBlocks();

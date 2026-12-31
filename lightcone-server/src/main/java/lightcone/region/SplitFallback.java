@@ -13,6 +13,7 @@ import org.slf4j.Logger;
  * 區域分割時，替找不到 section 的資料決定歸屬。
  *
  * <p>分割途中原區域已經失效，這時丟出例外會讓整台伺服器停止，所以一律找得到歸屬，並記錄原因。
+ * 關閉 crash-protection.misplaced-entities 時和 Folia 相同，找不到就丟出例外。
  * 呼叫時持有分組器的寫入鎖，不可以取得其他鎖或等待。
  */
 public final class SplitFallback {
@@ -83,6 +84,10 @@ public final class SplitFallback {
     }
 
     private static <T> T any(final Long2ReferenceOpenHashMap<T> regionToData, final String what, final int x, final int z, final Entity entity) {
+        if (!LightConeConfig.get().crashProtection.misplacedEntities()) {
+            // 和 Folia 相同，找不到歸屬就中斷
+            throw new IllegalStateException("區域分割時找不到" + what + "的歸屬。座標 " + x + "," + z + (entity == null ? "" : "，實體 " + describe(entity)));
+        }
         return report(regionToData.values().iterator().next(), what, x, z, entity);
     }
 

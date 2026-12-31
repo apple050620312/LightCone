@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:14:09 +0800
+Subject: [PATCH] Add a switch for keeping velocity across teleports
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛用 teleportAsync 傳送並指定保留速度時，Folia 不理會、抵達後一律停下來；這裡照做，但沒有辦法關閉。
+加上 travel.keep-velocity，預設開啟。關閉時在 teleportAsync 的開頭就去掉速度的旗標，之後的流程都不用改。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+index 6ecc4217960f964306ce2c9bc403553d6183fd8f..def7f02ac532da251d3d100acf3cce48b356469a 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+@@ -1262,7 +1262,8 @@ public abstract class CraftEntity implements org.bukkit.entity.Entity {
+ 
+     // Paper start - more teleport API / async chunk API
+     @Override
+-    public CompletableFuture<Boolean> teleportAsync(final Location location, final TeleportCause cause, final TeleportFlag... teleportFlags) {
++    public CompletableFuture<Boolean> teleportAsync(final Location location, final TeleportCause cause, final TeleportFlag... lightcone$flags) { // LightCone - 傳送時保留速度
++        final TeleportFlag[] teleportFlags = lightcone.event.TravelEvents.allowed(lightcone$flags); // LightCone - 傳送時保留速度
+         Preconditions.checkArgument(location != null, "location cannot be null");
+         Preconditions.checkArgument(location.getWorld() != null, "Target world cannot be null");
+         Preconditions.checkState(!this.entity.generation, "Cannot teleport entity to an other world during world generation");

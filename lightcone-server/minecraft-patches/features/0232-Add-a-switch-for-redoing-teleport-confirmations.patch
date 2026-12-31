@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:25:14 +0800
+Subject: [PATCH] Add a switch for redoing teleport confirmations
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+玩家的用戶端確認傳送時，目的地已經屬於別的區域，就再傳送一次。Folia 會踢出玩家，原本沒有辦法關閉。
+加上 crash-protection.redo-teleport-confirmations，預設開啟；關閉時照 Folia 踢出，並留下相同的紀錄。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index 54eb65f9cffb652bf3a6c8b55bd95c7af2d7dc1e..e56a1a3e7cb988bfcf5be993308c27aec436ea9f 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -859,6 +859,11 @@ public class ServerGamePacketListenerImpl
+                     1)
+             ) {
+                 // LightCone start - 等待確認時區域分割了，改用跨區傳送送到同一個位置
++                if (!lightcone.config.LightConeConfig.get().crashProtection.redoTeleportConfirmations()) { // 和 Folia 相同
++                    LOGGER.warn("Disconnecting '" + this.player.getScoreboardName() + "' for out of region teleport accept");
++                    this.disconnect(Component.translatable("multiplayer.disconnect.invalid_player_movement"), org.bukkit.event.player.PlayerKickEvent.Cause.INVALID_PLAYER_MOVEMENT);
++                    return;
++                }
+                 final Vec3 destination = this.awaitingPositionFromClient;
+                 this.awaitingPositionFromClient = null;
+                 // 目前的朝向可能來自用戶端收到傳送之前送出的移動，以確認時回報的為準

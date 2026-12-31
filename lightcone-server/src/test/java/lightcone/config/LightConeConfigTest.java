@@ -55,6 +55,51 @@ class LightConeConfigTest {
         assertEquals(4, CompactRegions.splitRadius());
     }
 
+    /** 每個和 Folia 比較用的開關預設開啟，關閉時只改到自己。 */
+    @Test
+    void eachSwitchIsOnByDefaultAndOnlyChangesItself() throws Exception {
+        final java.util.Map<String, Boolean> defaults = flags(this.dir.resolve("defaults.yml"));
+        final java.util.Map<String, String> switches = java.util.Map.of(
+            "commands.extra-commands", "commands.extraCommands",
+            "plugins.scoreboard-api", "plugins.scoreboardApi",
+            "plugins.server-wide-tps", "plugins.serverWideTps",
+            "scoreboards.team-effects", "scoreboards.teamEffects",
+            "travel.keep-velocity", "travel.keepVelocity",
+            "crash-protection.finish-disconnects", "crashProtection.finishDisconnects",
+            "crash-protection.redo-teleport-confirmations", "crashProtection.redoTeleportConfirmations",
+            "saving.protect-chunk-data", "saving.protectChunkData"
+        );
+        try {
+            for (final var entry : switches.entrySet()) {
+                final String[] key = entry.getKey().split("\\.");
+                final Path file = this.dir.resolve(entry.getKey() + ".yml");
+                Files.writeString(file, key[0] + ":\n  " + key[1] + ": false\n");
+                final java.util.Map<String, Boolean> expected = new java.util.TreeMap<>(defaults);
+                assertEquals(Boolean.TRUE, expected.put(entry.getValue(), false), entry.getKey());
+                assertEquals(expected, flags(file), entry.getKey());
+            }
+        } finally {
+            LightConeConfig.load(this.dir.resolve("defaults.yml"));
+        }
+    }
+
+    private static java.util.Map<String, Boolean> flags(final Path file) throws Exception {
+        LightConeConfig.load(file);
+        final LightConeConfig config = LightConeConfig.get();
+        final java.util.Map<String, Boolean> ret = new java.util.TreeMap<>();
+        for (final java.lang.reflect.Field group : LightConeConfig.class.getFields()) {
+            if (java.lang.reflect.Modifier.isStatic(group.getModifiers()) || !group.getType().isRecord()) {
+                continue;
+            }
+            for (final java.lang.reflect.RecordComponent component : group.getType().getRecordComponents()) {
+                if (component.getType() == boolean.class) {
+                    ret.put(group.getName() + "." + component.getName(), (Boolean)component.getAccessor().invoke(group.get(config)));
+                }
+            }
+        }
+        return ret;
+    }
+
     @Test
     void behavesLikePaperUnlessTurnedOff() throws IOException {
         LightConeConfig.load(this.write(""));

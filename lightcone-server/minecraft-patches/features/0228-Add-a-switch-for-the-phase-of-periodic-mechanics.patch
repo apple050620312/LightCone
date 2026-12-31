@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:17:41 +0800
+Subject: [PATCH] Add a switch for the phase of periodic mechanics
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+日光感測器、烽火台、伏聆振測器這類每隔固定時間動作一次的東西，區域合併後在 Folia 會改用另一個區域的時間；
+這裡改成每個區塊記住自己的時間，但沒有辦法關閉。加上可以分世界的 keep-periodic-timing，預設開啟，整組一起。
+關閉時各機制照 Folia 看區域時間或世界時間，新的區域也從 1 開始計時，試煉生怪磚吐獎勵只看餘數。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+index 354c1951b6199ac97c58ca1c6e9ed5e0a1594dee..37214760fcd55905201c730eb519f17a9ca41ac7 100644
+--- a/io/papermc/paper/threadedregions/RegionizedWorldData.java
++++ b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+@@ -520,7 +520,7 @@ public final class RegionizedWorldData {
+ 
+         // tasks may be drained before the region ticks, so we must set up the tick data early just in case
+         this.updateTickData();
+-        if (this.tickData != null) this.redstoneTime = this.tickData.nonRedstoneGameTime(); // LightCone - 新區域的週期相位和世界時間一致；分割出來的區域會再改成原區域的時間
++        if (this.tickData != null && world.lightcone$settings.keepPeriodicTiming) this.redstoneTime = this.tickData.nonRedstoneGameTime(); // LightCone - 新區域的週期相位和世界時間一致；分割出來的區域會再改成原區域的時間
+     }
+ 
+     public void checkWorld(final Level against) {
+diff --git a/net/minecraft/world/entity/animal/allay/AllayAi.java b/net/minecraft/world/entity/animal/allay/AllayAi.java
+index c6c8a64120ffbf8fb87b83fbfdd495c7cc520898..90789cf2afb76476ac504722682ef79296fa01ce 100644
+--- a/net/minecraft/world/entity/animal/allay/AllayAi.java
++++ b/net/minecraft/world/entity/animal/allay/AllayAi.java
+@@ -173,7 +173,7 @@ public class AllayAi {
+             BehaviorUtils.throwItem(thrower, item, targetPos.add(0.0, 1.0, 0.0), THROW_VELOCITY, 0.2F);
+             getLikedPlayer(thrower)
+                 .ifPresent(player -> CriteriaTriggers.ALLAY_DROP_ITEM_ON_BLOCK.trigger(player, BlockPos.containing(targetPos).below(), item));
+-            if (level.lightcone$localTime(thrower.blockPosition()) % 7L == 0L && level.getRandom().nextDouble() < 0.9) { // LightCone - 使用所在區塊的時間，不會漏掉或重複
++            if (level.lightcone$localGameTime(thrower.blockPosition()) % 7L == 0L && level.getRandom().nextDouble() < 0.9) { // LightCone - 使用所在區塊的時間，不會漏掉或重複
+                 float pitch = Util.getRandom(Allay.THROW_SOUND_PITCHES, level.getRandom());
+                 level.playSound(null, thrower, SoundEvents.ALLAY_THROW, SoundSource.NEUTRAL, 1.0F, pitch);
+             }
+diff --git a/net/minecraft/world/entity/animal/nautilus/AbstractNautilus.java b/net/minecraft/world/entity/animal/nautilus/AbstractNautilus.java
+index f2243ad4f546095b0ebea424ca0b9c612dc7b437..3c9b8ee3b800c6c47252458948b843ff0847a46a 100644
+--- a/net/minecraft/world/entity/animal/nautilus/AbstractNautilus.java
++++ b/net/minecraft/world/entity/animal/nautilus/AbstractNautilus.java
+@@ -265,7 +265,7 @@ public abstract class AbstractNautilus extends TamableAnimal implements PlayerRi
+     private void applyEffects(final Level level) {
+         if (this.getFirstPassenger() instanceof Player player) {
+             boolean hasEffect = player.hasEffect(MobEffects.BREATH_OF_THE_NAUTILUS);
+-            boolean shouldRefresh = level.lightcone$localTime(this.blockPosition()) % 40L == 0L; // LightCone - 使用所在區塊的時間，不會漏掉或重複
++            boolean shouldRefresh = level.lightcone$localGameTime(this.blockPosition()) % 40L == 0L; // LightCone - 使用所在區塊的時間，不會漏掉或重複
+             if (!hasEffect || shouldRefresh) {
+                 player.addEffect(new MobEffectInstance(MobEffects.BREATH_OF_THE_NAUTILUS, 60, 0, true, true, true), org.bukkit.event.entity.EntityPotionEffectEvent.Cause.NAUTILUS); // Paper - Add cause
+             }
+diff --git a/net/minecraft/world/level/Level.java b/net/minecraft/world/level/Level.java
+index c01fc6ef51352b547d3f365bdccea214b5d94016..0ed67cdb3d5a1f2715d6eee5c8fe99f7ac9a3e3a 100644
+--- a/net/minecraft/world/level/Level.java
++++ b/net/minecraft/world/level/Level.java
+@@ -2173,9 +2173,15 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+      * 所以不會漏掉或重複觸發。只能和同一個位置的時間比較。
+      */
+     public final long lightcone$localTime(final BlockPos pos) {
++        if (!this.lightcone$settings.keepPeriodicTiming) return this.getRedstoneGameTime();
+         final LevelChunk chunk = this.getChunkIfLoaded(pos.getX() >> 4, pos.getZ() >> 4);
+         return chunk == null ? this.getRedstoneGameTime() : this.getRedstoneGameTime() + chunk.lightcone$timeOffset;
+     }
++
++    /** 和 {@link #lightcone$localTime} 相同，但關閉時是世界時間：這些機制在 Folia 看的是世界時間，不是區域的時間。 */
++    public final long lightcone$localGameTime(final BlockPos pos) {
++        return this.lightcone$settings.keepPeriodicTiming ? this.lightcone$localTime(pos) : this.getGameTime();
++    }
+     // LightCone end - 週期相位跟著區塊走
+ 
+     @Override
+diff --git a/net/minecraft/world/level/block/entity/PotentSulfurBlockEntity.java b/net/minecraft/world/level/block/entity/PotentSulfurBlockEntity.java
+index d0f32f1335cef12e1149fcc8257d077077fbb469..68024cdf81d9736ba28a2c9268cd71a2f2a25af1 100644
+--- a/net/minecraft/world/level/block/entity/PotentSulfurBlockEntity.java
++++ b/net/minecraft/world/level/block/entity/PotentSulfurBlockEntity.java
+@@ -48,7 +48,7 @@ public class PotentSulfurBlockEntity extends BlockEntity {
+     public int waitingCountdown = -1;
+     public long eruptionTick = -1L;
+     public static BlockEntityTicker<PotentSulfurBlockEntity> SERVER_NAUSEA_EFFECT_TICKER = (level, pos, state, potentSulfur) -> {
+-        if (level.lightcone$localTime(pos) % 10L == 0L) { // LightCone - 使用所在區塊的時間，不會漏掉或重複
++        if (level.lightcone$localGameTime(pos) % 10L == 0L) { // LightCone - 使用所在區塊的時間，不會漏掉或重複
+             BlockPos sourceBlock = findNoxiousGasSourceBlock(level, pos);
+             if (sourceBlock != null) {
+                 for (LivingEntity entity : getNearbyLivingEntities(level, sourceBlock)) {
+@@ -81,7 +81,7 @@ public class PotentSulfurBlockEntity extends BlockEntity {
+         }
+     };
+     public static BlockEntityTicker<PotentSulfurBlockEntity> SERVER_WAITING_COUNTDOWN_TICKER = (level, pos, state, entity) -> {
+-        if (level.lightcone$localTime(pos) % 20L == 0L) { // LightCone - 使用所在區塊的時間，不會漏掉或重複
++        if (level.lightcone$localGameTime(pos) % 20L == 0L) { // LightCone - 使用所在區塊的時間，不會漏掉或重複
+             BlockPos sourceBlock = findNoxiousGasSourceBlock(level, pos);
+             if (sourceBlock != null) {
+                 if (entity.waitingCountdown <= 0) {
+diff --git a/net/minecraft/world/level/block/entity/trialspawner/TrialSpawnerStateData.java b/net/minecraft/world/level/block/entity/trialspawner/TrialSpawnerStateData.java
+index 1eeebed7ecdebb0e2ee4cf86d3aa7f615dea3841..7258ace7a410d7d0a029fc88d95166716d788323 100644
+--- a/net/minecraft/world/level/block/entity/trialspawner/TrialSpawnerStateData.java
++++ b/net/minecraft/world/level/block/entity/trialspawner/TrialSpawnerStateData.java
+@@ -119,7 +119,7 @@ public class TrialSpawnerStateData {
+     }
+ 
+     public void tryDetectPlayers(final ServerLevel level, final BlockPos pos, final TrialSpawner trialSpawner) {
+-        boolean isThrottled = (pos.asLong() + level.lightcone$localTime(pos)) % 20L != 0L; // LightCone - 使用所在區塊的時間，不會漏掉或重複
++        boolean isThrottled = (pos.asLong() + level.lightcone$localGameTime(pos)) % 20L != 0L; // LightCone - 使用所在區塊的時間，不會漏掉或重複
+         if (!isThrottled) {
+             if (!trialSpawner.getState().equals(TrialSpawnerState.COOLDOWN) || !trialSpawner.isOminous()) {
+                 List<UUID> inLineOfSightPlayers = trialSpawner.getPlayerDetector()
+@@ -221,6 +221,7 @@ public class TrialSpawnerStateData {
+ 
+     public boolean isReadyToEjectItems(final ServerLevel serverLevel, final float timeBetweenEjections, final int targetCooldownLength) {
+         long cooldownStartedAt = this.cooldownEndsAt - targetCooldownLength;
++        if (!serverLevel.lightcone$settings.keepPeriodicTiming) return (float)(serverLevel.getGameTime() - cooldownStartedAt) % timeBetweenEjections == 0.0F;
+         // LightCone start - 世界時間可能一次前進好幾格，只看餘數會跳過，獎勵就吐不出來。結束時間會存檔，所以仍以世界時間為準
+         final long elapsed = serverLevel.getGameTime() - cooldownStartedAt;
+         final long previous = this.lightcone$lastEjectionCheck;
+diff --git a/net/minecraft/world/level/block/entity/vault/VaultBlockEntity.java b/net/minecraft/world/level/block/entity/vault/VaultBlockEntity.java
+index 8afe4ab40d2b1b51ae613ec910f4f95cc0364354..d54d1d72726e7d9b05605e7f228dd7754e80f226 100644
+--- a/net/minecraft/world/level/block/entity/vault/VaultBlockEntity.java
++++ b/net/minecraft/world/level/block/entity/vault/VaultBlockEntity.java
+@@ -236,7 +236,7 @@ public class VaultBlockEntity extends BlockEntity {
+             final VaultSharedData sharedData
+         ) {
+             VaultState currentState = blockState.getValue(VaultBlock.STATE);
+-            if (shouldCycleDisplayItem(serverLevel.lightcone$localTime(pos), currentState)) { // LightCone - 使用所在區塊的時間，不會漏掉或重複
++            if (shouldCycleDisplayItem(serverLevel.lightcone$localGameTime(pos), currentState)) { // LightCone - 使用所在區塊的時間，不會漏掉或重複
+                 cycleDisplayItemFromLootTable(serverLevel, currentState, config, sharedData, pos);
+             }
+ 
+diff --git a/net/minecraft/world/level/gameevent/vibrations/VibrationSelector.java b/net/minecraft/world/level/gameevent/vibrations/VibrationSelector.java
+index d953a36ee169c5aa3a5129c241ffd244c33aa81d..612ab121b24d8ef914cf91230a394ff937f9c8f3 100644
+--- a/net/minecraft/world/level/gameevent/vibrations/VibrationSelector.java
++++ b/net/minecraft/world/level/gameevent/vibrations/VibrationSelector.java
+@@ -53,6 +53,12 @@ public class VibrationSelector {
+         }
+     }
+ 
++    // LightCone start - 使用世界時間時，合併後變小就再等，和 Folia 相同
++    public Optional<VibrationInfo> lightcone$beforeWorldTime(final long time) {
++        return this.currentVibrationData.filter(candidate -> candidate.tick() < time).map(VibrationSelector.VibrationEvent::event);
++    }
++    // LightCone end - 使用世界時間時，合併後變小就再等，和 Folia 相同
++
+     // LightCone start - 沒有候選時不必查時間
+     public boolean lightcone$isEmpty() {
+         return this.currentVibrationData.isEmpty();
+diff --git a/net/minecraft/world/level/gameevent/vibrations/VibrationSystem.java b/net/minecraft/world/level/gameevent/vibrations/VibrationSystem.java
+index 33d6f1536dcc81494510b8ee5e96a536392ededa..83a5b445f7f12dc0d1721d29a4b80c707935183a 100644
+--- a/net/minecraft/world/level/gameevent/vibrations/VibrationSystem.java
++++ b/net/minecraft/world/level/gameevent/vibrations/VibrationSystem.java
+@@ -260,7 +260,7 @@ public interface VibrationSystem {
+             final Vec3 origin,
+             final Vec3 dest
+         ) {
+-            data.selectionStrategy.addCandidate(new VibrationInfo(event, (float)origin.distanceTo(dest), origin, context.sourceEntity()), level.lightcone$localTime(BlockPos.containing(dest))); // LightCone - 使用所在區塊的時間；世界時間和區域不同步，會晚 1 個 tick
++            data.selectionStrategy.addCandidate(new VibrationInfo(event, (float)origin.distanceTo(dest), origin, context.sourceEntity()), level.lightcone$localGameTime(BlockPos.containing(dest))); // LightCone - 使用所在區塊的時間；世界時間和區域不同步，會晚 1 個 tick
+         }
+ 
+         public static float distanceBetweenInBlocks(final BlockPos origin, final BlockPos dest) {
+@@ -308,9 +308,11 @@ public interface VibrationSystem {
+         private static void trySelectAndScheduleVibration(final ServerLevel serverLevel, final VibrationSystem.Data data, final VibrationSystem.User user) {
+             // LightCone start - 使用所在區塊的時間；世界時間和區域不同步，會晚 1 個 tick
+             if (data.getSelectionStrategy().lightcone$isEmpty()) return;
+-            final Optional<Vec3> listener = user.getPositionSource().getPosition(serverLevel);
+-            data.getSelectionStrategy()
++            final boolean local = serverLevel.lightcone$settings.keepPeriodicTiming;
++            final Optional<Vec3> listener = local ? user.getPositionSource().getPosition(serverLevel) : Optional.empty();
++            (local ? data.getSelectionStrategy()
+                 .chosenCandidate(listener.isPresent() ? serverLevel.lightcone$localTime(BlockPos.containing(listener.get())) : serverLevel.getRedstoneGameTime())
++                : data.getSelectionStrategy().lightcone$beforeWorldTime(serverLevel.getGameTime()))
+             // LightCone end - 使用所在區塊的時間；世界時間和區域不同步，會晚 1 個 tick
+                 .ifPresent(
+                     context -> {

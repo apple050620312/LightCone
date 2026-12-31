@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:10:18 +0800
+Subject: [PATCH] Add a switch for server-wide TPS
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+在區域以外查詢 TPS 與 tick 耗時，Folia 會丟出例外；這裡改成回答整台伺服器的數值，並恢復 /mspt，但沒有辦法關閉。
+加上 plugins.server-wide-tps，預設開啟。關閉時照 Folia 的方式找目前的區域，找不到就丟出相同的例外；
+全伺服器的 tick 耗時也不寫入，和 Folia 一樣是空的，也不登記 /mspt。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/io/papermc/paper/command/PaperCommands.java b/src/main/java/io/papermc/paper/command/PaperCommands.java
+index 66daeaa89f3cbf82672a919c708f488a1c02874f..c3af6b7d7c7f83a9b45c390a28090b9e11f4436a 100644
+--- a/src/main/java/io/papermc/paper/command/PaperCommands.java
++++ b/src/main/java/io/papermc/paper/command/PaperCommands.java
+@@ -34,7 +34,7 @@ public final class PaperCommands {
+ 
+     public static void registerCommands() {
+         // Paper commands go here
+-        registerInternalCommand(PaperMSPTCommand.create(), "paper", PaperMSPTCommand.DESCRIPTION, List.of(), Set.of()); // LightCone - 顯示全伺服器的 tick 耗時
++        if (lightcone.plugin.GlobalView.isServerWide()) registerInternalCommand(PaperMSPTCommand.create(), "paper", PaperMSPTCommand.DESCRIPTION, List.of(), Set.of()); // LightCone - 顯示全伺服器的 tick 耗時
+         registerInternalCommand(PaperVersionCommand.create(), "bukkit", PaperVersionCommand.DESCRIPTION, List.of("ver", "about"), Set.of());
+         registerInternalCommand(PaperPluginsCommand.create(), "bukkit", PaperPluginsCommand.DESCRIPTION, List.of("pl"), Set.of());
+     }
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+index ff4884dcedbd1852ceecf93aec8b513baaf1d183..68040ced611740fd1f36e9e08f5f33b251643dab 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftServer.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+@@ -2825,7 +2825,7 @@ public final class CraftServer implements Server {
+     @Override
+     public long[] getTickTimes() {
+         // LightCone start - 任何執行緒都可以查詢
+-        final io.papermc.paper.threadedregions.TickRegionScheduler.RegionScheduleHandle handle = lightcone.plugin.GlobalView.region();
++        final io.papermc.paper.threadedregions.TickRegionScheduler.RegionScheduleHandle handle = lightcone.plugin.GlobalView.isServerWide() ? lightcone.plugin.GlobalView.region() : null;
+         if (handle != null) {
+             return handle.getTickReport5s(System.nanoTime()).timePerTickData().rawData().clone();
+         }
