@@ -1,7 +1,5 @@
 package lightcone.entity;
 
-import java.util.Map;
-import net.minecraft.nbt.Tag;
 import org.bukkit.NamespacedKey;
 
 /**
@@ -9,11 +7,6 @@ import org.bukkit.NamespacedKey;
  * 不必組出完整的名稱，也不必翻整張表。位元只加不減：拿掉一個鍵之後位元還在，只是多查一次表。
  */
 public final class DataKeys {
-
-    /** 還沒有任何鍵。 */
-    public static final long NONE = 0;
-    /** 不知道有哪些鍵，每次都要查表。外掛拿到整張表之後就一直是這樣，因為之後的修改不會通知我們。 */
-    public static final long UNKNOWN = -1;
 
     private static final int[] POWERS = new int[64];
 
@@ -35,14 +28,6 @@ public final class DataKeys {
     public static long bit(final NamespacedKey key) {
         final String value = key.getKey();
         return bit((key.getNamespace().hashCode() * 31 + ':') * power(value.length()) + value.hashCode());
-    }
-
-    public static long bits(final Map<String, Tag> tags) {
-        long bits = NONE;
-        for (final String name : tags.keySet()) {
-            bits |= bit(name);
-        }
-        return bits;
     }
 
     private static long bit(final int hash) {

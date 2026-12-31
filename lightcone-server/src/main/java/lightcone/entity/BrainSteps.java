@@ -46,19 +46,25 @@ public final class BrainSteps<E extends LivingEntity> {
     private final long[] running;
     /** 不能靠通知得知狀態的行為（外掛的類別，或同時屬於別處），每次都要詢問。 */
     private final long[] unknown;
+    /** 每一層集合改變時都會通知；外掛放進自己的集合時不會。 */
+    private final boolean watched;
 
     @SuppressWarnings("unchecked")
     public BrainSteps(final Brain<E> brain, final Map<Integer, Map<Activity, Set<BehaviorControl<? super E>>>> behaviorsByPriority) {
+        boolean watched = true;
         final List<Activity> groups = new ArrayList<>();
         final List<Integer> groupEnds = new ArrayList<>();
         final List<BehaviorControl<? super E>> behaviors = new ArrayList<>();
         for (final Map<Activity, Set<BehaviorControl<? super E>>> byActivity : behaviorsByPriority.values()) {
+            watched &= Watched.isWatched(byActivity);
             for (final Map.Entry<Activity, Set<BehaviorControl<? super E>>> entry : byActivity.entrySet()) {
+                watched &= Watched.isWatched(entry.getValue());
                 behaviors.addAll(entry.getValue());
                 groups.add(entry.getKey());
                 groupEnds.add(behaviors.size());
             }
         }
+        this.watched = watched;
         final int size = behaviors.size();
         this.groups = groups.toArray(new Activity[0]);
         this.groupEnds = groupEnds.stream().mapToInt(Integer::intValue).toArray();
@@ -84,6 +90,11 @@ public final class BrainSteps<E extends LivingEntity> {
                 slot.set(this.behaviors[i].getStatus() == Behavior.Status.RUNNING);
             }
         }
+    }
+
+    /** 這份清單改變時一定會收到通知。不是的話不能使用，要照原本的方式走訪。 */
+    public boolean isWatched() {
+        return this.watched;
     }
 
     /** 和原本的雙層走訪相同；活動和記憶都可能在途中改變，所以每次都看目前的狀態。 */

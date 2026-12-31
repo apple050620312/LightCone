@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 10:07:45 +0800
+Subject: [PATCH] Notice when plugins replace a single menu slot
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛可以直接換掉選單裡的一格，格子的數量不變。原本只看數量，不會重新判斷這一格屬於哪個外掛，排隊執行的外掛可能在沒有
+執行權時執行。現在逐格比對是不是同一個物件。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/inventory/AbstractContainerMenu.java b/net/minecraft/world/inventory/AbstractContainerMenu.java
+index c37ceee3c3641c5fcf5a6dd6eb88abbac895ea1b..81642136ca03d1cf0dfeb75bf9cca5578aab5538 100644
+--- a/net/minecraft/world/inventory/AbstractContainerMenu.java
++++ b/net/minecraft/world/inventory/AbstractContainerMenu.java
+@@ -91,16 +91,29 @@ public abstract class AbstractContainerMenu {
+ 
+     // LightCone start - 排隊執行的外掛
+     private io.papermc.paper.plugin.configuration.@Nullable PluginMeta lightcone$pluginOwner;
+-    private int lightcone$checkedSlots = -1;
++    private Slot @Nullable [] lightcone$checkedSlots;
+ 
+-    /** 格子只在建立選單時加入，數量沒變就不重新查。 */
++    /** 格子和上次相同就不重新查。外掛可能直接換掉其中一格，所以不能只看數量。 */
+     public io.papermc.paper.plugin.configuration.@Nullable PluginMeta lightcone$pluginOwner() {
+-        if (this.lightcone$checkedSlots != this.slots.size()) {
+-            this.lightcone$checkedSlots = this.slots.size();
++        if (!this.lightcone$sameSlots()) {
++            this.lightcone$checkedSlots = this.slots.toArray(new Slot[0]);
+             this.lightcone$pluginOwner = lightcone.plugin.PluginCallbacks.menuOwner(this);
+         }
+         return this.lightcone$pluginOwner;
+     }
++
++    private boolean lightcone$sameSlots() {
++        final Slot[] checked = this.lightcone$checkedSlots;
++        if (checked == null || checked.length != this.slots.size()) {
++            return false;
++        }
++        for (int i = 0; i < checked.length; i++) {
++            if (checked[i] != this.slots.get(i)) {
++                return false;
++            }
++        }
++        return true;
++    }
+     // LightCone end - 排隊執行的外掛
+ 
+     /** 內容的主人離開了世界，由觀看者的區域關上畫面；在那之前的點擊都沒有作用。 */

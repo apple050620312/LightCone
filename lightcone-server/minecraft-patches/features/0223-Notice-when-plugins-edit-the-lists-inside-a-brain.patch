@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 10:07:44 +0800
+Subject: [PATCH] Notice when plugins edit the lists inside a brain
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+有些外掛用反射取得生物的行為清單，直接加入或移除行為。伺服器另外記著攤平後的清單，原本不知道這些修改，所以加入的行為
+不會執行，移除的行為仍然會執行。
+
+- 行為、感測器與記憶的清單改變時都會通知，攤平的版本與所屬的外掛跟著重新整理
+- 外掛換上自己的集合時，照原本的方式走訪
+- 感測器改用陣列走訪，順序和原本相同
+- 可以用 entities.brain-steps 關閉攤平的清單
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/ai/Brain.java b/net/minecraft/world/entity/ai/Brain.java
+index 8e7ec5f1ddf41fd03c53adaab37d4b962bca0ff2..eb9bc7dbf1966ce5c34d92540a5899ec9edc86de 100644
+--- a/net/minecraft/world/entity/ai/Brain.java
++++ b/net/minecraft/world/entity/ai/Brain.java
+@@ -37,9 +37,14 @@ import org.jspecify.annotations.Nullable;
+ 
+ public class Brain<E extends LivingEntity> {
+     private static final int SCHEDULE_UPDATE_DELAY = 20;
+-    private final Map<MemoryModuleType<?>, MemorySlot<?>> memories = Maps.newHashMap();
+-    private final Map<SensorType<? extends Sensor<? super E>>, Sensor<? super E>> sensors = Maps.newLinkedHashMap();
+-    private final Map<Integer, Map<Activity, Set<BehaviorControl<? super E>>>> availableBehaviorsByPriority = Maps.newTreeMap();
++    // LightCone start - 攤平行為清單；外掛會用反射直接改這幾個集合
++    private final Map<MemoryModuleType<?>, MemorySlot<?>> lightcone$memories = Maps.newHashMap(); // 平常讀寫都用這個
++    private final Map<MemoryModuleType<?>, MemorySlot<?>> lightcone$watchedMemories = lightcone.entity.Watched.map(this.lightcone$memories, this::lightcone$memoriesEdited);
++    private final Map<MemoryModuleType<?>, MemorySlot<?>> memories = this.lightcone$watchedMemories;
++    private final Runnable lightcone$behaviorsEdited = () -> { this.lightcone$steps = null; this.lightcone$ownersKnown = false; };
++    // LightCone end - 攤平行為清單
++    private final Map<SensorType<? extends Sensor<? super E>>, Sensor<? super E>> sensors = lightcone.entity.Watched.map(Maps.newLinkedHashMap(), this::lightcone$sensorsEdited); // LightCone - 攤平行為清單
++    private final Map<Integer, Map<Activity, Set<BehaviorControl<? super E>>>> availableBehaviorsByPriority = lightcone.entity.Watched.map(Maps.newTreeMap(), this.lightcone$behaviorsEdited); // LightCone - 攤平行為清單
+     private @Nullable EnvironmentAttribute<Activity> schedule;
+     private final Map<Activity, Set<Pair<MemoryModuleType<?>, MemoryStatus>>> activityRequirements = Maps.newHashMap();
+     private final Map<Activity, Set<MemoryModuleType<?>>> activityMemoriesToEraseWhenStopped = Maps.newHashMap();
+@@ -83,8 +88,6 @@ public class Brain<E extends LivingEntity> {
+             Sensor<? super E> newSensor = (Sensor<? super E>)sensorType.create();
+             newSensor.randomlyDelayStart(randomSource);
+             this.sensors.put(sensorType, newSensor);
+-            if (this.lightcone$owner == null) this.lightcone$owner = lightcone.plugin.PluginCallbacks.subclassOwner(newSensor); // LightCone - 排隊執行的外掛
+-            this.lightcone$natives = lightcone.plugin.NativeAccess.withNative(this.lightcone$natives, newSensor); // LightCone - 外掛存取別的區域
+ 
+             for (MemoryModuleType<?> type : newSensor.requires()) {
+                 this.registerMemory(type);
+@@ -109,14 +112,14 @@ public class Brain<E extends LivingEntity> {
+             return;
+         }
+         final MemorySlot<?> slot = MemorySlot.create();
+-        final int index = this.memories.size();
++        final int index = this.lightcone$registered++; // 不看目前有幾種：外掛可能拿掉過
+         if (index < this.lightcone$slots.length) {
+             slot.lightcone$setOwner(this, 1L << index);
+             this.lightcone$slots[index] = slot;
+         } else {
+             this.lightcone$allTracked = false;
+         }
+-        this.memories.put(memoryType, slot);
++        this.lightcone$memories.put(memoryType, slot);
+         this.lightcone$steps = null; // 原本沒有登記的記憶可能是某個行為的條件
+         // LightCone end - 攤平行為清單
+     }
+@@ -128,20 +131,48 @@ public class Brain<E extends LivingEntity> {
+     public long lightcone$expiringMemories;
+     private final MemorySlot<?>[] lightcone$slots = new MemorySlot<?>[Long.SIZE];
+     private boolean lightcone$allTracked = true;
++    private int lightcone$registered;
+     private lightcone.entity.@Nullable BrainSteps<E> lightcone$steps;
+ 
+     /** 沒有登記或沒有位元時是 0。 */
+     public long lightcone$memoryBit(final MemoryModuleType<?> type) {
+         final MemorySlot<?> slot = this.memories.get(type);
+-        return slot == null ? 0L : slot.lightcone$bit();
++        return slot == null ? 0L : slot.lightcone$bit(this);
++    }
++
++    /** 外掛直接改了記憶的清單：位元不能再用，之後照原本的方式判斷。 */
++    private void lightcone$memoriesEdited() {
++        this.lightcone$allTracked = false;
++        this.lightcone$steps = null;
++    }
++
++    private void lightcone$sensorsEdited() {
++        this.lightcone$sensors = null;
++        this.lightcone$ownersKnown = false;
++    }
++
++    private Sensor<? super E> @Nullable [] lightcone$sensors;
++
++    /** 感測器，順序和清單相同。每個生物每個 tick 都要走訪，陣列比雜湊表快。 */
++    @SuppressWarnings("unchecked")
++    private Sensor<? super E>[] lightcone$sensors() {
++        Sensor<? super E>[] sensors = this.lightcone$sensors;
++        if (sensors == null || !lightcone.entity.Watched.isWatched(this.sensors)) { // 外掛可能把整份清單換成自己的，之後不會通知
++            this.lightcone$sensors = sensors = this.sensors.values().toArray(new Sensor[0]);
++        }
++        return sensors;
+     }
+ 
+-    private lightcone.entity.BrainSteps<E> lightcone$steps() {
++    /** @return 要照原本的方式走訪時是 null：開關關閉，或外掛換上自己的集合，之後的修改不會通知 */
++    private lightcone.entity.@Nullable BrainSteps<E> lightcone$steps() {
++        if (!lightcone.entity.EntitySwitches.brainSteps || this.memories != this.lightcone$watchedMemories || !lightcone.entity.Watched.isWatched(this.availableBehaviorsByPriority)) {
++            return null;
++        }
+         lightcone.entity.BrainSteps<E> steps = this.lightcone$steps;
+         if (steps == null) {
+             this.lightcone$steps = steps = new lightcone.entity.BrainSteps<>(this, this.availableBehaviorsByPriority);
+         }
+-        return steps;
++        return steps.isWatched() ? steps : null;
+     }
+     // LightCone end - 攤平行為清單
+ 
+@@ -175,7 +206,8 @@ public class Brain<E extends LivingEntity> {
+     }
+ 
+     private <T> @Nullable MemorySlot<T> getMemorySlotIfPresent(final MemoryModuleType<T> memoryType) {
+-        return (MemorySlot<T>)this.memories.get(memoryType);
++        // LightCone - 攤平行為清單：查詢非常頻繁，直接查裡面的表；外掛把整張表換掉時才查換上的那張
++        return (MemorySlot<T>)(this.memories == this.lightcone$watchedMemories ? this.lightcone$memories : this.memories).get(memoryType);
+     }
+ 
+     private <T> MemorySlot<T> getMemorySlot(final MemoryModuleType<T> memoryType) {
+@@ -308,8 +340,9 @@ public class Brain<E extends LivingEntity> {
+     public List<BehaviorControl<? super E>> getRunningBehaviors() {
+         List<BehaviorControl<? super E>> runningBehaviours = new ObjectArrayList<>();
+         // LightCone start - 攤平行為清單
+-        if (lightcone.entity.EntitySwitches.brainSteps) {
+-            this.lightcone$steps().collectRunning(runningBehaviours);
++        final lightcone.entity.BrainSteps<E> steps = this.lightcone$steps();
++        if (steps != null) {
++            steps.collectRunning(runningBehaviours);
+             return runningBehaviours;
+         }
+         // LightCone end - 攤平行為清單
+@@ -408,15 +441,15 @@ public class Brain<E extends LivingEntity> {
+         for (Pair<Integer, ? extends BehaviorControl<? super E>> pair : behaviorPriorityPairs) {
+             BehaviorControl<? super E> behavior = (BehaviorControl<? super E>)pair.getSecond();
+ 
+-            if (this.lightcone$owner == null) this.lightcone$owner = lightcone.plugin.PluginCallbacks.subclassOwner(behavior); // LightCone - 排隊執行的外掛
+-            this.lightcone$natives = lightcone.plugin.NativeAccess.withNative(this.lightcone$natives, behavior); // LightCone - 外掛存取別的區域
+             for (MemoryModuleType<?> requiredMemory : behavior.getRequiredMemories()) {
+                 this.registerMemory(requiredMemory);
+             }
+ 
+             this.availableBehaviorsByPriority
+-                .computeIfAbsent(pair.getFirst(), key -> Maps.newHashMap())
+-                .computeIfAbsent(activity, key -> Sets.newLinkedHashSet())
++                // LightCone start - 攤平行為清單
++                .computeIfAbsent(pair.getFirst(), key -> lightcone.entity.Watched.map(Maps.newHashMap(), this.lightcone$behaviorsEdited))
++                .computeIfAbsent(activity, key -> lightcone.entity.Watched.set(this.lightcone$behaviorsEdited))
++                // LightCone end - 攤平行為清單
+                 .add(behavior);
+         }
+         this.lightcone$steps = null; // LightCone - 攤平行為清單
+@@ -433,18 +466,52 @@ public class Brain<E extends LivingEntity> {
+     }
+ 
+     private io.papermc.paper.plugin.configuration.@Nullable PluginMeta lightcone$owner; // LightCone - 排隊執行的外掛
+-    public io.papermc.paper.plugin.configuration.@Nullable PluginMeta lightcone$plugin() { return this.lightcone$owner; } // LightCone - 排隊執行的外掛
++    public io.papermc.paper.plugin.configuration.@Nullable PluginMeta lightcone$plugin() { this.lightcone$findOwners(); return this.lightcone$owner; } // LightCone - 排隊執行的外掛
+     // LightCone start - 外掛存取別的區域
+     /** 標示支援的外掛的行為與感測器有哪幾種；絕大多數生物是 null */
+     private @Nullable Set<lightcone.plugin.NativeAccess.GoalKind> lightcone$natives;
+-    public @Nullable Set<lightcone.plugin.NativeAccess.GoalKind> lightcone$natives() { return this.lightcone$natives; }
++    public @Nullable Set<lightcone.plugin.NativeAccess.GoalKind> lightcone$natives() { this.lightcone$findOwners(); return this.lightcone$natives; }
++
++    private boolean lightcone$ownersKnown;
++
++    /**
++     * 行為與感測器屬於哪些外掛。清單改變之後重新看一次，包括外掛用反射直接改的；
++     * 有一份清單的修改不會通知時，每次都重新看，否則排隊的外掛可能在沒有執行權時執行。
++     */
++    private void lightcone$findOwners() {
++        final boolean watched = lightcone.entity.Watched.isWatched(this.sensors) && lightcone.entity.Watched.isWatched(this.availableBehaviorsByPriority);
++        if (this.lightcone$ownersKnown && watched) {
++            return;
++        }
++        io.papermc.paper.plugin.configuration.PluginMeta owner = null;
++        Set<lightcone.plugin.NativeAccess.GoalKind> natives = null;
++        for (final Sensor<? super E> sensor : this.sensors.values()) {
++            if (owner == null) owner = lightcone.plugin.PluginCallbacks.subclassOwner(sensor);
++            natives = lightcone.plugin.NativeAccess.withNative(natives, sensor);
++        }
++        boolean known = watched;
++        for (final Map<Activity, Set<BehaviorControl<? super E>>> byActivity : this.availableBehaviorsByPriority.values()) {
++            known &= lightcone.entity.Watched.isWatched(byActivity);
++            for (final Set<BehaviorControl<? super E>> behaviors : byActivity.values()) {
++                known &= lightcone.entity.Watched.isWatched(behaviors);
++                for (final BehaviorControl<? super E> behavior : behaviors) {
++                    if (owner == null) owner = lightcone.plugin.PluginCallbacks.subclassOwner(behavior);
++                    natives = lightcone.plugin.NativeAccess.withNative(natives, behavior);
++                }
++            }
++        }
++        this.lightcone$owner = owner;
++        this.lightcone$natives = natives;
++        this.lightcone$ownersKnown = known;
++    }
+     // LightCone end - 外掛存取別的區域
+ 
+     public void tick(final ServerLevel level, final E body) {
+         // LightCone start - 行為或感測器是排隊外掛的類別
+-        if (this.lightcone$owner != null) {
++        final io.papermc.paper.plugin.configuration.PluginMeta owner = this.lightcone$plugin();
++        if (owner != null) {
+             lightcone.tracker.TrackerPass.beforePluginCode();
+-            lightcone.plugin.PluginCallbacks.run(this.lightcone$owner, () -> this.lightcone$tick(level, body));
++            lightcone.plugin.PluginCallbacks.run(owner, () -> this.lightcone$tick(level, body));
+             return;
+         }
+         final lightcone.plugin.PluginCalls.Scope held = lightcone.plugin.PluginCalls.held(); // 標示支援的外掛可能在途中換到別的區域
+@@ -470,6 +537,14 @@ public class Brain<E extends LivingEntity> {
+     }
+ 
+     private void tickSensors(final ServerLevel level, final E body) {
++        // LightCone start - 攤平行為清單
++        if (lightcone.entity.EntitySwitches.brainSteps) {
++            for (final Sensor<? super E> sensor : this.lightcone$sensors()) {
++                sensor.tick(level, body);
++            }
++            return;
++        }
++        // LightCone end - 攤平行為清單
+         for (Sensor<? super E> sensor : this.sensors.values()) {
+             sensor.tick(level, body);
+         }
+@@ -477,7 +552,7 @@ public class Brain<E extends LivingEntity> {
+ 
+     private void forgetOutdatedMemories() {
+         // LightCone start - 攤平行為清單；沒有期限的記憶不需要處理
+-        if (lightcone.entity.EntitySwitches.brainSteps && this.lightcone$allTracked) {
++        if (lightcone.entity.EntitySwitches.brainSteps && this.lightcone$allTracked && this.memories == this.lightcone$watchedMemories) {
+             for (long bits = this.lightcone$expiringMemories; bits != 0L; bits &= bits - 1L) {
+                 this.lightcone$slots[Long.numberOfTrailingZeros(bits)].tick();
+             }
+@@ -519,8 +594,9 @@ public class Brain<E extends LivingEntity> {
+     private void startEachNonRunningBehavior(final ServerLevel level, final E body) {
+         long time = level.getGameTime();
+         // LightCone start - 攤平行為清單
+-        if (lightcone.entity.EntitySwitches.brainSteps) {
+-            this.lightcone$steps().start(this, this.activeActivities, level, body, time);
++        final lightcone.entity.BrainSteps<E> steps = this.lightcone$steps();
++        if (steps != null) {
++            steps.start(this, this.activeActivities, level, body, time);
+             return;
+         }
+         // LightCone end - 攤平行為清單
+diff --git a/net/minecraft/world/entity/ai/memory/MemorySlot.java b/net/minecraft/world/entity/ai/memory/MemorySlot.java
+index 16518d96e465281ac0e26b8b0b5be20c26dc7f69..714a44baa700c609b0a075edad14fd2cee996f70 100644
+--- a/net/minecraft/world/entity/ai/memory/MemorySlot.java
++++ b/net/minecraft/world/entity/ai/memory/MemorySlot.java
+@@ -53,8 +53,9 @@ public class MemorySlot<T> {
+         this.lightcone$bit = bit;
+     }
+ 
+-    public long lightcone$bit() {
+-        return this.lightcone$bit;
++    /** 外掛可能把別的 Brain 的記憶放進來，那時位元的意思不同，視為沒有。 */
++    public long lightcone$bit(final net.minecraft.world.entity.ai.Brain<?> brain) {
++        return this.lightcone$owner == brain ? this.lightcone$bit : 0L;
+     }
+ 
+     private void lightcone$changed() {

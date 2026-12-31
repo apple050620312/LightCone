@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:17:44 +0800
+Subject: [PATCH] Let the plugin data map keep track of its own keys
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛資料「可能有哪些鍵」的位元改由存放資料的表自己記錄。有些外掛的函式庫用反射拿到這張表再直接寫入，原本不會更新位元，
+之後用 PersistentDataContainer 的方法查同一個鍵會查不到。現在不管從哪裡寫入都會更新。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/persistence/CraftPersistentDataContainer.java b/src/main/java/org/bukkit/craftbukkit/persistence/CraftPersistentDataContainer.java
+index f9dac94b237ddc336d9b3463f44ddc333f616aa9..f2e49206bbced9e5f4c85ec048406d70101f219f 100644
+--- a/src/main/java/org/bukkit/craftbukkit/persistence/CraftPersistentDataContainer.java
++++ b/src/main/java/org/bukkit/craftbukkit/persistence/CraftPersistentDataContainer.java
+@@ -19,23 +19,10 @@ import org.jetbrains.annotations.NotNull;
+ 
+ public class CraftPersistentDataContainer extends io.papermc.paper.persistence.PaperPersistentDataContainerView implements PersistentDataContainer { // Paper - split up view and mutable
+ 
+-    private final Map<String, Tag> customDataTags = new HashMap<>();
+-    // LightCone start - 沒有的鍵不必查表
+-    private static final java.lang.invoke.VarHandle LIGHTCONE$KEYS = ca.spottedleaf.concurrentutil.util.ConcurrentUtil.getVarHandle(CraftPersistentDataContainer.class, "lightcone$keys", long.class);
+-    /** 可能有哪些鍵，見 {@link lightcone.entity.DataKeys}。只會加上位元，不會拿掉。 */
+-    private long lightcone$keys = lightcone.entity.DataKeys.NONE;
+-
+-    /** 鍵放進表裡之前要先呼叫。外掛可能從好幾條執行緒寫入，漏掉一個位元就會一直讀不到那個鍵，所以不能先讀再寫回去。 */
+-    private void lightcone$adding(final long bits) {
+-        if ((this.lightcone$keys & bits) != bits) {
+-            LIGHTCONE$KEYS.getAndBitwiseOr(this, bits);
+-        }
+-    }
+-    // LightCone end - 沒有的鍵不必查表
++    private final Map<String, Tag> customDataTags = new lightcone.entity.KeyedTags(); // LightCone - 沒有的鍵不必查表
+ 
+     public CraftPersistentDataContainer(Map<String, Tag> customTags, CraftPersistentDataTypeRegistry registry) {
+         this(registry);
+-        this.lightcone$adding(lightcone.entity.DataKeys.bits(customTags)); // LightCone - 沒有的鍵不必查表
+         this.customDataTags.putAll(customTags);
+     }
+ 
+@@ -62,7 +49,7 @@ public class CraftPersistentDataContainer extends io.papermc.paper.persistence.P
+             return this.getTag(key.toString());
+         }
+         this.lightcone$beforeAccess(); // LightCone - 排隊執行的外掛
+-        return (this.lightcone$keys & lightcone.entity.DataKeys.bit(key)) == 0 ? null : this.customDataTags.get(key.toString());
++        return lightcone.entity.KeyedTags.find(this.customDataTags, key);
+     }
+     // LightCone end - 沒有的鍵不必查表
+ 
+@@ -74,12 +61,7 @@ public class CraftPersistentDataContainer extends io.papermc.paper.persistence.P
+ 
+         this.lightcone$beforeAccess(); // LightCone - 排隊執行的外掛
+         this.lightcone$beforeChange(); // LightCone - 停放閒置的區塊
+-        // LightCone start - 沒有的鍵不必查表
+-        final String name = key.toString();
+-        final Tag tag = this.registry.wrap(type, type.toPrimitive(value, this.adapterContext));
+-        this.lightcone$adding(lightcone.entity.DataKeys.bit(name));
+-        this.customDataTags.put(name, tag);
+-        // LightCone end - 沒有的鍵不必查表
++        this.customDataTags.put(key.toString(), this.registry.wrap(type, type.toPrimitive(value, this.adapterContext)));
+     }
+ 
+     @NotNull
+@@ -122,7 +104,6 @@ public class CraftPersistentDataContainer extends io.papermc.paper.persistence.P
+         this.lightcone$beforeAccess(); // LightCone - 排隊執行的外掛
+         target.lightcone$beforeAccess(); // LightCone - 排隊執行的外掛
+         target.lightcone$beforeChange(); // LightCone - 停放閒置的區塊
+-        target.lightcone$adding(this.lightcone$keys); // LightCone - 沒有的鍵不必查表
+         if (replace) {
+             target.customDataTags.putAll(this.customDataTags);
+         } else {
+@@ -158,27 +139,23 @@ public class CraftPersistentDataContainer extends io.papermc.paper.persistence.P
+ 
+     public void put(String key, Tag base) {
+         this.lightcone$beforeChange(); // LightCone - 停放閒置的區塊
+-        this.lightcone$adding(lightcone.entity.DataKeys.bit(key)); // LightCone - 沒有的鍵不必查表
+         this.customDataTags.put(key, base);
+     }
+ 
+     public void putAll(Map<String, Tag> map) {
+         this.lightcone$beforeChange(); // LightCone - 停放閒置的區塊
+-        this.lightcone$adding(lightcone.entity.DataKeys.bits(map)); // LightCone - 沒有的鍵不必查表
+         this.customDataTags.putAll(map);
+     }
+ 
+     public void putAll(CompoundTag compound) {
+         this.lightcone$beforeChange(); // LightCone - 停放閒置的區塊
+         for (String key : compound.keySet()) {
+-            this.lightcone$adding(lightcone.entity.DataKeys.bit(key)); // LightCone - 沒有的鍵不必查表
+             this.customDataTags.put(key, compound.get(key));
+         }
+     }
+ 
+     public Map<String, Tag> getRaw() {
+         this.lightcone$beforeAccess(); // LightCone - 排隊執行的外掛
+-        this.lightcone$adding(lightcone.entity.DataKeys.UNKNOWN); // LightCone - 之後可能直接改這張表
+         return this.customDataTags;
+     }
+ 

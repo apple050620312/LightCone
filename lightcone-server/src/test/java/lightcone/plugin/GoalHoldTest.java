@@ -1,5 +1,6 @@
 package lightcone.plugin;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -94,6 +95,26 @@ class GoalHoldTest {
     }
 
     public static final class Derived extends Behaviour {}
+
+    public static final class PluginSlot extends net.minecraft.world.inventory.Slot {
+        public PluginSlot() { super(null, 0, 0, 0); }
+    }
+
+    private static final class Menu extends net.minecraft.world.inventory.AbstractContainerMenu {
+        private Menu() {
+            super(null, 0);
+            this.addSlot(new net.minecraft.world.inventory.Slot(null, 0, 0, 0));
+        }
+
+        @Override
+        public org.bukkit.inventory.InventoryView getBukkitView() { return null; }
+
+        @Override
+        public net.minecraft.world.item.ItemStack quickMoveStack(final net.minecraft.world.entity.player.Player player, final int slot) { return null; }
+
+        @Override
+        public boolean stillValid(final net.minecraft.world.entity.player.Player player) { return true; }
+    }
 
     public static final class Another implements BehaviorControl<LivingEntity> {
         @Override public Behavior.Status getStatus() { return Behavior.Status.STOPPED; }
@@ -555,6 +576,36 @@ class GoalHoldTest {
             assertFalse(holds(sibling, false)); // 同一個外掛的另一種行為
             assertTrue(holds(inherited, false)); // 存取寫在父類別裡，看不出是哪一個子類別
         });
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void 外掛換掉選單的一格之後也知道屬於誰() throws Exception {
+        ((Set<Object>)field(PluginTiers.class, "QUEUED").get(null)).add("Native");
+        final Menu menu = new Menu();
+        final net.minecraft.world.inventory.Slot vanilla = menu.slots.get(0);
+        assertNull(menu.lightcone$pluginOwner());
+        menu.slots.set(0, (net.minecraft.world.inventory.Slot)(Object)make(loader("Native"), PluginSlot.class));
+        assertNotNull(menu.lightcone$pluginOwner());
+        menu.slots.set(0, vanilla);
+        assertNull(menu.lightcone$pluginOwner());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void 外掛用反射加入的行為也知道屬於誰() throws Exception {
+        ((Set<Object>)field(PluginTiers.class, "QUEUED").get(null)).add("Native");
+        final ClassLoader plugin = loader("Native");
+        final Mob normal = mob();
+        brain(normal).addActivity(Activity.CORE, ImmutableList.of(Pair.of(0, behaviour(plugin, Behaviour.class))), Set.of(), Set.of());
+        final Mob mob = mob();
+        final java.util.Map<Integer, java.util.Map<Activity, Set<Object>>> map = (java.util.Map<Integer, java.util.Map<Activity, Set<Object>>>)field(Brain.class, "availableBehaviorsByPriority").get(brain(mob));
+        map.put(0, new java.util.HashMap<>(java.util.Map.of(Activity.CORE, new java.util.LinkedHashSet<>(Set.of(behaviour(plugin, Behaviour.class))))));
+        assertNotNull(brain(normal).lightcone$plugin());
+        assertNotNull(brain(mob).lightcone$plugin());
+        map.get(0).clear();
+        map.clear();
+        assertNull(brain(mob).lightcone$plugin(), "拿掉之後不再需要執行權");
     }
 
     @SuppressWarnings("unchecked")

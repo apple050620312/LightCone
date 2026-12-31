@@ -8,8 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.Consumer;
 import net.minecraft.nbt.ByteTag;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.StringTag;
@@ -109,6 +111,25 @@ class DataKeysTest {
         assertFound(container);
     }
 
+    /** 有些外掛的函式庫不呼叫 {@code getRaw}，直接用反射拿到表。 */
+    @Test
+    void 外掛用反射直接寫入之後仍然查得到() throws Exception {
+        final Tag one = ByteTag.valueOf((byte) 1);
+        final List<Consumer<Map<String, Tag>>> writes = List.of(
+            tags -> tags.put(A.toString(), one),
+            tags -> tags.putAll(Map.of(A.toString(), one)),
+            tags -> tags.putIfAbsent(A.toString(), one),
+            tags -> tags.computeIfAbsent(A.toString(), name -> one),
+            tags -> tags.compute(A.toString(), (name, tag) -> one),
+            tags -> tags.merge(A.toString(), one, (before, after) -> after));
+        for (final Consumer<Map<String, Tag>> write : writes) {
+            final CraftPersistentDataContainer container = new CraftPersistentDataContainer(REGISTRY);
+            assertFalse(container.has(A));
+            write.accept(map(container));
+            assertFound(container);
+        }
+    }
+
     @Test
     void 清空或拿掉之後再放進去仍然查得到() {
         final CraftPersistentDataContainer container = new CraftPersistentDataContainer(REGISTRY);
@@ -126,29 +147,24 @@ class DataKeysTest {
         assertFound(container);
     }
 
-    /** 外掛從好幾條執行緒寫入時，表裡有的鍵一定讀得到。表本身換成可以同時寫的，只看位元有沒有漏。 */
+    /** 外掛從好幾條執行緒寫入時，位元一個都不可以漏。 */
     @Test
     void 好幾條執行緒同時寫入也不會漏掉() throws Exception {
-        final sun.misc.Unsafe unsafe = unsafe();
-        final long offset = unsafe.objectFieldOffset(CraftPersistentDataContainer.class.getDeclaredField("customDataTags"));
-        final Tag tag = ByteTag.valueOf((byte) 1);
-        for (int round = 0; round < 3_000; round++) {
-            final CraftPersistentDataContainer container = new CraftPersistentDataContainer(REGISTRY);
-            unsafe.putObject(container, offset, new java.util.concurrent.ConcurrentHashMap<String, Tag>());
-            final java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(4);
-            try (final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+        try (final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+            for (int round = 0; round < 20_000; round++) {
+                final KeyedTags tags = new KeyedTags();
+                final java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(4);
+                final List<java.util.concurrent.Future<?>> writers = new java.util.ArrayList<>();
                 for (int thread = 0; thread < 4; thread++) {
                     final int id = thread;
-                    pool.submit(() -> {
+                    writers.add(pool.submit(() -> {
                         start.await();
-                        if (id == 3) { container.clear(); container.remove(A); return null; }
-                        for (int i = 0; i < 8; i++) container.put("plugin:k" + id + "_" + i, tag);
+                        for (int i = 0; i < 16; i++) tags.adding(1L << (i * 4 + id));
                         return null;
-                    });
+                    }));
                 }
-            }
-            for (final String name : map(container).keySet()) {
-                assertTrue(container.has(NamespacedKey.fromString(name)), "第 " + round + " 輪讀不到 " + name);
+                for (final java.util.concurrent.Future<?> writer : writers) writer.get();
+                assertEquals(-1L, tags.keys(), "第 " + round + " 輪");
             }
         }
     }
@@ -230,11 +246,11 @@ class DataKeysTest {
         return text.toString();
     }
 
-    private static final class Counting extends HashMap<String, Tag> {
+    private static final class Counting extends KeyedTags {
         private int gets;
 
         private Counting(final Map<String, Tag> tags) {
-            super(tags);
+            this.putAll(tags);
         }
 
         @Override

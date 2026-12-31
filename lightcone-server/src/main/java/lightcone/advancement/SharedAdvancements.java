@@ -32,7 +32,8 @@ public final class SharedAdvancements {
     private record Details(int order, Slot[] slots) {}
 
     private final Map<Identifier, AdvancementHolder> source;
-    private final int count;
+    /** 建立時的每一個進度，順序和 {@link #source} 相同。 */
+    private final AdvancementHolder[] holders;
     private final Map<AdvancementHolder, Details> details;
     private final AdvancementHolder[] displayed;
     private final Map<CriterionTrigger<?>, TriggerGroup<TriggerInstanceKey, CriterionTriggerInstance>> groups = new IdentityHashMap<>();
@@ -42,7 +43,7 @@ public final class SharedAdvancements {
 
     private SharedAdvancements(final Map<Identifier, AdvancementHolder> source) {
         this.source = source;
-        this.count = source.size();
+        this.holders = source.values().toArray(new AdvancementHolder[0]);
         this.details = new HashMap<>(source.size() * 2);
         final List<AdvancementHolder> displayed = new ArrayList<>();
         final Map<CriterionTrigger<?>, List<Map.Entry<TriggerInstanceKey, CriterionTriggerInstance>>> byTrigger = new IdentityHashMap<>();
@@ -71,7 +72,7 @@ public final class SharedAdvancements {
     }
 
     /**
-     * 外掛加入進度時會換掉整個 {@code advancements}，所以每次都要比對。數量也要看：外掛可能換成自己的清單，之後直接加入。
+     * 外掛加入進度時會換掉整個 {@code advancements}，所以每次都要比對。內容也要看：外掛可能換成自己的清單，之後直接增減或換掉其中幾個。
      *
      * @return 關閉共用時是 {@code null}
      */
@@ -93,7 +94,17 @@ public final class SharedAdvancements {
     }
 
     private boolean describes(final Map<Identifier, AdvancementHolder> advancements) {
-        return this.source == advancements && this.count == advancements.size();
+        if (this.source != advancements || this.holders.length != advancements.size()) {
+            return false;
+        }
+        int index = 0;
+        for (final AdvancementHolder holder : advancements.values()) {
+            // 編號相同的進度會視為相等，所以要看是不是同一個物件
+            if (index == this.holders.length || this.holders[index++] != holder) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** 有顯示資訊的進度；這些仍在登入時替每位玩家建立。 */
