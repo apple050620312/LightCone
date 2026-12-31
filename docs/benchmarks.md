@@ -10,7 +10,7 @@ These are the results from 2026-12-27. The four servers took turns on the same m
 - With players 64 chunks apart, Folia and Canvas merge everyone into one region and reach only 9.3 and 10.0 TPS. LightCone's regions are smaller, stay separate and keep 20.0.
 - With 5,000 mobs within 9×9 chunks, the players in the middle get 17.7 TPS on LightCone, 13.6 on Canvas, 11.4 on Paper and 10.9 on Folia.
 - With players spread out, LightCone uses the least CPU. With 60 players it uses 4% less than Canvas and 22% less than Folia, and with 200 players 5% and 10% less. Its MSPT P95 is 9% lower than Canvas's with 60 players, with no clear difference at 200. Paper uses even less because its TPS is far lower.
-- With mobs in one place, LightCone uses more CPU than Canvas: 18% more with 5,000 mobs, although the region with the mobs runs 30% more ticks per second, and 3% more with 2,000 mobs plus machines and the other players 48 chunks away.
+- With mobs in one place, LightCone uses more CPU than Canvas: 18% more with 5,000 mobs, although the region with the mobs runs 30% more ticks per second, which is about 9% less CPU per tick, and 3% more with 2,000 mobs plus machines and the other players 48 chunks away.
 - With 48 players and 41 plugins, many of them demanding, LightCone gets 17.1 TPS and Paper 4.5, and the whole server stalls for a much shorter time. See [the numbers below](#with-many-heavy-plugins).
 
 ## Conditions

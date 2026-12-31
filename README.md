@@ -35,7 +35,7 @@ Other numbers. Lower is better:
 
 - Measured on 2026-12-27, one server at a time on the same Ryzen 9 7950X. Every cell is the mean of 5 runs, with LightCone at version `16a47db`. Bold means at least 20% better than the runner-up. Times per tick are medians.
 - With players spread out, LightCone uses slightly less CPU than Canvas for both 60 and 200 players (4% and 5%), and less than Folia (22% and 10%).
-- **Where LightCone is behind today:** with mobs in one place, it uses more CPU than Canvas. That is 18% more with 5,000 mobs, although that region runs 30% more ticks per second, and 3% more with 2,000 mobs plus redstone and hoppers.
+- **Where LightCone is behind today:** with mobs in one place, it uses more CPU than Canvas. That is 18% more with 5,000 mobs, although that region runs 30% more ticks per second, which is about 9% less CPU per tick, and 3% more with 2,000 mobs plus redstone and hoppers.
 - The two rows with 41 plugins were measured separately on 2026-12-31, with version `55670ee`: 4 runs on two machines, 5 minutes each, reported as medians. Nobody was disconnected on either server.
 - **LightCone is also behind right after all players join a server with that many plugins:** before those measurements started, its longest stall was 1.8 to 4.0 seconds in each run, and Paper's was 0.6 to 5.2 seconds. LightCone's was the longer one in 3 of the 4 runs.
 - "Refused": among the common plugins, Folia and Canvas do not load Vault and EssentialsX. Of the 41 plugins, they only enable WorldEdit.
