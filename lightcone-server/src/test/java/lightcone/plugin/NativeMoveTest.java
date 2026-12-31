@@ -577,6 +577,50 @@ class NativeMoveTest {
         });
     }
 
+    /**
+     * 事件裡排在排隊的外掛旁邊、標示支援的監聽者借用過別的區域之後，換回它開始時的區域：核心可能是在別的區域觸發事件，不一定是這個工作
+     * 單位原本的區域。輪到排隊的外掛，或沒有外掛時都不換。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 標示支援的監聽者借用過別的區域之後換回開始時的區域(final boolean away) throws Exception {
+        final UnaryOperator<Object> plugin = plugin();
+        final org.bukkit.plugin.Plugin owner = (org.bukkit.plugin.Plugin)Proxy.newProxyInstance(NativeMoveTest.class.getClassLoader(),
+            new Class<?>[] {org.bukkit.plugin.Plugin.class}, (proxy, method, args) -> method.getName().equals("getName") ? "標示支援" : null);
+        final org.bukkit.plugin.RegisteredListener listener = new org.bukkit.plugin.RegisteredListener(new org.bukkit.event.Listener() {},
+            (ignored, event) -> {}, org.bukkit.event.EventPriority.NORMAL, owner, false);
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> far = this.regions.getRegionAtUnsynchronised(FAR, 0);
+        this.inRegion(0, () -> {
+            final ThreadedRegion<TickRegionData, TickRegionSectionData> home = TickRegionScheduler.getCurrentRegion();
+            assertFalse(PluginCalls.returnToListener());
+            final PluginCalls.Scope queued = PluginCalls.begin("排隊", false);
+            if (away) {
+                assertTrue(RegionAccess.claim(this.world, FAR, 0));
+            }
+            final ThreadedRegion<TickRegionData, TickRegionSectionData> start = away ? far : home;
+            final PluginCalls.Scope event = PluginCalls.begin("排隊", false);
+            assertFalse(PluginCalls.returnToListener(), "排隊的外掛");
+            final PluginCalls.Scope turn = PluginCalls.enterListener(event, listener);
+            assertFalse(PluginCalls.returnToListener(), "還沒借用");
+            for (int i = 0; i < 2; i++) {
+                plugin.apply((Supplier<Object>)() -> {
+                    assertTrue(NativeAccess.claim(this.world, away ? 0 : FAR, 0));
+                    return null;
+                });
+                assertSame(away ? home : far, TickRegionScheduler.getCurrentRegion());
+                assertTrue(PluginCalls.returnToListener());
+                assertSame(start, TickRegionScheduler.getCurrentRegion());
+                assertFalse(PluginCalls.returnToListener(), "已經換回來");
+            }
+            PluginCalls.exit(turn);
+            PluginCalls.exit(event);
+            assertSame(start, TickRegionScheduler.getCurrentRegion());
+            PluginCalls.exit(queued);
+            assertNull(PluginContext.current().scope);
+            assertFalse(PluginCalls.returnToListener());
+        });
+    }
+
     /** 沒有記下區域的呼叫裡，別人的監聽器可能替目前的執行緒取得獨占。 */
     @Test
     void 途中才由別人取得獨占時也要換回來() throws Exception {

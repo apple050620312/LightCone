@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 03:02:54 +0800
+Subject: [PATCH] Check the region before searches and plugin entry points
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+核心的查詢會略過別的區域。標示支援區域執行緒的外掛從一個區域查詢另一個區域的興趣點、避雷針，或玩家正看著的實體時，因此得到
+「沒有」。現在先取得查詢中心所在的區域，取不到就丟出例外；關閉 plugins.borrow-regions 時和 Folia 相同。
+
+事件裡也有排隊的外掛時，標示支援的監聽者借用過別的區域之後，目前區域會留在那裡。現在 isOwnedByCurrentRegion、teleportAsync
+與 getChunkAtAsync 會先換回監聽者開始時的區域。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+index a4724700f67179d4209c5eac865bf106f51693e0..537c4cabc1803724010be39a5d2b8bfabc9e24ab 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftServer.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+@@ -312,14 +312,16 @@ public final class CraftServer implements Server {
+     public final boolean isOwnedByCurrentRegion(World world, io.papermc.paper.math.Position position) {
+         return ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(
+             ((CraftWorld) world).getHandle(), position.blockX() >> 4, position.blockZ() >> 4
+-        ) || lightcone.plugin.PaperView.ownsEverything(); // LightCone - 排隊的外掛得到和 Paper 相同的答案
++        ) || lightcone.plugin.PaperView.ownsEverything()
++            || lightcone.plugin.PluginCalls.returnToListener() && this.isOwnedByCurrentRegion(world, position); // LightCone - 排隊的外掛得到和 Paper 相同的答案
+     }
+ 
+     @Override
+     public final boolean isOwnedByCurrentRegion(World world, io.papermc.paper.math.Position position, int squareRadiusChunks) {
+         return ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(
+             ((CraftWorld) world).getHandle(), position.blockX() >> 4, position.blockZ() >> 4, squareRadiusChunks
+-        ) || lightcone.plugin.PaperView.ownsEverything(); // LightCone - 排隊的外掛得到和 Paper 相同的答案
++        ) || lightcone.plugin.PaperView.ownsEverything()
++            || lightcone.plugin.PluginCalls.returnToListener() && this.isOwnedByCurrentRegion(world, position, squareRadiusChunks); // LightCone - 排隊的外掛得到和 Paper 相同的答案
+     }
+ 
+     @Override
+@@ -327,7 +329,8 @@ public final class CraftServer implements Server {
+         World world = location.getWorld();
+         return ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(
+             ((CraftWorld) world).getHandle(), location.getBlockX() >> 4, location.getBlockZ() >> 4
+-        ) || lightcone.plugin.PaperView.ownsEverything(); // LightCone - 排隊的外掛得到和 Paper 相同的答案
++        ) || lightcone.plugin.PaperView.ownsEverything()
++            || lightcone.plugin.PluginCalls.returnToListener() && this.isOwnedByCurrentRegion(location); // LightCone - 排隊的外掛得到和 Paper 相同的答案
+     }
+ 
+     @Override
+@@ -335,34 +338,39 @@ public final class CraftServer implements Server {
+         World world = location.getWorld();
+         return ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(
+             ((CraftWorld) world).getHandle(), location.getBlockX() >> 4, location.getBlockZ() >> 4, squareRadiusChunks
+-        ) || lightcone.plugin.PaperView.ownsEverything(); // LightCone - 排隊的外掛得到和 Paper 相同的答案
++        ) || lightcone.plugin.PaperView.ownsEverything()
++            || lightcone.plugin.PluginCalls.returnToListener() && this.isOwnedByCurrentRegion(location, squareRadiusChunks); // LightCone - 排隊的外掛得到和 Paper 相同的答案
+     }
+ 
+     @Override
+     public final boolean isOwnedByCurrentRegion(World world, int chunkX, int chunkZ) {
+         return ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(
+             ((CraftWorld) world).getHandle(), chunkX, chunkZ
+-        ) || lightcone.plugin.PaperView.ownsEverything(); // LightCone - 排隊的外掛得到和 Paper 相同的答案
++        ) || lightcone.plugin.PaperView.ownsEverything()
++            || lightcone.plugin.PluginCalls.returnToListener() && this.isOwnedByCurrentRegion(world, chunkX, chunkZ); // LightCone - 排隊的外掛得到和 Paper 相同的答案
+     }
+ 
+     @Override
+     public final boolean isOwnedByCurrentRegion(World world, int chunkX, int chunkZ, int squareRadiusChunks) {
+         return ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(
+             ((CraftWorld) world).getHandle(), chunkX, chunkZ, squareRadiusChunks
+-        ) || lightcone.plugin.PaperView.ownsEverything(); // LightCone - 排隊的外掛得到和 Paper 相同的答案
++        ) || lightcone.plugin.PaperView.ownsEverything()
++            || lightcone.plugin.PluginCalls.returnToListener() && this.isOwnedByCurrentRegion(world, chunkX, chunkZ, squareRadiusChunks); // LightCone - 排隊的外掛得到和 Paper 相同的答案
+     }
+ 
+     @Override
+     public final boolean isOwnedByCurrentRegion(World world, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ) {
+         return ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(
+             ((CraftWorld) world).getHandle(), minChunkX, minChunkZ, maxChunkX, maxChunkZ
+-        ) || lightcone.plugin.PaperView.ownsEverything(); // LightCone - 排隊的外掛得到和 Paper 相同的答案
++        ) || lightcone.plugin.PaperView.ownsEverything()
++            || lightcone.plugin.PluginCalls.returnToListener() && this.isOwnedByCurrentRegion(world, minChunkX, minChunkZ, maxChunkX, maxChunkZ); // LightCone - 排隊的外掛得到和 Paper 相同的答案
+     }
+ 
+     @Override
+     public final boolean isOwnedByCurrentRegion(Entity entity) {
+         return ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(((org.bukkit.craftbukkit.entity.CraftEntity) entity).getHandleRaw())
+-            || lightcone.plugin.PaperView.ownsEverything(); // LightCone - 排隊的外掛得到和 Paper 相同的答案
++            || lightcone.plugin.PaperView.ownsEverything()
++            || lightcone.plugin.PluginCalls.returnToListener() && this.isOwnedByCurrentRegion(entity); // LightCone - 排隊的外掛得到和 Paper 相同的答案
+     }
+ 
+     // LightCone start - Canvas 的外掛 API
+@@ -370,14 +378,16 @@ public final class CraftServer implements Server {
+     public final boolean isOwnedByCurrentRegion(World world, org.bukkit.util.BoundingBox aabb) {
+         return ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(((CraftWorld) world).getHandle(), new net.minecraft.world.phys.AABB(
+             aabb.getMinX(), aabb.getMinY(), aabb.getMinZ(), aabb.getMaxX(), aabb.getMaxY(), aabb.getMaxZ()
+-        )) || lightcone.plugin.PaperView.ownsEverything();
++        )) || lightcone.plugin.PaperView.ownsEverything()
++            || lightcone.plugin.PluginCalls.returnToListener() && this.isOwnedByCurrentRegion(world, aabb);
+     }
+ 
+     @Override
+     public final boolean isOwnedByCurrentRegion(Location position, org.bukkit.util.Vector velocity, int buffer) {
+         return ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(((CraftWorld) position.getWorld()).getHandle(),
+             org.bukkit.craftbukkit.util.CraftLocation.toVec3(position), org.bukkit.craftbukkit.util.CraftVector.toVec3(velocity), buffer
+-        ) || lightcone.plugin.PaperView.ownsEverything();
++        ) || lightcone.plugin.PaperView.ownsEverything()
++            || lightcone.plugin.PluginCalls.returnToListener() && this.isOwnedByCurrentRegion(position, velocity, buffer);
+     }
+     // LightCone end - Canvas 的外掛 API
+ 
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+index 90b502f91167d8a915b5a1929bdde5ce9c84988b..3698f9d45724f7b2211893f77919d590351333a4 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+@@ -758,6 +758,7 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+     // Paper start - Add methods to find targets for lightning strikes
+     @Override
+     public Location findLightningRod(Location location) {
++        lightcone.region.OwnedQueries.ensureCenter(this.world, location.getBlockX() >> 4, location.getBlockZ() >> 4, "Accessing poi chunk off-main"); // LightCone - 核心的搜尋會略過別的區域，中心在別的區域時 API 仍要檢查
+         return this.world.findLightningRod(CraftLocation.toBlockPos(location))
+             .map(blockPos -> CraftLocation.toBukkit(blockPos, this.world)
+                 // get the actual rod pos
+@@ -767,6 +768,7 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+ 
+     @Override
+     public Location findLightningTarget(Location location) {
++        lightcone.region.OwnedQueries.ensureCenter(this.world, location.getBlockX() >> 4, location.getBlockZ() >> 4, "Accessing poi chunk off-main"); // LightCone - 核心的搜尋會略過別的區域，中心在別的區域時 API 仍要檢查
+         final BlockPos pos = this.world.findLightningTargetAround(CraftLocation.toBlockPos(location), true);
+         return pos == null ? null : CraftLocation.toBukkit(pos, this.world);
+     }
+@@ -2044,6 +2046,7 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+         final PoiManager.Occupancy nmsOccupancy = PaperPoiType.PaperOccupancy.bukkitToMinecraft(occupancy);
+         final BlockPos sourcePos = CraftLocation.toBlockPos(origin);
+ 
++        lightcone.region.OwnedQueries.ensureCenter(this.world, sourcePos.getX() >> 4, sourcePos.getZ() >> 4, "Accessing poi chunk off-main"); // LightCone - 核心的搜尋會略過別的區域，中心在別的區域時 API 仍要檢查
+         return this.getHandle().getPoiManager().findClosestWithType(holder -> holder.is(nms), sourcePos, radius, nmsOccupancy)
+             .map(found -> CraftLocation.toBukkit(found.getSecond(), this))
+             .orElse(null);
+@@ -2061,6 +2064,7 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+         final PoiManager.Occupancy nmsOccupancy = PaperPoiType.PaperOccupancy.bukkitToMinecraft(occupancy);
+         final BlockPos sourcePos = CraftLocation.toBlockPos(origin);
+ 
++        lightcone.region.OwnedQueries.ensureCenter(this.world, sourcePos.getX() >> 4, sourcePos.getZ() >> 4, "Accessing poi chunk off-main"); // LightCone - 核心的搜尋會略過別的區域，中心在別的區域時 API 仍要檢查
+         return this.getHandle().getPoiManager().getInRange(predicate, sourcePos, radius, nmsOccupancy)
+             .map(record -> PaperPoiSearchResult.from(record, this))
+             .toList();
+@@ -2161,6 +2165,7 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+     // LightCone start - 後續動作在擁有區塊的執行緒執行
+     @Override
+     public java.util.concurrent.CompletableFuture<Chunk> getChunkAtAsync(final int x, final int z, final boolean gen, final boolean urgent) {
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.world, x, z)) lightcone.plugin.PluginCalls.returnToListener(); // LightCone - 標示支援的監聽者借用過別的區域
+         final java.util.concurrent.CompletableFuture<Chunk> ret = lightcone.schedule.ChunkFuture.create(this.world, x, z);
+         this.getChunkAtAsync(x, z, gen, urgent, ret::complete);
+         return ret;
+@@ -2170,6 +2175,7 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+     @Override
+     public void getChunkAtAsync(int x, int z, boolean gen, boolean urgent, @NotNull Consumer<? super Chunk> cb) {
+         warnUnsafeChunk("getting a faraway chunk async", x, z); // Paper
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.world, x, z)) lightcone.plugin.PluginCalls.returnToListener(); // LightCone - 標示支援的監聽者借用過別的區域
+         // LightCone start - 排隊執行的外掛
+         final net.minecraft.world.level.chunk.LevelChunk loaded = lightcone.plugin.PluginContext.inPluginCode() ? this.world.getChunkSource().getChunkAtIfLoadedImmediately(x, z) : null;
+         if (loaded != null) {
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+index 010f5992f76fc45a7605f53d5bcbdfc4199cf180..945c151f01c7ba4b5c38badb428ada2717e72a6c 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+@@ -1277,6 +1277,7 @@ public abstract class CraftEntity implements org.bukkit.entity.Entity {
+         Preconditions.checkState(!this.entity.generation, "Cannot teleport entity to an other world during world generation");
+         location.checkFinite();
+         Location locationClone = location.clone(); // clone so we don't need to worry about mutations after this call.
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.getHandleRaw())) lightcone.plugin.PluginCalls.returnToListener(); // LightCone - 標示支援的監聽者借用過別的區域
+ 
+         final CompletableFuture<Boolean> stopping = lightcone.plugin.StoppingServer.teleportNow(() -> this.teleport0(locationClone, cause, teleportFlags)); if (stopping != null) return stopping; // LightCone - 關閉伺服器時外掛的執行緒判斷
+         final Set<net.minecraft.world.entity.Relative> kept = lightcone.event.TravelEvents.relatives(teleportFlags); // LightCone - 傳送時保留速度
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java
+index 36f681809dde7936cc03d8164c1d9a1d6853304d..c98c7c59b55060e1c571106334f7847f70cc97e6 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftLivingEntity.java
+@@ -275,6 +275,11 @@ public class CraftLivingEntity extends CraftEntity implements LivingEntity {
+     }
+ 
+     public net.minecraft.world.phys.EntityHitResult rayTraceEntity(int maxDistance, boolean ignoreBlocks) {
++        // LightCone start - 核心的查詢會略過別的區域，查的人在別的區域時 API 仍要檢查。玩家的 getHandle 不檢查
++        final net.minecraft.world.phys.Vec3 lightcone$from = getHandle().position();
++        lightcone.region.OwnedQueries.ensureCenter((net.minecraft.server.level.ServerLevel) getHandle().level(),
++            net.minecraft.util.Mth.floor(lightcone$from.x) >> 4, net.minecraft.util.Mth.floor(lightcone$from.z) >> 4, "Cannot getEntities asynchronously");
++        // LightCone end - 核心的查詢會略過別的區域
+         net.minecraft.world.phys.EntityHitResult rayTrace = getHandle().getTargetEntity(maxDistance);
+         if (rayTrace == null) {
+             return null;

@@ -82,6 +82,8 @@ public final class PluginCalls {
         private long others;
         /** 開始之前的 {@link PluginContext#visited}。 */
         private final int visited;
+        /** 開始之前的 {@link PluginContext#scope}。 */
+        private final Scope around;
 
         private Scope(final String plugin, final boolean exclusive, final int mode) {
             this(null, plugin, exclusive, mode, false, 0L);
@@ -99,6 +101,8 @@ public final class PluginCalls {
             this.outer = context.plugin;
             this.confirmedEra = context.confirmedEra;
             context.mode = mode;
+            this.around = context.scope;
+            context.scope = this;
             this.visited = context.visited;
             if (context.retained) {
                 context.visited = GATE.visitedCount();
@@ -382,6 +386,7 @@ public final class PluginCalls {
         }
         final PluginContext context = PluginContext.current();
         context.mode = scope.mode;
+        context.scope = scope.around;
         context.visited = scope.visited;
         final Scope event = scope.event;
         if (scope.plugin == null) {
@@ -424,6 +429,26 @@ public final class PluginCalls {
             event.others += elapsed;
         }
         warnIfSlow(scope.plugin, elapsed - scope.others);
+    }
+
+    /**
+     * 標示支援的監聽者借用過別的區域之後，換回它開始時的區域。旁邊沒有排隊的外掛時，由 {@link RegionAccess#returnHome} 換回來。
+     *
+     * <p>只能在外掛直接呼叫的方法一開始使用：核心做到一半時不可以換。
+     *
+     * @return 有換回來；呼叫者要重新檢查一次
+     */
+    public static boolean returnToListener() {
+        if (!PluginTiers.isActive() || !(Thread.currentThread() instanceof final TickThread thread)) {
+            return false;
+        }
+        final PluginContext context = thread.lightcone$plugins;
+        final Scope scope = context.scope;
+        if (context.depth == 0 || !context.isSuspended() || scope == null || scope.region == TickRegionScheduler.getCurrentRegion()) {
+            return false;
+        }
+        TickRegionScheduler.lightcone$switchRegion(scope.region, scope.worldData);
+        return true;
     }
 
     /** 標示支援的外掛夾在排隊的外掛之間：權杖還在手上，別人一樣在等，所以很慢時要說是它，不是這個事件的第一個排隊外掛。 */

@@ -2,11 +2,15 @@ package lightcone.plugin;
 
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import io.papermc.paper.plugin.configuration.PluginMeta;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import lightcone.config.LightConeConfig;
 import lightcone.region.IdleChunks;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import org.bukkit.plugin.Plugin;
 
@@ -153,6 +157,32 @@ public final class AsyncReads {
     /** 屬於目前區域，或是排隊的外掛在自己的執行緒上存取。不屬於目前區域就當成不存在的地方使用，否則外掛會讀到不存在，甚至因此清掉它。 */
     public static boolean canSee(final Entity entity) {
         return TickThread.isTickThreadFor(entity) || isQueuedCaller();
+    }
+
+    /**
+     * 在同一個世界裡傳送的玩家會短暫離開世界，單一主執行緒的伺服器上沒有這種狀態。排隊的外掛在背景讀取時，把他當成還在原本的世界。
+     *
+     * <p>途中可能剛好抵達，所以回答 {@code false} 之後要再讀一次原本的狀態。
+     */
+    public static boolean isTravelling(final Entity entity) {
+        return entity instanceof final ServerPlayer player && player.lightcone$travelling && !player.hasDisconnected() && isQueuedCaller();
+    }
+
+    /** 在 {@code world} 裡傳送途中的玩家，見 {@link #isTravelling}。讀取世界的名單前後都要查，才不會漏掉正要離開或剛抵達的。 */
+    public static List<ServerPlayer> travelling(final ServerLevel world) {
+        if (!mayApply()) {
+            return List.of();
+        }
+        List<ServerPlayer> ret = List.of();
+        for (final ServerPlayer player : world.getServer().getPlayerList().getPlayers()) {
+            if (player.lightcone$travelling && player.level() == world && isTravelling(player)) {
+                if (ret.isEmpty()) {
+                    ret = new ArrayList<>();
+                }
+                ret.add(player);
+            }
+        }
+        return ret;
     }
 
     /**

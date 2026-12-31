@@ -19,12 +19,14 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.function.IntFunction;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import lightcone.config.LightConeConfig;
 import lightcone.config.TestWorlds;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.level.ServerPlayer;
 import org.bukkit.block.BlockFace;
 import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.entity.HandleProbe;
@@ -106,6 +108,13 @@ public class AsyncReadsTest {
         @Override
         public Callable<Boolean> apply(final int method) {
             return () -> read(method);
+        }
+    }
+
+    public static final class SeesPlayer implements Predicate<ServerPlayer> {
+        @Override
+        public boolean test(final ServerPlayer player) {
+            return AsyncReads.isTravelling(player);
         }
     }
 
@@ -334,6 +343,24 @@ public class AsyncReadsTest {
         assertFalse(onOwnThread(new PluginLoader("AsyncNative").load(SendsPackets.class)));
         assertFalse(onRegionThread(new PluginLoader("AsyncQueued").load(SendsPackets.class)));
         assertTrue(onOwnThread(new PluginLoader("AsyncQueued").load(SwingsHand.class)));
+    }
+
+    /** 傳送途中的玩家短暫不在任何區域。只有排隊外掛的背景讀取把他當成還在世界裡，核心與標示支援的外掛照實看到。 */
+    @Test
+    void travellingPlayerIsStillThereForQueuedPluginsOnly() throws Exception {
+        final Field access = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        access.setAccessible(true);
+        final ServerPlayer player = (ServerPlayer)((sun.misc.Unsafe)access.get(null)).allocateInstance(ServerPlayer.class);
+        final Predicate<ServerPlayer> queued = new PluginLoader("AsyncQueued").load(SeesPlayer.class);
+        final Predicate<ServerPlayer> supported = new PluginLoader("AsyncNative").load(SeesPlayer.class);
+        assertFalse(onOwnThread(() -> queued.test(player)));
+        player.lightcone$travelling = true;
+        assertTrue(onOwnThread(() -> queued.test(player)));
+        assertFalse(onOwnThread(() -> supported.test(player)));
+        assertFalse(onOwnThread(() -> AsyncReads.isTravelling(player)));
+        assertFalse(onRegionThread(() -> queued.test(player)));
+        LightConeConfig.load(Files.writeString(this.dir.resolve("off.yml"), "plugins:\n  async-access: false\n"));
+        assertFalse(onOwnThread(() -> queued.test(player)));
     }
 
     /** 只有原版指令時，協調器也是啟用的。產生地形等其他執行緒不可以因此走背景的寫法。 */

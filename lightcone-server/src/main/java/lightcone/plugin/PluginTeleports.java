@@ -179,7 +179,9 @@ public final class PluginTeleports {
             rider = passengerHandle.getHandleRaw();
         }
         Entity ride = vehicleHandle.getHandleRaw();
-        if (rider.isRemoved() || ride.isRemoved() || rider.level() != ride.level() || levelOf(rider) != levelOf(ride) || rider.isPassenger()) {
+        // 本來就不在世界裡的載具，移除了也可以坐：核心在下一個 tick 會讓乘客離開
+        final boolean gone = !present && ride == vehicle && ride.isRemoved();
+        if (rider.isRemoved() || ride.isRemoved() && !gone || rider.level() != ride.level() || levelOf(rider) != levelOf(ride) || rider.isPassenger()) {
             return false;
         }
         // 處理函式用非同步傳送把其中一方送走，還在途中。這時坐上去，抵達時會因為兩者在不同區域而不能加入世界，連同物品一起消失
@@ -200,7 +202,7 @@ public final class PluginTeleports {
                 --context.depth;
             }
             ride = vehicleHandle.getHandleRaw();
-            if (rider == null || rider.isRemoved() || ride.isRemoved() || rider.isPassenger() || !RiderRegions.canRide(rider, ride)) {
+            if (rider == null || rider.isRemoved() || ride.isRemoved() && !gone || rider.isPassenger() || !RiderRegions.canRide(rider, ride)) {
                 return false;
             }
         }

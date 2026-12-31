@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 03:22:19 +0800
+Subject: [PATCH] Move the attached block when item frames change worlds
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+展示框、畫與拴繩結另外記著附著的方塊，座標由它算出來。換到別的世界時只更新了座標，方塊還是舊的，所以下一次檢查支撐時會跳回
+原本世界的座標，並在別的區域掉落物品：展示框和裡面的物品就這樣消失。現在兩者一起更新，和 Paper 相同。
+
+玩家在同一個世界跨區傳送時，標出已經離開而還沒抵達的這段時間，讓排隊外掛的背景讀取知道他還在世界裡。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index ee77265916d669fe8d817265fc772b5e2d15a670..a082d31fe1f521910d3d81221ae551c82e0311ff 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -2174,11 +2174,15 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         this.resetStoredPositions();
+     }
+ 
++    /** 在同一個世界裡傳送，已經離開原本的位置而還沒抵達。 */
++    public volatile boolean lightcone$travelling; // LightCone - 傳送途中的玩家在背景看來仍在世界裡
++
+     @Override
+     protected ServerPlayer transformForAsyncTeleport(ServerLevel destination, Vec3 pos, Float yaw, Float pitch, Vec3 velocity) {
+         // must be manually removed from connections
+         this.level().getCurrentWorldData().removeConnection(this);
+         this.lightcone$movingInWorld = destination == this.level(); // LightCone - 定位列
++        this.lightcone$travelling = this.lightcone$movingInWorld; // LightCone - 傳送途中的玩家在背景看來仍在世界裡
+         lightcone.plugin.SharedInventories.beforeLeaving(this, this.lightcone$movingInWorld); // LightCone - 傳送時保留畫面
+         this.lightcone$keepsScreen = this.lightcone$movingInWorld && lightcone.plugin.SharedInventories.staysOpen(this); // LightCone - 傳送時保留畫面
+         lightcone.region.ForeignMoves.hold(this); // LightCone - 別的區域不可以改實體的位置
+@@ -2207,6 +2211,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+             lightcone.compat.CanvasTravel.returning(this, destination); // LightCone - 從 CanvasMC 換過來時照它的做法
+             this.unsetRemoved();
+             destination.addDuringTeleport(this);
++            this.lightcone$travelling = false; // LightCone - 傳送途中的玩家在背景看來仍在世界裡
+ 
+             // must be manually added to connections
+             this.level().getCurrentWorldData().addConnection(this);
+@@ -2261,6 +2266,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+             // regular world add logic
+             this.unsetRemoved();
+             destination.addDuringTeleport(this);
++            this.lightcone$travelling = false; // LightCone - 傳送途中的玩家在背景看來仍在世界裡
+ 
+             // must be manually added to connections
+             this.level().getCurrentWorldData().addConnection(this);
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index fe1c5d7c357da863edba1bc3156f3ea7b9b1c4fe..48a31a8b54075088752f8f46b26e2e3a9ffc8c97 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -4912,6 +4912,7 @@ public abstract class Entity
+         }
+         if (pos != null) {
+             lightcone.region.ForeignMoves.takeOver(this); // LightCone - 別的區域不可以改實體的位置
++            if (this instanceof net.minecraft.world.entity.decoration.BlockAttachedEntity) this.setPos(pos.x, pos.y, pos.z); else // LightCone - 展示框與畫另外記著附著的方塊，沒有一起更新的話，會回到原本世界的座標並連同物品消失
+             this.setPosRaw(pos.x, pos.y, pos.z);
+         }
+         this.setOldPosAndRot();

@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 03:22:19 +0800
+Subject: [PATCH] Refuse spawnAt into another world for spawned entities
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛對已經在世界裡的玩家呼叫 spawnAt(別的世界) 時，只有世界被換掉，他還留在原本區域的名單裡，下一個 tick 整台伺服器停止。
+現在什麼都不改就回傳 false；背景執行緒丟出和 Paper 相同的例外。
+
+排隊的外掛在自己的執行緒查詢正在跨區傳送的玩家時，isDead、isValid 與 World.getPlayers 不再把他當成死亡或離開。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+index 3698f9d45724f7b2211893f77919d590351333a4..e63730626d065013f3a2e5e0fe5df482cf74219e 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+@@ -262,7 +262,7 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+ 
+     @Override
+     public int getPlayerCount() {
+-        return world.players().size();
++        return lightcone.plugin.AsyncReads.mayApply() ? this.getPlayers().size() : world.players().size(); // LightCone - 傳送途中的玩家在背景看來仍在世界裡
+     }
+ 
+     @Override
+@@ -1208,7 +1208,16 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+     @Override
+     public List<Player> getPlayers() {
+         lightcone.plugin.RegionAccess.claimShared(); // LightCone - 排隊執行的外掛讀取前先停住其他區域
+-        return this.lightcone$players();
++        // LightCone start - 傳送途中的玩家在背景看來仍在世界裡
++        final List<net.minecraft.server.level.ServerPlayer> before = lightcone.plugin.AsyncReads.travelling(this.world);
++        final List<Player> players = this.lightcone$players();
++        for (final List<net.minecraft.server.level.ServerPlayer> travelling : List.of(before, lightcone.plugin.AsyncReads.travelling(this.world))) {
++            for (final net.minecraft.server.level.ServerPlayer player : travelling) {
++                if (!players.contains(player.getBukkitEntity())) players.add(player.getBukkitEntity());
++            }
++        }
++        return players;
++        // LightCone end - 傳送途中的玩家在背景看來仍在世界裡
+     }
+ 
+     /** 只用來送出封包，名單稍有出入也沒關係，不必停住其他區域。 */
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+index 945c151f01c7ba4b5c38badb428ada2717e72a6c..ed2585f5852b9b8fe1d8f620c10ec3b71b832ad2 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+@@ -573,13 +573,19 @@ public abstract class CraftEntity implements org.bukkit.entity.Entity {
+     @Override
+     public boolean isDead() {
+         lightcone.plugin.PluginReads.beforeEntity(this.entity); // LightCone - 排隊執行的外掛讀取前先停住其他區域
+-        return !this.entity.isAlive();
++        return !this.entity.isAlive() && !this.lightcone$isTravelling() && !this.entity.isAlive(); // LightCone - 傳送途中的玩家在背景看來仍在世界裡
+     }
+ 
++    // LightCone start - 傳送途中的玩家在背景看來仍在世界裡
++    private boolean lightcone$isTravelling() {
++        return lightcone.plugin.AsyncReads.isTravelling(this.entity) && ((net.minecraft.world.entity.LivingEntity) this.entity).getHealth() > 0.0F;
++    }
++    // LightCone end - 傳送途中的玩家在背景看來仍在世界裡
++
+     @Override
+     public boolean isValid() {
+         lightcone.plugin.PluginReads.beforeEntity(this.entity); // LightCone - 排隊執行的外掛讀取前先停住其他區域
+-        return this.entity.isAlive() && this.entity.valid;
++        return this.entity.isAlive() && this.entity.valid || this.lightcone$isTravelling() || this.entity.isAlive() && this.entity.valid; // LightCone - 傳送途中的玩家在背景看來仍在世界裡
+     }
+ 
+     @Override
+@@ -1433,6 +1439,13 @@ public abstract class CraftEntity implements org.bukkit.entity.Entity {
+     public boolean spawnAt(Location location, CreatureSpawnEvent.SpawnReason reason) {
+         Preconditions.checkNotNull(location, "location cannot be null");
+         Preconditions.checkNotNull(reason, "reason cannot be null");
++        // LightCone start - 已經在世界裡的實體不可以只換掉世界：玩家的話，原本的區域會在下一個 tick 失敗，整台伺服器停止
++        if (this.entity.level() != ((CraftWorld) location.getWorld()).getHandle()
++            && (this.entity.valid || this.entity instanceof net.minecraft.server.level.ServerPlayer player && player.connection != null)) {
++            lightcone.plugin.AsyncReads.denyAsync("entity add");
++            return false;
++        }
++        // LightCone end - 已經在世界裡的實體不可以只換掉世界
+         this.entity.setLevel(((CraftWorld) location.getWorld()).getHandle());
+         lightcone.plugin.RegionAccess.beforeEntity(this.entity); // LightCone - 排隊執行的外掛
+         this.entity.setPos(location.getX(), location.getY(), location.getZ());

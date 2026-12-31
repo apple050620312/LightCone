@@ -137,6 +137,9 @@ public final class PluginContext {
         return ((TickThread)Thread.currentThread()).lightcone$plugins;
     }
 
+    /** 最裡面一層外掛呼叫。 */
+    PluginCalls.Scope scope;
+
     boolean isSuspended() {
         return (this.mode & SUSPENDED) != 0;
     }

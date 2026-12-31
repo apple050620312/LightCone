@@ -457,6 +457,18 @@ public final class OwnedQueries {
         return true;
     }
 
+    /**
+     * 外掛的查詢開始之前呼叫。核心的查詢會略過別的區域；中心就在別的區域時全部都會略過，外掛分不出是沒有還是查不到，所以要先取得
+     * 那個區域，不行就丟出例外。目前沒有這個世界的區域時，由查詢本身檢查。
+     *
+     * @throws NotOwnedException 中心不屬於目前區域，也不能取得
+     */
+    public static void ensureCenter(final ServerLevel world, final int chunkX, final int chunkZ, final String reason) {
+        if (currentRegion(world) != null) {
+            TickThread.ensureTickThread(world, chunkX, chunkZ, reason);
+        }
+    }
+
     private static ThreadedRegion<TickRegionData, TickRegionSectionData> currentRegion(final ServerLevel world) {
         final ThreadedRegion<TickRegionData, TickRegionSectionData> region = TickRegionScheduler.getCurrentRegion();
         return region != null && region.regioniser.world == world ? region : null;
