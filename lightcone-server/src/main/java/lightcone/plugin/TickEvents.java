@@ -1,9 +1,15 @@
 package lightcone.plugin;
 
+import com.destroystokyo.paper.event.entity.EntityAddToWorldEvent;
+import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent;
 import com.destroystokyo.paper.event.server.ServerTickEndEvent;
 import com.destroystokyo.paper.event.server.ServerTickStartEvent;
 import io.papermc.paper.threadedregions.RegionizedServer;
 import java.util.Arrays;
+import lightcone.config.LightConeConfig;
+import net.minecraft.server.level.ServerPlayer;
+import org.bukkit.craftbukkit.entity.CraftEntity;
+import org.bukkit.entity.Entity;
 import org.bukkit.event.Event;
 import org.bukkit.plugin.RegisteredListener;
 
@@ -51,7 +57,22 @@ public final class TickEvents {
             }
             return pick(split);
         }
+        if (event instanceof final EntityAddToWorldEvent added) {
+            return withoutTravel(added.getEntity(), listeners);
+        }
+        if (event instanceof final EntityRemoveFromWorldEvent removed) {
+            return withoutTravel(removed.getEntity(), listeners);
+        }
         return listeners;
+    }
+
+    /** 玩家在同一個世界裡傳送到別的區域時，單一主執行緒的伺服器上沒有離開世界，所以不通知排隊的外掛。 */
+    private static RegisteredListener[] withoutTravel(final Entity entity, final RegisteredListener[] listeners) {
+        if (!(((CraftEntity)entity).getHandleRaw() instanceof final ServerPlayer player) || !player.lightcone$travelling
+            || !LightConeConfig.get().plugins.paperTeleports()) {
+            return listeners;
+        }
+        return Arrays.stream(listeners).filter(listener -> !PluginTiers.isQueued(listener.getPlugin())).toArray(RegisteredListener[]::new);
     }
 
     private static RegisteredListener[] pick(final Split split) {

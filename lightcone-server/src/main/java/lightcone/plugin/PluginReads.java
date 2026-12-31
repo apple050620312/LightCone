@@ -86,6 +86,14 @@ public final class PluginReads {
         }
     }
 
+    /**
+     * 外掛正在執行，而且先前已經停住那個區塊的區域，可以直接讀取方塊。沒有區域的地方代表沒有載入，照沒載入的規則處理就好。
+     */
+    public static boolean isReadable(final ServerLevel world, final int chunkX, final int chunkZ) {
+        return PluginTiers.isActive() && PluginContext.inPluginCode()
+            && (RegionAccess.isConfirmed(PluginContext.current(), world, chunkX, chunkZ) || world.regioniser.getRegionAtUnsynchronised(chunkX, chunkZ) == null);
+    }
+
     /** 走訪整個世界的清單時，不用略過別的區域的內容：外掛已經停住其他區域，或在自己的執行緒上讀取。 */
     public static boolean seesEveryRegion() {
         return PluginTiers.isActive() && PluginContext.inPluginCode() || AsyncReads.isQueuedCaller();

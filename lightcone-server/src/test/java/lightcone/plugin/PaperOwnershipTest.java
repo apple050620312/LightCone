@@ -166,6 +166,15 @@ class PaperOwnershipTest {
         assertTrue(held(this.queued));
     }
 
+    /** 用方塊詢問的多載是 {@code Server} 介面的預設方法，會多經過介面本身。 */
+    @Test
+    void 介面的預設方法只負責轉交() throws Exception {
+        final java.lang.reflect.Method relay = PaperView.class.getDeclaredMethod("isRelay", Class.class);
+        relay.setAccessible(true);
+        assertEquals(true, relay.invoke(null, org.bukkit.Server.class));
+        assertEquals(false, relay.invoke(null, org.bukkit.craftbukkit.CraftWorld.class));
+    }
+
     @Test
     void 可以關閉() throws Exception {
         final Path file = this.dir.resolve("off.yml");

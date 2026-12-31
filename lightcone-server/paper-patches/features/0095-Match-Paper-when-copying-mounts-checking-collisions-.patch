@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 03:30:29 +0800
+Subject: [PATCH] Match Paper when copying mounts, checking collisions and
+ sending events
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+都只影響排隊的外掛：
+- 複製載著乘客的實體時，先把乘客移到載具上再加入世界。原本乘客在世界座標 0,0，屬於別的區域時就消失了。
+- hasCollisionsIn、collidesAt 與 wouldCollideUsing 先停住範圍所在的區域。原本不屬於目前區域的地方一律當成牆。
+- 帶著來源實體的 World.sendGameEvent 先取得位置所在的區域，不再丟出例外。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftRegionAccessor.java b/src/main/java/org/bukkit/craftbukkit/CraftRegionAccessor.java
+index c9bd4977eb405a871e782897c528838742ddbf05..47162a5dde0acd0613687484c04806497069db49 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftRegionAccessor.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftRegionAccessor.java
+@@ -416,6 +416,7 @@ public abstract class CraftRegionAccessor implements RegionAccessor {
+     public boolean hasCollisionsIn(@org.jetbrains.annotations.NotNull org.bukkit.util.BoundingBox boundingBox) {
+         net.minecraft.world.phys.AABB aabb = new net.minecraft.world.phys.AABB(boundingBox.getMinX(), boundingBox.getMinY(), boundingBox.getMinZ(), boundingBox.getMaxX(), boundingBox.getMaxY(), boundingBox.getMaxZ());
+ 
++        if (this.getHandle() instanceof net.minecraft.server.level.ServerLevel level) lightcone.plugin.PluginReads.beforeBlocks(level, aabb.minX, aabb.minZ, aabb.maxX, aabb.maxZ); // LightCone - 排隊執行的外掛
+         return !this.getHandle().noCollision(aabb);
+     }
+ 
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+index e63730626d065013f3a2e5e0fe5df482cf74219e..fc3f326e0a389c536169ee5208f52a665ee3d0b4 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+@@ -1046,6 +1046,7 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+     public void addEntityWithPassengers(net.minecraft.world.entity.Entity entity, SpawnReason reason) {
+         // Be more lenient than ServerLevel#tryAddFreshEntityWithPassengers and ignore already added entities instead of failing completely.
+         // This otherwise causes problems when an entity already added to the world is added as a passenger inside of the pre-spawn consumer.
++        lightcone.plugin.PluginTeleports.gather(entity); // LightCone - 排隊執行的外掛
+         entity.getSelfAndPassengers()
+             .filter(e -> !e.valid)
+             .forEach(e -> this.getHandle().addFreshEntity(e, reason));
+@@ -2014,6 +2015,15 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+             return;
+         }
+         // LightCone end - 一般外掛在自己的執行緒上觸發
++        // LightCone start - 排隊執行的外掛：來源只用來說明是誰造成的，由位置所屬的區域執行
++        if (lightcone.plugin.PluginContext.inPluginCode()) {
++            final net.minecraft.world.entity.Entity source = sourceEntity != null ? ((CraftEntity) sourceEntity).getHandleRaw() : null;
++            if (source != null) lightcone.plugin.PluginReads.beforeEntity(source);
++            ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this.world, position.getX(), position.getZ(), "Cannot send game event asynchronously");
++            this.world.gameEvent(source, net.minecraft.core.registries.BuiltInRegistries.GAME_EVENT.get(org.bukkit.craftbukkit.util.CraftNamespacedKey.toMinecraft(gameEvent.getKey())).orElseThrow(), org.bukkit.craftbukkit.util.CraftVector.toBlockPos(position));
++            return;
++        }
++        // LightCone end - 排隊執行的外掛
+         // Folia start - region threading
+         if (sourceEntity != null && !Bukkit.isOwnedByCurrentRegion(sourceEntity)) {
+             throw new IllegalStateException("Cannot send game event asynchronously");
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+index ed2585f5852b9b8fe1d8f620c10ec3b71b832ad2..4cc10f2b18da05de0fb41c52ec2303ba79021ac7 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+@@ -1528,6 +1528,7 @@ public abstract class CraftEntity implements org.bukkit.entity.Entity {
+     public boolean collidesAt(@org.jetbrains.annotations.NotNull Location location) {
+         net.minecraft.world.phys.AABB box = this.getHandle().getBoundingBoxAt(location.getX(), location.getY(), location.getZ());
+ 
++        if (this.getHandle().level() instanceof net.minecraft.server.level.ServerLevel level) lightcone.plugin.PluginReads.beforeBlocks(level, box.minX, box.minZ, box.maxX, box.maxZ); // LightCone - 排隊執行的外掛
+         return !this.getHandle().level().noCollision(this.getHandle(), box);
+     }
+ 
+@@ -1535,6 +1536,7 @@ public abstract class CraftEntity implements org.bukkit.entity.Entity {
+     public boolean wouldCollideUsing(@org.jetbrains.annotations.NotNull BoundingBox boundingBox) {
+         net.minecraft.world.phys.AABB box = new AABB(boundingBox.getMinX(), boundingBox.getMinY(), boundingBox.getMinZ(), boundingBox.getMaxX(), boundingBox.getMaxY(), boundingBox.getMaxZ());
+ 
++        if (this.getHandle().level() instanceof net.minecraft.server.level.ServerLevel level) lightcone.plugin.PluginReads.beforeBlocks(level, box.minX, box.minZ, box.maxX, box.maxZ); // LightCone - 排隊執行的外掛
+         return !this.getHandle().level().noCollision(this.getHandle(), box);
+     }
+ 

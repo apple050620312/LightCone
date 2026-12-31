@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 03:30:29 +0800
+Subject: [PATCH] Let plugins move spectators and drop items for offline
+ players
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+排隊的外掛改變旁觀對象時，當場移到對象的位置並觸發傳送事件，和 Paper 相同；替已經離線的玩家丟出物品時，物品當場生成。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index a082d31fe1f521910d3d81221ae551c82e0311ff..bd1ae1c93bb499f8a3ee291bb682f5fe1fe456f8 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -3588,6 +3588,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+             this.connection.send(new ClientboundSetCameraPacket(this.camera));
+             } // Folia - region threading - handle camera setting better
+             //this.connection.resetPosition(); // Folia - region threading - not needed
++            if (!lightcone.plugin.PluginTeleports.followCamera(this)) // LightCone - 排隊執行的外掛可以同步傳送
+             this.teleportToCameraOffRegion(0L); // Folia - region threading - moved down // LightCone - 傳送事件
+         }
+     }
+diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
+index bc30dcc57c5a70e8fa1214388aa04516b49eab81..c3912e8d3541fc0dc440f787af5fcde3c70ed3ac 100644
+--- a/net/minecraft/world/entity/LivingEntity.java
++++ b/net/minecraft/world/entity/LivingEntity.java
+@@ -879,7 +879,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+         if (this.lightcone$leftRegion()) {
+             final ServerPlayer player = (ServerPlayer) this;
+             if (player.hasDisconnected()) lightcone.plugin.RegionAccess.follow(player); // 之後不會再有他的 tick，要當場丟在他身邊
+-            if (player.lightcone$leftRegion()) {
++            if (player.lightcone$leftRegion() && !lightcone.plugin.RegionAccess.claimOffline(player)) {
+                 // 他的位置已經在別的區域，等抵達後再丟，物品才不會消失
+                 final ItemStack kept = itemStack.copy();
+                 player.lightcone$dropThere(kept, randomly, thrownFromHand, there -> there.drop(kept, thrownFromHand, prediction, randomly, callEvent, entityOperation));

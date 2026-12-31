@@ -284,6 +284,20 @@ public final class TravelEvents {
     }
 
     /**
+     * 載具的傳送事件通過之後，通知每個跟著走的乘客。領地類的外掛靠這個攔下坐在載具上的玩家。
+     *
+     * @return {@code false} 代表整組已經不在目前的區域，不可以再操作
+     */
+    public static boolean firePassengers(final Entity vehicle, final Location to, final PlayerTeleportEvent.TeleportCause cause) {
+        for (final Entity passenger : vehicle.getPassengers()) {
+            if (!firePassenger(vehicle, passenger, vehicle, to, cause, CanvasEvents.TELEPORT)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * 乘客最後會坐回載具上，所以事件改的座標沒有作用；換世界時被取消的乘客則留在原地。
      *
      * @return {@code false} 代表整組已經不在目前的區域，不可以再操作

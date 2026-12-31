@@ -392,4 +392,25 @@ class HeldEntityTest {
         @Override public void preMerge(final ThreadedRegion<TickRegionData, TickRegionSectionData> from, final ThreadedRegion<TickRegionData, TickRegionSectionData> into) {}
         @Override public void preSplit(final ThreadedRegion<TickRegionData, TickRegionSectionData> from, final List<ThreadedRegion<TickRegionData, TickRegionSectionData>> into) {}
     }
+
+    /** 外掛問遠處會不會碰撞：停住的區域照實回答，沒載入的地方沒有方塊。只有還沒停住的區域是牆。 */
+    @Test
+    void farChunksAreNotWallsForThePlugin() throws Exception {
+        final TickThread region = new TickThread(() -> {
+            assertTrue(lightcone.region.RegionWalls.isWall(this.world, FAR, 0));
+        }, "HeldEntityTest");
+        final Throwable[] failure = {null};
+        region.setUncaughtExceptionHandler((thread, thrown) -> failure[0] = thrown);
+        region.start();
+        region.join(10_000L);
+        if (failure[0] != null) {
+            throw new AssertionError(failure[0]);
+        }
+        this.units(() -> {
+            assertTrue(lightcone.region.RegionWalls.isWall(this.world, FAR, 0));
+            PluginReads.beforeBlocks(this.world, FAR * 16, 0.0, FAR * 16 + 2, 2.0);
+            assertFalse(lightcone.region.RegionWalls.isWall(this.world, FAR, 0));
+            assertFalse(lightcone.region.RegionWalls.isWall(this.world, 5_000, 0));
+        });
+    }
 }

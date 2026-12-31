@@ -527,6 +527,7 @@ Paper has a single main thread, and some plugins are written with that in mind:
 - Removing a chest minecart that contains items, or dropping the item a player is holding, from a background thread throws an exception and the items stay where they are. Paper throws an exception as well, but the items already taken out are lost.
 - Calling `World.createExplosion` from a background thread always throws an exception. On Paper it succeeds when the explosion breaks no blocks and no entity is nearby.
 - When a background thread reads a block or a mob and no plugin class is anywhere on the call stack (for example, an object made with `MethodHandleProxies` that is handed straight to a thread pool), the caller is not recognized as a queued plugin and gets an exception. Wrapping the call in a lambda is enough.
+- By the time a task that an event handler or command scheduled for the next tick with `runTask` runs, entities may already have been updated once; an item that was just dropped may have been picked up, for example. On Paper the task always runs first.
 - Until a queued plugin accesses another region for the first time, that region keeps moving on. It only stops after that.
 - If a plugin replaces the server's permission check (`PermissibleBase`), that code is not queued and may run on several threads at once. Paper also calls it from background threads.
 - When a plugin that declares support stops to wait inside an event, and another region had already been accessed before that event began, a wait without a timeout lasts at most 30 seconds and then throws `NotOwnedException`. Use a callback such as `thenAccept`, or give the wait a timeout. See section 8.3 for details.
@@ -538,6 +539,7 @@ A teleport to another region has to wait until the destination is ready, and eve
 
 - After a plugin teleports a player to another region inside an event, the original action stops there, even if the event was not cancelled: no damage is taken, the block being broken stays, and the item being picked up stays on the ground.
 - When a plugin teleports a player to another region inside the dismount event and also cancels that event, the teleport wins: the player arrives at the destination and is no longer on the vehicle.
+- When a plugin teleports a vehicle that carries a player to another world, the player moves together with it. Paper makes the player dismount first and mount again on arrival, which adds a teleport event with the cause `DISMOUNT` and the events for dismounting and mounting.
 - When a plugin teleports a player to another region inside the inventory open event, or inside the close event of the previous screen, the new screen does not open even if the event was not cancelled.
 - When a plugin listens to teleport events, entities that are not controlled by a player keep moving while waiting for the destination.
 - Teleporting a player to a world that has been unloaded returns `false`; Paper returns `true`.

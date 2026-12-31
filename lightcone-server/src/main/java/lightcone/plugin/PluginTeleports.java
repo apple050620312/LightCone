@@ -351,6 +351,23 @@ public final class PluginTeleports {
         return true;
     }
 
+    /**
+     * 排隊的外掛改變旁觀對象時，和單一主執行緒的伺服器一樣當場移到對象的位置。
+     *
+     * @return {@code false} 代表不是這種情況，照原本的方式排到下一個 tick
+     */
+    public static boolean followCamera(final ServerPlayer player) {
+        if (!PluginContext.inPluginCode() || !LightConeConfig.get().plugins.paperTeleports()) {
+            return false;
+        }
+        final Entity camera = player.getCamera();
+        PluginReads.beforeEntity(camera);
+        final Location to = new Location(camera.level().getWorld(), camera.getX(), camera.getY(), camera.getZ(), player.getYRot(), player.getXRot());
+        RegionAccess.beforeEntity(player);
+        teleport(player, to, PlayerTeleportEvent.TeleportCause.SPECTATE, Set.of());
+        return true;
+    }
+
     public static boolean teleport(final Entity entity, final Location planned, final PlayerTeleportEvent.TeleportCause cause, final Set<Relative> relatives) {
         if (!entity.isAlive() || !entity.valid) {
             return false;
@@ -385,6 +402,9 @@ public final class PluginTeleports {
                 return false;
             }
             target = event.getTo();
+            if (LightConeConfig.get().plugins.paperTeleports() && !TravelEvents.firePassengers(entity, target, cause)) {
+                return false;
+            }
         }
         TickThread.ensureTickThread(entity, "Cannot teleport entity");
         if (entity.isPassenger()) {

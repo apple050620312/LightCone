@@ -438,6 +438,16 @@ public final class RegionAccess {
         }
     }
 
+    /**
+     * 排隊的外掛操作已經離線、離開世界的玩家物件，例如替他丟出物品。這種玩家不屬於任何區域，改看他最後的位置。
+     *
+     * @return 現在可以改變那個位置
+     */
+    public static boolean claimOffline(final ServerPlayer player) {
+        return player.isRemoved() && player.hasDisconnected() && PluginTiers.isActive() && PluginContext.inPluginCode()
+            && player.level() instanceof final ServerLevel world && claim(world, player.getBlockX() >> 4, player.getBlockZ() >> 4);
+    }
+
     /** 玩家與少數實體 API 原本不檢查擁有權，排隊的外掛從別的區域呼叫時必須先取得它所在的區域。 */
     public static void beforeEntity(final Entity entity) {
         if (PluginTiers.isActive() && PluginContext.inPluginCode() && !TickThread.isTickThreadFor(entity)) {

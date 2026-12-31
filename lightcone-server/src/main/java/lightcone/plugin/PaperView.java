@@ -184,7 +184,7 @@ public final class PaperView extends ClassLoader implements PluginClassLoader.Ad
     private static boolean isRelay(final Class<?> type) {
         final ClassLoader loader = type.getClassLoader();
         return loader == null || loader == ClassLoader.getPlatformClassLoader() || type == PaperView.class
-            || type == org.bukkit.Bukkit.class || type == org.bukkit.craftbukkit.CraftServer.class
+            || type == org.bukkit.Bukkit.class || type == org.bukkit.Server.class || type == org.bukkit.craftbukkit.CraftServer.class
             || type.getName().equals("io.papermc.paper.ServerBuildInfoImpl");
     }
 
