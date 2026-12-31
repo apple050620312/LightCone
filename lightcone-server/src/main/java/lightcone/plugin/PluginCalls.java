@@ -76,6 +76,8 @@ public final class PluginCalls {
         private final boolean nested;
         /** 這個事件裡，上一個監聽者結束的時間；下一個監聽者和事件本身接著用。0 代表要重新讀。 */
         private long last;
+        /** 不必排隊的監聽者，它的時間另外計算；其他情況是 null。 */
+        private String aside;
         /** 這個事件裡，計在其他外掛身上的時間。 */
         private long others;
         /** 開始之前的 {@link PluginContext#visited}。 */
@@ -385,6 +387,9 @@ public final class PluginCalls {
         if (scope.plugin == null) {
             if (event != null) {
                 event.last = 0L; // 這段時間算在事件上，下一個監聽者要從現在開始算
+                if (scope.aside != null) {
+                    exitAside(scope, event);
+                }
             }
             // 標示支援的外掛等鎖時，外層或核心保留的權利可能暫時讓給別人。沒有等它歸還就繼續，做到一半的搬移會改到別人正在用的區域
             if ((context.depth != 0 || context.retained) && context.areaLocks == 0) {
@@ -418,11 +423,30 @@ public final class PluginCalls {
         if (event != null) {
             event.others += elapsed;
         }
-        final long own = elapsed - scope.others;
+        warnIfSlow(scope.plugin, elapsed - scope.others);
+    }
+
+    /** 標示支援的外掛夾在排隊的外掛之間：權杖還在手上，別人一樣在等，所以很慢時要說是它，不是這個事件的第一個排隊外掛。 */
+    private static Scope enterAside(final Scope event, final String plugin) {
+        final long now = event.last != 0L ? event.last : System.nanoTime();
+        final boolean counted = GATE.beginAside(plugin, now);
+        final Scope scope = new Scope(event, null, false, PluginContext.current().mode | PluginContext.SUSPENDED, false, now);
+        scope.aside = counted ? plugin : null;
+        return scope;
+    }
+
+    private static void exitAside(final Scope scope, final Scope event) {
+        final long now = System.nanoTime();
+        GATE.endAside(now);
+        event.others += now - scope.start;
+        warnIfSlow(scope.aside, now - scope.start);
+    }
+
+    private static void warnIfSlow(final String plugin, final long own) {
         final int limit = LightConeConfig.get().plugins.slowWarningMillis();
         // 關閉伺服器時各區域都已經停住，沒有人在等它
         if (limit > 0 && own > limit * 1_000_000L && !TickThread.isShutdownThread()) {
-            warnSlow(scope.plugin, own);
+            warnSlow(plugin, own);
         }
     }
 
@@ -471,6 +495,9 @@ public final class PluginCalls {
         }
         final String plugin = PluginTiers.queuedName(listener);
         if (plugin == null) {
+            if (event.plugin != null) {
+                return enterAside(event, listener.getPlugin().getName());
+            }
             return new Scope(event, null, false, PluginContext.current().mode | PluginContext.SUSPENDED, false, 0L);
         }
         if (plugin.equals(event.plugin)) {

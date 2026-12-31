@@ -122,7 +122,7 @@ public final class LightConeCommand extends Command {
         return minutes < 1L ? millis / 1000L + " 秒" : minutes < 60L ? minutes + " 分鐘" : minutes / 60L + " 小時 " + minutes % 60L + " 分鐘";
     }
 
-    /** 每個排隊的外掛占用多久、讓別人等多久，用來判斷該更換或放行哪一個。 */
+    /** 每個排隊的外掛占用多久、讓別人等多久，用來判斷該更換或放行哪一個。標示支援的外掛和它們監聽同一個事件時也占著權杖，所以一起列出。 */
     private static void plugins(final TextComponent.Builder text) {
         final Map<String, GateStats.Snapshot> stats = PluginCalls.stats();
         if (stats.isEmpty()) {

@@ -324,6 +324,45 @@ class ListenerTurnsTest {
         return stats == null ? 0L : stats.runNanos();
     }
 
+    /** 標示支援的外掛很慢時要說是它，不是這個事件的第一個排隊外掛；它前後、自己觸發的事件裡都一樣。 */
+    @Test
+    void 標示支援的外掛很慢時算在它自己身上() throws Exception {
+        LightConeConfig.load(Files.writeString(this.dir.resolve("lightcone.yml"), "plugins:\n  slow-warning-millis: 40\n"));
+        final boolean[] inner = {false};
+        this.listen(FIRST, event -> {});
+        this.listen(NATIVE, event -> {
+            if (event.level == 0) {
+                Thread.sleep(60L);
+                if (inner[0]) this.call(new Step(1));
+                Thread.sleep(60L);
+            }
+        });
+        this.listen(FIRST, event -> {});
+        for (final boolean nested : new boolean[] {false, true}) {
+            inner[0] = nested;
+            warnings().clear();
+            final long first = runNanos(FIRST), slow = runNanos(NATIVE);
+            inUnit(() -> this.call(new Step(0)));
+            assertEquals(Set.of(NATIVE), warnings().keySet());
+            final long wrong = runNanos(FIRST) - first, right = runNanos(NATIVE) - slow;
+            assertTrue(wrong < 40_000_000L, () -> "第一個外掛 " + wrong + " 奈秒");
+            assertTrue(right >= 110_000_000L, () -> "標示支援的外掛 " + right + " 奈秒");
+        }
+        assertEquals(List.of(), this.logged);
+    }
+
+    @Test
+    void 標示支援的外掛丟出例外之後時間照樣算回來() throws Exception {
+        LightConeConfig.load(Files.writeString(this.dir.resolve("lightcone.yml"), "plugins:\n  slow-warning-millis: 40\n"));
+        this.listen(FIRST, event -> {});
+        this.listen(NATIVE, event -> { throw new IllegalStateException("原生"); });
+        this.listen(FIRST, event -> Thread.sleep(60L));
+        final long before = runNanos(FIRST);
+        inUnit(() -> this.call(new Step(0)));
+        assertEquals(Set.of(FIRST), warnings().keySet());
+        assertTrue(runNanos(FIRST) - before >= 55_000_000L);
+    }
+
     /** 第一個外掛自己很慢時仍然要警告，即使後面還有別的外掛。 */
     @Test
     void 第一個外掛自己很慢時照樣警告() throws Exception {

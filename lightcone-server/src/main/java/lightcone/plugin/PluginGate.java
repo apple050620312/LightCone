@@ -70,12 +70,15 @@ public final class PluginGate<R> {
         final GateStats stats;
         final boolean exclusive;
         final Call outer;
+        /** 這段時間算在誰身上。平常是 {@link #stats}，見 {@link PluginGate#beginAside}。 */
+        GateStats payer;
         /** touchForeign 與 enter 各自回報過幾次「別人前進過」。兩者的呼叫者不同，內層知道了外層也未必知道，不能共用。 */
         int seenByTouch;
         int seenByEnter;
 
         Call(GateStats stats, boolean exclusive, Call outer, int overtakes) {
             this.stats = stats;
+            this.payer = stats;
             this.exclusive = exclusive;
             this.outer = outer;
             seenByTouch = overtakes;
@@ -1061,11 +1064,39 @@ public final class PluginGate<R> {
         }
         chargeRun(me, now);
         me.call = call.outer;
-        me.blame = call.outer.stats;
+        me.blame = call.outer.payer;
         if (me.listed) {
             checkOwned();
         }
         return me.callStart == now;
+    }
+
+    /**
+     * 持有權杖的外掛執行到一半，換成不必排隊的外掛執行：只改統計算在誰身上，權利與重新確認的狀態都不變。
+     *
+     * @return {@code false} 代表權杖不在手上，什麼都沒有做
+     */
+    boolean beginAside(String plugin, long now) {
+        Slot<R> me = slots.get();
+        if (token != me || me.call == null) {
+            return false;
+        }
+        chargeRun(me, now);
+        GateStats entry = entry(plugin);
+        me.call.payer = entry;
+        me.blame = entry;
+        entry.calls++;
+        return true;
+    }
+
+    /** 結束一次 {@link #beginAside}。 */
+    void endAside(long now) {
+        Slot<R> me = slots.get();
+        chargeRun(me, now);
+        if (me.call != null) {
+            me.call.payer = me.call.stats;
+            me.blame = me.call.stats;
+        }
     }
 
     /**
@@ -1309,7 +1340,7 @@ public final class PluginGate<R> {
         chargeRun(me, now);
         me.call = call.outer;
         if (me.call != null) {
-            me.blame = me.call.stats;
+            me.blame = me.call.payer;
         } else {
             me.cause = null;
             // 權利留到工作單位結束時，這次呼叫結束不會改變任何人能不能往前走，不必搶 mutex；關閉伺服器時要記下有進展
@@ -2416,7 +2447,7 @@ public final class PluginGate<R> {
             if (elapsed <= 0L) {
                 return; // 這一刻已經算過，或讀了時間之後又等待過
             }
-            me.call.stats.runNanos += elapsed;
+            me.call.payer.runNanos += elapsed;
         }
         me.callStart = now;
     }

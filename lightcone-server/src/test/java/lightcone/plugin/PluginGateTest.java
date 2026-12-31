@@ -4865,4 +4865,29 @@ class PluginGateTest {
         gate.endRegion();
         assertFree();
     }
+
+    /** 不必排隊的外掛夾在中間時，它自己觸發的事件結束後，時間與等待仍然算在它身上，輪到下一個時才還回去。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 夾在中間的外掛觸發別的事件之後統計仍然算在它身上(boolean nested) {
+        gate.beginRegion("區域");
+        gate.enter("甲");
+        long now = gate.clock();
+        assertTrue(gate.beginAside("原生", now));
+        if (nested) {
+            assertTrue(gate.enterNested("乙", now));
+            gate.exitNested(now);
+        } else {
+            gate.enter("乙");
+            gate.exit();
+        }
+        gate.touchForeign("別的區域");
+        gate.endAside(gate.clock());
+        gate.exit();
+        gate.endRegion();
+        assertEquals(1, gate.stats().get("原生").borrows());
+        assertEquals(1, gate.stats().get("原生").calls());
+        assertEquals(0, gate.stats().get("甲").borrows());
+        assertFree();
+    }
 }

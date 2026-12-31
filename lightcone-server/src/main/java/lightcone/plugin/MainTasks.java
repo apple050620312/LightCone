@@ -208,6 +208,15 @@ public final class MainTasks {
         return PluginTiers.hasQueued() || PluginTiers.mayReachOthers() && PluginContext.inPluginCode(); // 後者是標示支援的外掛排的同步工作
     }
 
+    /** 呼叫的是標示支援的外掛時維持原本的行為：它的工作不會停住其他區域，等到全域 tick 也做不成。要走訪堆疊。 */
+    public static boolean isAvailableToCaller() {
+        if (!isAvailable()) {
+            return false;
+        }
+        final PluginMeta caller = PluginContext.inPluginCode() ? null : PluginTiers.caller();
+        return caller == null || PluginTiers.isQueued(caller);
+    }
+
     /** 排隊的外掛在區域執行緒上時，對它來說就是主執行緒。 */
     private static boolean runsNow() {
         return phase == Phase.FINISHED ? Thread.currentThread() != finisher : RUNNING.get() == null && PluginContext.inPluginCode();

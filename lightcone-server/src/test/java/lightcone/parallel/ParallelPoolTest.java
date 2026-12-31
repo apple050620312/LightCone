@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -190,12 +191,16 @@ class ParallelPoolTest {
         ParallelRegion late = new ParallelRegion("B");
         AtomicBoolean stop = new AtomicBoolean();
         CountDownLatch busy = new CountDownLatch(3);
-        Watchdog.Task farm = Watchdog.start("大農場", () -> pool.run(region, kind, 1_000_000, i -> {
+        // 結束時用例外取消剩下的項目。逐一做完要將近一秒，電腦很忙時會久到逾時
+        CancellationException enough = new CancellationException();
+        Watchdog.Task farm = Watchdog.start("大農場", () -> assertSame(enough, assertThrows(CancellationException.class,
+                () -> pool.run(region, kind, 1_000_000, i -> {
             busy.countDown();
-            if (!stop.get()) {
-                sleepMillis(1);
+            if (stop.get()) {
+                throw enough;
             }
-        }));
+            sleepMillis(1);
+        }))));
         await(busy);
         try {
             Watchdog.run(TIMEOUT, () -> {

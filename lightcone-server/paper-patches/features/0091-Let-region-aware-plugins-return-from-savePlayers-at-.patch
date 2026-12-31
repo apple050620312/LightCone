@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 12:12:09 +0800
+Subject: [PATCH] Let region-aware plugins return from savePlayers at once
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+標示支援區域執行緒的外掛從自己的執行緒呼叫 savePlayers() 時，原本會等到下一次全域 tick，卻一位玩家都存不到。
+現在和 Folia 相同，馬上結束。排隊的外掛照樣等到存完。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftServer.java b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+index 68040ced611740fd1f36e9e08f5f33b251643dab..a4724700f67179d4209c5eac865bf106f51693e0 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftServer.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftServer.java
+@@ -1526,7 +1526,7 @@ public final class CraftServer implements Server {
+     public void savePlayers() {
+         this.checkSaveState();
+         // LightCone start - 排隊執行的外掛先停住其他區域，才能存到每一位玩家；非同步呼叫時和 Paper 一樣等主執行緒存完
+-        if (!io.papermc.paper.util.MCUtil.isMainThread() && lightcone.plugin.MainTasks.isAvailable()) {
++        if (!io.papermc.paper.util.MCUtil.isMainThread() && lightcone.plugin.MainTasks.isAvailableToCaller()) {
+             lightcone.plugin.MainTasks.executeBlocking(this.playerList::saveAll);
+             return;
+         }
