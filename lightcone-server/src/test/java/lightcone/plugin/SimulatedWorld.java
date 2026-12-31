@@ -76,6 +76,16 @@ final class SimulatedWorld {
         }
     }
 
+    /** 要別的區域（或全域）做的一件事；{@code section} 是 -1 時由全域做。 */
+    static final class Request {
+        final int section;
+        volatile boolean done;
+
+        Request(int section) {
+            this.section = section;
+        }
+    }
+
     private static final int SLOTS = 3;
     private static final String[] PLUGINS = {"商店", "紀錄", "保護"};
 
@@ -111,6 +121,9 @@ final class SimulatedWorld {
     private final List<Drop> drops = new CopyOnWriteArrayList<>();
     private final SimLock coreLock;
     private final SimLock pluginLock;
+    /** 停下來等別的區域時拿著的鎖。只有不屬於任何區域的工作也會用到，等的對象才一定做得完。 */
+    private final SimLock waitLock;
+    private volatile boolean waitLockTaken;
 
     // 外掛自己的狀態：讀出後隔一段才寫回，被插隊就會出錯
     private final Map<Integer, Long> balance = new HashMap<>();
@@ -141,6 +154,38 @@ final class SimulatedWorld {
     final AtomicLong awaitedKept = new AtomicLong();
     /** 是否加入標示支援、卻會要求別的區域的外掛。 */
     boolean natives;
+    /** 標示支援的外掛會不會停下來等別的區域或全域做完一件事。 */
+    boolean waits;
+    /** 停下來等的時候不告訴協調器，和沒有改寫的外掛相同。 */
+    boolean silentWaits;
+    final AtomicLong waited = new AtomicLong();
+    /** 其中等的那件事真的做完了，以及途中讓別人先走過的次數。 */
+    final AtomicLong answered = new AtomicLong();
+    final AtomicLong yielded = new AtomicLong();
+    final AtomicLong eventWaits = new AtomicLong();
+    /** 核心在借來的區域做到一半時停下來等的次數，以及途中讓別人先走過的次數。 */
+    final AtomicLong heldWaits = new AtomicLong();
+    final AtomicLong heldYields = new AtomicLong();
+    /** 等完之後拿不回獨占，而核心還在別的區域做到一半。 */
+    final AtomicLong quitWaits = new AtomicLong();
+    /** 核心同時處理兩個地方。 */
+    final AtomicLong blasts = new AtomicLong();
+    /** 等的人卡在鎖上，而拿著鎖的人在停著的區域裡，只能放棄等待的次數。 */
+    final AtomicLong heldLocks = new AtomicLong();
+    /** 手上的獨占是因為鎖而借來的，只能放棄等待的次數。 */
+    final AtomicLong borrowedWaits = new AtomicLong();
+    /** 不告訴協調器核心在借來的區域做到一半，用來確認這個情境測得到。 */
+    boolean forgetsHeld;
+    /** 要存取的區域一直沒有做完：它等的是我、等的是還能往前走的人；以及它或它等的人要我手上的權杖、卡在鎖上。 */
+    final AtomicLong refusedForMe = new AtomicLong();
+    final AtomicLong refusedForOthers = new AtomicLong();
+    final AtomicLong refusedForToken = new AtomicLong();
+    final AtomicLong refusedForLock = new AtomicLong();
+    private final List<Request> requests = new CopyOnWriteArrayList<>();
+    private final Region global = new Region(-1);
+    private SimThread timer;
+    private int answers;
+    private final AtomicLong answersTruth = new AtomicLong();
     /** 預先要求獨占的人會不會中途放棄。 */
     boolean quitters;
     final AtomicLong quits = new AtomicLong();
@@ -164,6 +209,7 @@ final class SimulatedWorld {
                 threads.stalled(text);
             }
         }, threads);
+        gate.midwayLimit = 50_000_000L;
         tickets = new int[size];
         neighbours = new int[size];
         generation = new int[size];
@@ -183,6 +229,7 @@ final class SimulatedWorld {
         Random random = new Random(SimulatedThreads.mix(seed * 31 + 7));
         coreLock = new SimLock("核心的鎖", random.nextBoolean());
         pluginLock = new SimLock("外掛的鎖", random.nextBoolean());
+        waitLock = new SimLock("等待時拿著的鎖", random.nextBoolean());
         balance.put(0, 100L);
         for (int i = 1; i <= playerCount; i++) {
             Player p = new Player(i);
@@ -205,6 +252,8 @@ final class SimulatedWorld {
             threads.add("tick" + i, seed * 1000 + i, this::worker);
         }
         threads.add("timer", seed * 1000 + 500, this::timer);
+        timer = threads.all.getLast();
+        threads.state = this::stuck;
         threads.add("loader", seed * 1000 + 900, this::loader);
     }
 
@@ -329,10 +378,8 @@ final class SimulatedWorld {
     private void release(Region r) {
         r.owner = null;
         r.state = RegionState.READY;
-        while (!r.mergeFrom.isEmpty()) {
-            merge(r.mergeFrom.iterator().next(), r);
-        }
-        if (!r.mergeInto.isEmpty()) {
+        absorb(r);
+        if (!r.mergeInto.isEmpty() || !r.mergeFrom.isEmpty()) {
             r.state = RegionState.WAITING;
             return;
         }
@@ -380,6 +427,29 @@ final class SimulatedWorld {
         r.players.clear();
     }
 
+    /** 被借走的區域還不能併進來，歸還時才併。 */
+    private void absorb(Region r) {
+        for (Region from : List.copyOf(r.mergeFrom)) {
+            if (from.state != RegionState.TICKING) {
+                merge(from, r);
+            }
+        }
+    }
+
+    /** 歸還借走的區域，和 ThreadedRegionizer 相同：這段期間隔壁可能已經在等它。 */
+    private void unmark(Region r) {
+        r.state = RegionState.TICKING;
+        absorb(r);
+        for (Region target : r.mergeInto) {
+            if (target.state != RegionState.TICKING) {
+                merge(r, target);
+                unmark(target);
+                return;
+            }
+        }
+        release(r);
+    }
+
     private Region readyRegion(Random random) {
         List<Region> choices = new ArrayList<>();
         for (Region r : live) {
@@ -392,6 +462,39 @@ final class SimulatedWorld {
 
     // ───── 呼叫正式類別 ─────
 
+    private static final java.lang.reflect.Field GATE_SLOTS;
+
+    static {
+        try {
+            GATE_SLOTS = PluginGate.class.getDeclaredField("slots");
+            GATE_SLOTS.setAccessible(true);
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    /** 協調器替目前的執行緒記錄的某個欄位。 */
+    private Object recorded(String name) {
+        try {
+            Object slot = ((ThreadLocal<?>)GATE_SLOTS.get(gate)).get();
+            java.lang.reflect.Field field = slot.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(slot);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * 協調器讓目前的執行緒在別人持有獨占時先往下走：狀態仍然是停著，所以之後取得獨占的人也不會等它。
+     *
+     * <p>這是協調器自己的決定，所以真實執行緒的模擬檢查不出「不該往下走卻往下走」，也就是「停住」這一類。那要靠固定順序的模擬守住：它不用
+     * 這個判斷，而是自己算出該不該停。
+     */
+    private boolean wentAhead() {
+        return recorded("state").toString().equals("HELD");
+    }
+
     /** 呼叫期間這條執行緒可能停住，不算正在自由執行。 */
     private void gated(Runnable call) {
         SimThread me = current();
@@ -400,7 +503,9 @@ final class SimulatedWorld {
         call.run();
         // 獨占者卡在自己手上的鎖時會先往下走，直到放掉鎖後的下一次檢查
         Thread holder = gate.exclusiveThread();
-        me.pastLock = holder != null && holder != me.thread && holderNeedsMyLock(me);
+        // 真實執行緒下，算到這裡時獨占可能已經換人，要看協調器當時的決定
+        me.pastLock = holder != null && holder != me.thread && holderNeedsMyLock(me) || threads instanceof SimulatedThreads.Real && wentAhead();
+        me.pastKeeper = waits && threads.all.stream().anyMatch(t -> t != me && t.kept.contains(me.ticking) && blockedBy(t, me));
         me.free = before;
     }
 
@@ -494,19 +599,34 @@ final class SimulatedWorld {
         if (!me.tickets.isEmpty()) {
             gated(gate::checkOwned);
         }
-        if (gate.isExclusive()) {
+        if (gate.isExclusive() || me.lostHalfway) { // 中途失去獨占時，存取過的區域都還停著，所以照樣收得掉
             threads.lock();
             me.tickets.forEach(this::dropTicket);
             me.tickets.clear();
+            me.marked.forEach(this::unmark);
+            me.marked.clear();
+            me.kept.clear();
             for (Region r : new ArrayList<>(live)) {
                 if (r.owner == null && r.state == RegionState.READY && (!r.mergeFrom.isEmpty() || !r.unused.isEmpty())) {
                     release(r);
                 }
             }
             threads.unlock();
+        } else if (me.tickets.isEmpty() && !me.kept.isEmpty()) { // 停下來等之後拿不回獨占
+            me.kept.clear();
+            threads.lock();
+            me.marked.forEach(this::unmark);
+            me.marked.clear();
+            threads.unlock();
         } else if (!me.tickets.isEmpty()) {
-            throw threads.fail("擁有權：" + me + " 的工作單位還沒結束就失去獨占");
+            throw threads.fail("擁有權：" + me + " 的工作單位還沒結束就失去獨占，票券 " + me.tickets + "，標記 " + me.marked);
+        } else if (!me.marked.isEmpty()) { // 標記和獨占無關，一定要還
+            threads.lock();
+            me.marked.forEach(this::unmark);
+            me.marked.clear();
+            threads.unlock();
         }
+        me.lostHalfway = false;
         me.unit = null;
     }
 
@@ -543,6 +663,11 @@ final class SimulatedWorld {
         if (!owns(r)) {
             throw threads.fail("擁有權：" + me + " 在" + what + "存取 " + r + "，擁有者 " + (r == null ? null : r.owner));
         }
+        for (SimThread t : threads.all) {
+            if (t != me && t.kept.contains(r) && !me.pastKeeper) {
+                throw threads.fail("範圍：" + me + " 在" + what + "存取 " + r + "，但 " + t + " 拿不回獨占，核心還在那裡做到一半");
+            }
+        }
         if (gate.isExclusive()) {
             for (SimThread t : threads.all) {
                 if (t != me && t.unit == r && !t.atEvent) {
@@ -552,7 +677,7 @@ final class SimulatedWorld {
                     throw threads.fail("停住：" + me + " 持有獨占時 " + t + " 還在執行");
                 }
             }
-        } else if (gate.exclusiveThread() != null && !holderNeedsMyLock(me)) {
+        } else if (gate.exclusiveThread() != null && !holderNeedsMyLock(me) && !(waits && me.pastLock)) {
             throw threads.fail("停住：" + me + " 在別人持有獨占時存取 " + r);
         }
     }
@@ -566,14 +691,35 @@ final class SimulatedWorld {
             for (int i = 0; t != null && i < 4; i++) {
                 SimLock lock = t.waitingFor;
                 t = lock == null ? null : lock.owner;
-                if (t == me) {
-                    return true;
+                if (t == me || t != null && (t.request != null || isHeld(t.ticking))) {
+                    return true; // 拿著鎖停下來等的人，等的可能就是我；區域被停著的人也要等別人等完
                 }
             }
             // 自己手上的鎖還沒放，真的卡在上面的人不會動，所以真實多執行緒下這個結果也不會變
             return false;
         }
         return true;
+    }
+
+    private boolean isHeld(Region r) {
+        return r != null && threads.all.stream().anyMatch(t -> holds(t, r));
+    }
+
+    /** {@code t} 的核心在 {@code r} 做到一半，所以 {@code r} 不會往前走。 */
+    private static boolean holds(SimThread t, Region r) {
+        return t.held.contains(r) || t.kept.contains(r);
+    }
+
+    /** {@code t} 直接或間接卡在 {@code owner} 手上的鎖。 */
+    private boolean blockedBy(SimThread t, SimThread owner) {
+        for (int i = 0; t != null && i < threads.all.size(); i++) {
+            SimLock lock = t.waitingFor;
+            t = lock == null ? null : lock.owner;
+            if (t == owner) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void check(int s, String what) {
@@ -641,6 +787,15 @@ final class SimulatedWorld {
                 }
             }
             if (me.readsAll == me.confirmedEra) {
+                // 沿用先前的答案時，重新問一次也要相同：做到一半的人不一定會在這幾步之內改到東西，只比內容不夠
+                if (!gate.reachesEveryone() && gate.isUnchanged(me.confirmedEra)) {
+                    throw threads.fail("沿用：" + me + " 以為可以讀取整個伺服器，再問一次的答案卻不同");
+                }
+                for (SimThread t : threads.all) { // 協調器的判斷本身寫錯的話，再問一次也看不出來
+                    if (t != me && (t.unit != null && !t.atEvent || !t.held.isEmpty() || !t.kept.isEmpty()) && gate.isUnchanged(me.confirmedEra)) {
+                        throw threads.fail("半途：" + me + " 以為可以讀取整個伺服器，但 " + t + " 停在做到一半的地方");
+                    }
+                }
                 long before = everything();
                 threads.step();
                 if (before != everything() && gate.isUnchanged(me.confirmedEra)) {
@@ -669,11 +824,25 @@ final class SimulatedWorld {
             if (target != null && gate.isUnchanged(me.confirmedEra) && me.confirmed.contains(target)) {
                 reused.incrementAndGet();
             } else {
-                gated(() -> moved[0] |= gate.touchForeign(target));
+                gated(() -> {
+                    try {
+                        moved[0] |= gate.touchForeign(target);
+                    } catch (CrossRegionConflictException e) {
+                        refused(target, e.getMessage());
+                        if (!gate.isExclusive()) {
+                            keepHalfway(me);
+                        }
+                        throw e;
+                    }
+                });
                 remember(me, target);
             }
             threads.lock();
             boolean same = where.get() == r;
+            if (same && target != null && target.state != RegionState.TICKING && gate.isExclusive()) { // 和 RegionAccess 相同：借用期間不會被合併，也不會執行
+                target.state = RegionState.TICKING;
+                me.marked.add(target);
+            }
             threads.unlock();
             if (same) {
                 break;
@@ -1097,6 +1266,297 @@ final class SimulatedWorld {
         }
     }
 
+    // ───── 標示支援的外掛停下來等 ─────
+
+    private String stuck() {
+        StringBuilder text = new StringBuilder(gate.dump().replaceAll("\n    at .*", "")).append('\n');
+        for (SimThread t : threads.all) {
+            Request request = t.request;
+            text.append(t).append(t.done ? " 結束" : "").append(" 深度 ").append(t.depth).append(" 區域 ").append(t.ticking);
+            if (request != null) {
+                text.append(" 等 section ").append(request.section).append(' ').append(request.section < 0 ? global : regions[request.section])
+                    .append(request.done ? " 已完成" : "").append("，負責的是 ").append(responsible(request));
+            }
+            if (t.waitingFor != null) {
+                text.append(" 卡在").append(t.waitingFor.name).append("，拿著的是 ").append(t.waitingFor.owner);
+            }
+            text.append('\n');
+        }
+        return text.toString();
+    }
+
+    /** 碰不到核心做到一半的區域時，看那裡的外掛等的是誰。 */
+    private void refused(Region target, String reason) {
+        if (!reason.contains("一直沒有做完")) {
+            (reason.contains("正在等別人歸還") ? refusedForToken : refusedForLock).incrementAndGet();
+            return;
+        }
+        SimThread me = current();
+        List<Region> mine = gate.visited(gate.visitedCount()); // 核心可能還在那裡做到一半，所以放開大家時也不會放開，等它們就是在等我
+        for (SimThread t : threads.all) {
+            Request request = t.request;
+            if (t.unit != target || request == null || request.done) {
+                continue;
+            }
+            SimThread next = isAmong(mine, request) ? me : responsible(request);
+            // 已經等完的人不必再往下追：它在等的是我手上的權杖
+            for (int i = 0; next != null && next != me && next.request != null && !next.request.done && !hopeless(next, next.request) && i < 8; i++) {
+                next = isAmong(mine, next.request) ? me : responsible(next.request);
+            }
+            // 還沒有人在執行那個區域，而每條執行緒都停在別的區域裡：要等我結束，才有人空出來
+            boolean crowded = next == null && threads.all.stream().filter(other -> other.ticking != null && other != timer).count() == threads.all.size() - 2;
+            (next == me ? refusedForMe : crowded || next != null && (next.atEvent || !next.free) ? refusedForToken : refusedForOthers).incrementAndGet();
+        }
+    }
+
+    private boolean isAmong(List<Region> some, Request request) {
+        Region region = request.section < 0 ? global : regions[request.section];
+        return region != null && some.contains(region);
+    }
+
+    /** 目前由誰負責做 {@code request}；還沒有人在執行那個區域時是 null。 */
+    private SimThread responsible(Request request) {
+        Region region = request.section < 0 ? null : regions[request.section];
+        for (SimThread t : threads.all) {
+            if (region != null && holds(t, region)) {
+                return t; // 他等完之前，那個區域不會往前走
+            }
+        }
+        for (SimThread t : threads.all) {
+            if (region != null && t.marked.contains(region)) {
+                return t; // 借走了，還回去才有人執行
+            }
+        }
+        return request.section < 0 ? timer : region == null ? null : region.owner;
+    }
+
+    /**
+     * @param midway 核心的操作做到一半
+     * @param depth 整個事件因為有排隊的監聽者而拿著權杖時是 1，否則是 0。更深就是在排隊的外掛裡，不可以讓
+     * @return 等待期間別人是不是前進過
+     */
+    private boolean nativeWait(boolean midway, int depth) {
+        SimThread me = current();
+        if (!waits || me.depth != depth || me.ticking == null || me.lostHalfway && !me.tickets.isEmpty()) { // 再等的話，做完的區域會放開，票券就收不掉了
+            return false;
+        }
+        threads.lock();
+        if (!silentWaits && !forgetsHeld) {
+            for (int s : me.halfway) {
+                if (regions[s] != me.ticking) {
+                    me.held.addIfAbsent(regions[s]); // 順序要固定，同一個種子才會有同樣的結果
+                }
+            }
+        }
+        Request request = new Request(me.ticking != global && me.random.nextInt(4) == 0 ? -1 : me.random.nextInt(size));
+        boolean possible = mayWait(me, request);
+        // 拿著鎖的人不可以間接在等全域，因為全域的工作會用到同一把鎖，那樣在 Folia 上也解不開
+        possible &= request.section >= 0 || !waitLockTaken;
+        if (possible) {
+            me.request = request;
+            requests.add(request);
+            // 先前做到一半、現在做完的就放開，等的可能正是它們
+            for (Region r : List.copyOf(me.marked)) {
+                if (!me.held.contains(r)) {
+                    me.marked.remove(r);
+                    unmark(r);
+                }
+            }
+            for (Region r : me.held) {
+                if (r.state != RegionState.TICKING) {
+                    r.state = RegionState.TICKING;
+                    me.marked.add(r);
+                }
+            }
+        } else {
+            me.held.clear();
+        }
+        boolean abroad = me.halfway.stream().anyMatch(s -> regions[s] != me.ticking);
+        boolean withLock = possible && locks && !waitLockTaken && requests.stream().allMatch(r -> r.section >= 0) && me.random.nextInt(3) == 0;
+        waitLockTaken |= withLock;
+        threads.unlock();
+        if (!possible) {
+            return false;
+        }
+        waited.incrementAndGet();
+        heldWaits.addAndGet(abroad ? 1 : 0);
+        boolean[] moved = new boolean[1];
+        try {
+            if (withLock) {
+                // 卡在鎖上的期間還沒開始等
+                me.request = null;
+                threads.locked(waitLock, () -> {
+                    threads.lock();
+                    // 卡在鎖上時別人看不到這個要求，可能已經開始等目前的區域；照樣等下去的話，在 Folia 上也解不開
+                    boolean still = mayWait(me, request);
+                    me.request = still ? request : null;
+                    threads.unlock();
+                    if (!still) {
+                        return;
+                    }
+                    moved[0] = waitFor(request, midway);
+                    me.request = null;
+                    threads.step();
+                });
+            } else {
+                moved[0] = waitFor(request, midway);
+            }
+        } finally {
+            me.request = null;
+            me.held.clear();
+            requests.remove(request);
+            if (withLock) {
+                waitLockTaken = false;
+            }
+        }
+        if (request.done) {
+            answered.incrementAndGet();
+        }
+        if (moved[0]) {
+            yielded.incrementAndGet();
+            heldYields.addAndGet(abroad ? 1 : 0);
+        }
+        return moved[0];
+    }
+
+    /** 持有 threads.lock 時呼叫。等下去不會變成互相等待，也還有執行緒可以執行別的區域。 */
+    private boolean mayWait(SimThread me, Request request) {
+        boolean possible = !hopeless(me, request);
+        int waiting = 0;
+        for (SimThread t : threads.all) {
+            boolean stopped = t.request != null;
+            for (SimThread other : threads.all) {
+                stopped |= t.ticking != null && holds(other, t.ticking);
+            }
+            waiting += t != timer && t != me && stopped ? 1 : 0;
+        }
+        possible &= me == timer || waiting + 1 < threads.all.size() - 2; // 要留一條執行緒執行別的區域
+        SimThread next = responsible(request);
+        for (int i = 0; possible && next != null && i < threads.all.size(); i++) {
+            possible = next != me;
+            Request other = next.request;
+            next = other == null ? null : responsible(other);
+        }
+        return possible;
+    }
+
+    /** 和 PluginWaits 相同。 */
+    private boolean waitFor(Request request, boolean midway) {
+        SimThread me = current();
+        if (locks && gate.holdsBorrowedExclusive()) {
+            borrowedWaits.incrementAndGet();
+            return false; // 停住大家的權利是別人的，不能放掉，所以要等的人不會往前走，只能由外掛自己放棄
+        }
+        java.util.function.BooleanSupplier over = () -> request.done || hopeless(me, request);
+        boolean before = me.free;
+        me.free = false;
+        boolean[] moved = new boolean[1];
+        try {
+            long patience = me.random.nextInt(3) * 200_000L;
+            if (silentWaits) {
+                threads.sleep(over, -1);
+                return false;
+            }
+            long start = threads.nanoTime();
+            threads.sleep(over, patience);
+            if (over.getAsBoolean()) {
+                return false;
+            }
+            me.atEvent = !midway;
+            gated(() -> {
+                me.kept.clear(); // 這次又說了一次還在哪裡做到一半
+                if (!gate.beginWait(start, patience, midway, List.copyOf(me.held))) {
+                    throw threads.fail("等待：" + me + " 不能開始等");
+                }
+                while (!over.getAsBoolean()) {
+                    if (gate.isAsked()) {
+                        gate.yieldExclusive();
+                    }
+                    threads.sleep(() -> over.getAsBoolean() || gate.isAsked(), 1_000_000L);
+                }
+                // 票券要持有獨占才能收掉，拿不回來的話沒有辦法收
+                boolean impatient = locks && me.tickets.isEmpty() && (me.held.isEmpty() ? me.random.nextInt(4) == 0 : me.random.nextInt(4) != 0);
+                if (!gate.tryEndWait()) {
+                    moved[0] = true;
+                    gate.endWait("原生", impatient && me.held.isEmpty() ? 50_000L : 1_000_000_000_000L,
+                        impatient ? (waited, running) -> true : null);
+                }
+                if (!gate.isExclusive()) {
+                    me.kept.addAll(me.held);
+                    quitWaits.addAndGet(me.held.isEmpty() ? 0 : 1);
+                }
+            });
+            me.atEvent = false;
+            if (moved[0]) {
+                me.confirmedEra = 0L;
+                me.keepMark = -1; // 核心先取得權杖也擋不住，要照等過處理
+                me.entryMark = entries.get(); // 這時沒有排隊的外掛執行到一半，不算被插隊
+            }
+            return moved[0];
+        } finally {
+            me.free = before;
+        }
+    }
+
+    /** 在 Folia 上也等不到的不算：對方停在別的區域後面等合併，或已經沒有人會執行它。 */
+    private boolean hopeless(SimThread me, Request request) {
+        Region region = request.section < 0 ? global : regions[request.section];
+        if (locks && !me.held.isEmpty() && needsHeldRegion(me, request)) {
+            heldLocks.incrementAndGet();
+            return true;
+        }
+        return ticks >= maxTicks || region == null || region == me.ticking || mutual(me, request)
+            || request.section >= 0 && region.state != RegionState.READY && region.state != RegionState.TICKING;
+    }
+
+    /** 開始等的時候還不是，但後來區域合併，變成兩邊互相等對方的區域：在 Folia 上也解不開。 */
+    private boolean mutual(SimThread me, Request request) {
+        SimThread next = responsible(request);
+        for (int i = 0; next != null && next != me && i < threads.all.size(); i++) {
+            Request other = next.request;
+            next = other == null || other.done ? null : responsible(other);
+        }
+        return next == me;
+    }
+
+    /**
+     * 我等的人卡在一把鎖上，而拿著鎖的人在我停著的區域裡：核心在那裡做到一半，不可以讓他往前走，只能由外掛自己放棄等待。
+     */
+    private boolean needsHeldRegion(SimThread me, Request request) {
+        SimThread t = responsible(request);
+        for (int i = 0; t != null && t != me && i < 2 * threads.all.size(); i++) {
+            Region at = t.ticking;
+            SimLock lock = t.waitingFor;
+            Request next = t.request;
+            if (at != null && me.held.contains(at)) {
+                return true;
+            }
+            t = lock != null ? lock.owner : next != null ? responsible(next) : null;
+        }
+        return false;
+    }
+
+    /** 區域或全域做完別人在等的事，有一半會通知排隊的外掛。 */
+    private void answer(Region r) {
+        for (Request request : requests) {
+            if (!request.done && (r == global ? request.section < 0 : request.section >= 0 && regions[request.section] == r)) {
+                threads.step();
+                if (current().random.nextBoolean()) {
+                    answersTruth.incrementAndGet();
+                    event(() -> {
+                        int seen = answers;
+                        threads.step();
+                        answers = seen + 1;
+                    });
+                }
+                request.done = true;
+                if (r != global) {
+                    between();
+                }
+            }
+        }
+    }
+
     // ───── 核心 ─────
 
     /** 處理函式丟例外時記錄後繼續。 */
@@ -1224,6 +1684,92 @@ final class SimulatedWorld {
         }
     }
 
+    /** 中途要求別的區域卻失去了獨占：核心在其他區域還沒做完，那些區域要停到工作單位結束。 */
+    private void keepHalfway(SimThread me) {
+        for (int s : me.halfway) {
+            if (regions[s] != me.ticking) {
+                me.kept.addIfAbsent(regions[s]);
+            }
+        }
+        me.lostHalfway = true;
+        quitWaits.addAndGet(me.kept.isEmpty() ? 0 : 1);
+        // 不等到別人真的闖進來才發現：那要剛好有人在這段時間執行那個區域
+        java.util.Collection<?> held = (java.util.Collection<?>)recorded("halfway");
+        for (Region region : me.kept) {
+            if (!held.contains(region)) {
+                throw threads.fail("沒停住：" + me + " 失去獨占後，協調器沒有停著 " + region);
+            }
+        }
+    }
+
+    /** 拿不回獨占時，核心在別的區域剩下的步驟會收到例外；在那之前它還會走幾步。 */
+    private void finishRefused(int s) {
+        SimThread me = current();
+        if (me.kept.contains(regions[s]) && !gate.mayAccess(regions[s])) {
+            for (int i = 0; i < 4; i++) {
+                threads.step();
+            }
+            throw new CrossRegionConflictException("原生", "拿不回獨占");
+        }
+    }
+
+    /** 盡量挑已經載入的：為了載入而加的票券要持有獨占才能收掉，那樣就不能測拿不回獨占的情況。 */
+    private int readyPlace() {
+        Random r = current().random;
+        int s = distant(r);
+        for (int i = 0; i < 4 && !ready[s]; i++) {
+            s = distant(r);
+        }
+        return s;
+    }
+
+    /** 核心同時處理兩個地方，例如跨過邊界的爆炸：兩邊都做到一半時通知外掛，外掛可能停下來等，之後兩邊都要能做完。 */
+    private void blast(int a, int b) {
+        SimThread me = current();
+        if (a == b || me.halfway.contains(a) || me.halfway.contains(b)) {
+            return;
+        }
+        for (int i = 0; i < 5; i++) {
+            boolean moved = reach(a);
+            if (!me.tickets.isEmpty()) {
+                return; // 取得第二個地方時可能放棄而失去獨占，那樣就收不掉票券
+            }
+            if (!(reach(b) | moved)) {
+                break;
+            }
+            if (i == 4) {
+                return; // 一直有人前進，區域一直在變
+            }
+        }
+        check(a, "爆炸");
+        check(b, "爆炸");
+        blasts.incrementAndGet();
+        me.halfway.add(a);
+        me.halfway.add(b);
+        try {
+            Stack[] from = chest[a];
+            Stack[] to = chest[b];
+            Stack[] seenFrom = from.clone();
+            Stack[] seenTo = to.clone();
+            int counted = Arrays.stream(from).mapToInt(stack -> stack.count).sum() + Arrays.stream(to).mapToInt(stack -> stack.count).sum();
+            boolean waited = me.random.nextBoolean() ? event(() -> nativeWait(true, 1)) : nativeWait(true, 0);
+            threads.step();
+            finishRefused(a);
+            finishRefused(b);
+            check(a, "爆炸事件之後");
+            check(b, "爆炸事件之後");
+            boolean same = Arrays.equals(seenFrom, from) && Arrays.equals(seenTo, to)
+                && counted == Arrays.stream(from).mapToInt(stack -> stack.count).sum() + Arrays.stream(to).mapToInt(stack -> stack.count).sum();
+            if (unchanged(waited, same) && from[0].count > 0 && add(to, 1)) {
+                threads.step();
+                from[0] = new Stack(from[0].count - 1);
+            }
+        } finally {
+            me.halfway.remove(a);
+            me.halfway.remove(b);
+        }
+    }
+
     private void moveOne(int s, Stack[] from, Stack[] to) {
         boolean kept = keep();
         check(s, "先取得權杖之後");
@@ -1254,10 +1800,25 @@ final class SimulatedWorld {
             boolean waited = natives && current().random.nextInt(4) == 0 ? nativeEvent(() -> {
                 int other = distant(current().random);
                 if (!current().halfway.contains(other)) {
-                    rewrite(other);
+                    if (waits && current().random.nextInt(4) == 0) {
+                        blast(readyPlace(), readyPlace());
+                    } else if (waits && current().random.nextInt(2) == 0) {
+                        foreignHopper(other);
+                    } else {
+                        rewrite(other);
+                    }
                 }
-            }) : event(handler);
+            }) : event(waits && current().random.nextInt(8) == 0 ? () -> {
+                eventWaits.incrementAndGet();
+                nativeWait(true, 1); // 標示支援的監聽者先執行
+                handler.run();
+            } : handler);
+            boolean borrowed = waits && regions[s] != current().ticking;
+            if (waits && current().random.nextInt(borrowed ? 2 : 6) == 0) {
+                waited |= nativeWait(true, 0);
+            }
             threads.step();
+            finishRefused(s);
             check(s, "漏斗事件之後");
             if (!unchanged(kept, waited, from[i] == stack && stack.count == original) || cancelled[0]) {
                 return;
@@ -1579,6 +2140,13 @@ final class SimulatedWorld {
     }
 
     private void tick(Region r) {
+        if (waits) {
+            answer(r);
+            if (current().random.nextInt(4) == 0) {
+                nativeUnit();
+                between();
+            }
+        }
         threads.lock();
         List<Integer> arrived = new ArrayList<>();
         for (int s : r.sections) {
@@ -1632,6 +2200,35 @@ final class SimulatedWorld {
                 between();
             }
         }
+    }
+
+    /** 標示支援的外掛的一個工作：有時開始之前就先拿著權杖，有時先存取過別的區域，然後停下來等。 */
+    private void nativeUnit() {
+        SimThread me = current();
+        int kind = me.random.nextInt(4);
+        if (kind != 0) {
+            me.atEvent = true;
+            gated(() -> gate.keepToken("原生", kind == 1 ? 0L : 1_000_000_000L));
+            me.atEvent = false;
+            if (gate.hasToken()) {
+                entries.incrementAndGet();
+                if (kind == 3) {
+                    try {
+                        int other = distant(me.random);
+                        if (me.random.nextInt(3) == 0) {
+                            blast(readyPlace(), readyPlace());
+                        } else if (me.random.nextBoolean()) {
+                            foreignHopper(other); // 核心在那裡做到一半時又會呼叫外掛，那個外掛也可能停下來等
+                        } else {
+                            rewrite(other);
+                        }
+                    } catch (CrossRegionConflictException ignored) {
+                        // 外掛收到原本的例外
+                    }
+                }
+            }
+        }
+        nativeWait(false, 0);
     }
 
     /** 玩家附近的地方先要求載入，不等它，好了再由那個區域做最後一步；過一陣子就不需要了。 */
@@ -1692,7 +2289,7 @@ final class SimulatedWorld {
         while (true) {
             threads.lock();
             int seen = ticks;
-            threads.await(() -> ticks >= maxTicks || ticks > seen);
+            threads.await(() -> ticks >= maxTicks || ticks > seen || waits && requests.stream().anyMatch(r -> r.section < 0 && !r.done));
             boolean end = ticks >= maxTicks;
             if (end) {
                 workers--;
@@ -1701,12 +2298,35 @@ final class SimulatedWorld {
             if (end) {
                 return;
             }
+            if (waits) {
+                gated(() -> gate.beginRegion(global));
+                me.unit = global;
+                me.ticking = global;
+                me.free = true;
+                answer(global);
+                if (me.random.nextInt(3) == 0) {
+                    nativeUnit();
+                }
+                finishUnit();
+                me.ticking = null;
+                me.free = false;
+                gated(gate::endRegion);
+                threads.step();
+            }
             boolean reserve = me.random.nextInt(4) != 0;
             if (reserve && quits()) {
                 threads.step();
                 continue;
             }
             enter(reserve);
+            if (waits && locks && me.random.nextInt(4) == 0) {
+                threads.locked(waitLock, threads::step);
+                try {
+                    gated(gate::touchGlobal); // 卡在鎖上時別人可能接手了權杖，先等他用完才挑玩家
+                } catch (CrossRegionConflictException ignored) {
+                    // 外掛收到原本的例外
+                }
+            }
             command(null, me.random);
             exit(reserve);
             threads.step();
@@ -1758,6 +2378,9 @@ final class SimulatedWorld {
         List<String> errors = new ArrayList<>();
         if (items() != initialItems) {
             errors.add("物品總數 " + initialItems + " → " + items());
+        }
+        if (answers != answersTruth.get()) {
+            errors.add("替別人做事時通知了 " + answersTruth.get() + " 次，處理函式只算到 " + answers);
         }
         int[] seen = new int[players.size() + 1];
         int[] expected = new int[size];

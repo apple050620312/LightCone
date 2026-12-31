@@ -83,13 +83,14 @@ public final class LightConeConfig {
      * @param regionTurns 停住所有區域之後，先讓每個區域各走完一個 tick，才開始下一個全域 tick
      * @param canvasApi 提供 Canvas 的外掛 API，並承認 {@code canvas-supported} 標示
      * @param blockStateSnapshots {@code Block.getState()} 給方塊實體的副本，不是本體
+     * @param yieldWhileWaiting 標示支援區域執行緒的外掛停下來等別人做完一件事時，讓別人先走
      * @param mergeRecipeUpdates 外掛連續加入或移除配方時，整理與重送合併成一次，同時別的區域照樣可以查詢
      */
     public record Plugins(boolean allowUnsupported, Set<String> nativePlugins, Set<String> queuedPlugins, boolean queueKnown, int slowWarningMillis, boolean partialSearches,
                           boolean sharedMainThread, boolean legacyScheduler, boolean directCalls, boolean suggestQueued, boolean borrowRegions, boolean paperTeleports, boolean paperOwnership, boolean stoppingAccess,
                           boolean asyncAccess, boolean adaptiveQueue,
                           boolean foliaBrand, boolean worldMetadata, boolean defaultPermissions, boolean blockEntityCount, boolean ownedChunkCallbacks, int syncTaskLimitMillis, boolean regionTurns, boolean canvasApi, boolean blockStateSnapshots,
-                          boolean mergeRecipeUpdates) {}
+                          boolean yieldWhileWaiting, boolean mergeRecipeUpdates) {}
 
     /**
      * 單一區域內的平行計算。
@@ -376,6 +377,7 @@ public final class LightConeConfig {
             bool(yaml, "plugins.region-turns", true, "外掛的同步工作停住所有區域之後，先讓每個區域各走完一個 tick，再開始下一個全域 tick。讓出的時間不會比停住的久，最多 1 秒。平常停住的時間很短，不會多等。關閉時全域 tick 照自己的時間表開始，外掛很重時區域可能一直走不完一個 tick，玩家會一直停住。"),
             bool(yaml, "plugins.canvas-api", true, "提供 CanvasMC 的外掛 API，plugin.yml 或 paper-plugin.yml 寫了 canvas-supported: true 的外掛也算標示支援區域執行緒。排隊執行的外掛看不到這些類別。關閉時和 Folia 相同，標示不算數，所有外掛都找不到這些類別。"),
             blockStateSnapshots(yaml, canvas, announce),
+            bool(yaml, "plugins.yield-while-waiting", true, "標示支援區域執行緒的外掛在區域執行緒上停下來等別的區域做完一件事（例如 CompletableFuture.join）時，等超過 50 毫秒，而且排隊的外掛或別的區域也在等它，就讓別人先走，做完再繼續，和在 Folia 上一樣等得到。關閉時兩邊可能互相等待，全伺服器一起停住，直到外掛自己放棄。只在有排隊執行的外掛時才有作用，沒有的話完全不改動外掛的類別。只在載入外掛時讀取。"),
             bool(yaml, "plugins.merge-recipe-updates", true, "外掛加入或移除配方時只記下改過了，下一次有人用到時才整理一次，重新送給玩家也合併成一次；其他區域同時在合成或燒東西時，查到的一定是完整的配方表。關閉時與 Folia 相同，每加一個就整份重算並重送給所有玩家：一次加幾百個會停住好幾秒，這段期間別的區域查配方可能出錯。")
         );
         this.parallel = new Parallel(

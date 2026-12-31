@@ -21,6 +21,8 @@ import org.jspecify.annotations.Nullable;
 final class StopPatience implements PluginGate.Patience<Object> {
 
     static final long GRACE_NANOS = TimeUnit.SECONDS.toNanos(1L);
+    /** 見 {@link #toResume()}。 */
+    static final long RESUME_GRACE_NANOS = TimeUnit.SECONDS.toNanos(5L);
     static final long LIMIT_NANOS = TimeUnit.SECONDS.toNanos(30L);
     private static final long INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(50L);
     /** 伺服器自己的類別。外掛呼叫這些方法時，方法裡的等待會自己結束，例如載入區塊。 */
@@ -29,16 +31,55 @@ final class StopPatience implements PluginGate.Patience<Object> {
     /** 例外：等排程的工作做完，和等 {@code CompletableFuture} 一樣。 */
     private static final String SCHEDULED = "org.bukkit.craftbukkit.scheduler.CraftFuture";
 
-    /** @param plugin 正在等待的外掛；還在執行時是 {@code null} */
-    record Blocker(PluginGate.Running<Object> running, @Nullable String plugin) {}
+    /**
+     * @param plugin 正在等待的外掛；還在執行時是 {@code null}
+     * @param stack 決定放棄時正在做什麼
+     */
+    record Blocker(PluginGate.Running<Object> running, @Nullable String plugin, StackTraceElement[] stack) {}
+
+    private static final StackTraceElement[] NO_STACK = {};
 
     private final Function<Thread, @Nullable String> waiting;
-    private long next = GRACE_NANOS;
+    private long next;
     private boolean suspected;
     private List<Blocker> blockers = List.of();
 
     StopPatience() {
-        // 之後在協調器裡查詢，那時不可以再碰外掛清單的鎖
+        this(stopped(loaders(), false));
+    }
+
+    /** @param waiting 執行緒正停在哪個外掛自己的等待裡，沒有時是 {@code null} */
+    StopPatience(final Function<Thread, @Nullable String> waiting) {
+        this(waiting, GRACE_NANOS);
+    }
+
+    private StopPatience(final Function<Thread, @Nullable String> waiting, final long graceNanos) {
+        this.waiting = waiting;
+        this.next = graceNanos;
+    }
+
+    /**
+     * 標示支援的外掛停下來等過之後，拿回原本的獨占時用。這時放棄的話，它從別的區域拿走的東西可能放不回去，所以等久一點，而且睡眠和有期限的
+     * 等待會自己結束，照忙碌處理。沒有期限的等待分不出來：可能等的是這個區域，也可能是很快就會回來的網路要求。
+     */
+    static StopPatience toResume() {
+        return toResume(loaders());
+    }
+
+    static StopPatience toResume(final Map<String, String> loaders) {
+        return new StopPatience(stopped(loaders, true), RESUME_GRACE_NANOS);
+    }
+
+    /** @param endless 只算沒有期限的等待 */
+    private static Function<Thread, @Nullable String> stopped(final Map<String, String> loaders, final boolean endless) {
+        return thread -> {
+            final Thread.State state = thread.getState();
+            return state == Thread.State.WAITING || !endless && state == Thread.State.TIMED_WAITING ? waitingPlugin(thread.getStackTrace(), loaders) : null;
+        };
+    }
+
+    /** 之後在協調器裡查詢，那時不可以再碰外掛清單的鎖，所以先讀好。 */
+    private static Map<String, String> loaders() {
         final Map<String, String> loaders = new HashMap<>();
         for (final Plugin plugin : Bukkit.getPluginManager().getPlugins()) {
             final ClassLoader loader = plugin.getClass().getClassLoader();
@@ -46,15 +87,7 @@ final class StopPatience implements PluginGate.Patience<Object> {
                 loaders.put(loader.getName(), plugin.getName());
             }
         }
-        this(thread -> {
-            final Thread.State state = thread.getState();
-            return state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING ? waitingPlugin(thread.getStackTrace(), loaders) : null;
-        });
-    }
-
-    /** @param waiting 執行緒正停在哪個外掛自己的等待裡，沒有時是 {@code null} */
-    StopPatience(final Function<Thread, @Nullable String> waiting) {
-        this.waiting = waiting;
+        return loaders;
     }
 
     @Override
@@ -68,10 +101,11 @@ final class StopPatience implements PluginGate.Patience<Object> {
         for (final PluginGate.Running<Object> each : running) {
             final String plugin = this.waiting.apply(each.thread());
             stuck &= plugin != null;
-            found.add(new Blocker(each, plugin));
+            found.add(new Blocker(each, plugin, NO_STACK));
         }
         // 只看一次的話，可能剛好碰到馬上就會結束的等待
         if (stuck && this.suspected || waitedNanos >= LIMIT_NANOS) {
+            found.replaceAll(each -> new Blocker(each.running(), each.plugin(), each.running().thread().getStackTrace()));
             this.blockers = found;
             return true;
         }
@@ -82,28 +116,44 @@ final class StopPatience implements PluginGate.Patience<Object> {
     /** 沒有取得時要丟出的例外。會讀取區域的資料，不可以在協調器裡呼叫。 */
     RuntimeException failure(final String caller) {
         return this.blockers.isEmpty() ? new CrossRegionConflictException(caller, "伺服器正在關閉，不能停住其他區域")
-            : new StuckRegionsException(this.describe());
+            : new StuckRegionsException(this.describe()
+                + (this.blockers.stream().anyMatch(each -> each.plugin() != null)
+                    ? "。建立與卸載世界要先停住所有區域，所以外掛不可以在區域執行緒上等它完成，請改用回呼" : ""));
     }
 
-    private String describe() {
+    /** 放棄了。關閉伺服器時沒有取得不算。 */
+    boolean gaveUp() {
+        return !this.blockers.isEmpty();
+    }
+
+    /** 哪些區域沒有停住，各停在哪裡。會讀取區域的資料，不可以在協調器裡呼叫。 */
+    String describe() {
         final StringBuilder text = new StringBuilder("其他區域一直沒有停住");
-        boolean waits = false;
         for (final Blocker blocker : this.blockers) {
             text.append("；").append(name(blocker.running().region()));
             if (blocker.plugin() == null) {
                 text.append("還沒做完手上的工作");
             } else {
-                waits = true;
-                text.append("裡，外掛 ").append(blocker.plugin()).append(" 正停著等待結果");
+                text.append("裡，外掛 ").append(blocker.plugin()).append(" 正停著等待結果").append(waitingAt(blocker.stack()));
             }
-        }
-        if (waits) {
-            text.append("。建立與卸載世界要先停住所有區域，所以外掛不可以在區域執行緒上等它完成，請改用回呼");
         }
         return text.toString();
     }
 
-    private static String name(final @Nullable Object region) {
+    /** 外掛呼叫了哪一種等待，以及在哪一行。 */
+    private static String waitingAt(final StackTraceElement[] stack) {
+        for (int i = 1; i < stack.length; ++i) {
+            if (!stack[i].getClassName().startsWith("java.") && !stack[i].getClassName().startsWith("jdk.")) {
+                final String type = stack[i - 1].getClassName();
+                return "（" + type.substring(type.lastIndexOf('.') + 1) + "." + stack[i - 1].getMethodName() + "，"
+                    + stack[i].getClassName() + " 第 " + stack[i].getLineNumber() + " 行）";
+            }
+        }
+        return "";
+    }
+
+    /** 會讀取區域的資料，不可以在協調器裡呼叫。 */
+    static String name(final @Nullable Object region) {
         if (region instanceof final ThreadedRegion<?, ?> threaded) {
             try {
                 final ChunkPos center = threaded.getCenterChunk();

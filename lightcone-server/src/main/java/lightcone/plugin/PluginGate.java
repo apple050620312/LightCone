@@ -2,6 +2,7 @@ package lightcone.plugin;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -23,6 +24,9 @@ import java.util.function.Consumer;
  * 前後一致。等權杖的執行緒可能操作做到一半，但伺服器在通知外掛時本來就允許外掛改世界，獨占者可以直接存取它的區域。
  * 唯一的例外是互相卡在鎖上，這時只能讓另一邊先走。
  *
+ * <p>標示支援的外掛停下來等別人做完一件事時（{@link #beginWait}），也算停住，手上的權利可以先給別人：它等的人可能正在等這些權利，
+ * 或正因為有人要求獨占而停著。
+ *
  * <p>權利、各執行緒的狀態與讓行紀錄都由 {@code mutex} 保護；歸還權利與改變自己的狀態一定在同一次持有內完成，
  * 否則別人會在空窗內誤判。需要等待的方法不可以在持有票券鎖、排程鎖或切區鎖時呼叫。
  *
@@ -41,6 +45,13 @@ public final class PluginGate<R> {
         CLAIMING,
         /** 停在通知外掛之前等權杖。操作做到一半，但別人可以存取它的區域。 */
         QUEUED,
+        /**
+         * 標示支援的外掛停下來等別人做完一件事，見 {@link PluginGate#beginWait}。別人可以先拿走它手上的權利；核心沒有做到一半的操作時，
+         * 也可以存取它的區域。它不會自己離開這個狀態，協調器也不會喚醒它。
+         */
+        AWAITING,
+        /** 外掛等到了，但自己的區域或原本的權利還在別人手上。能不能存取它的區域和 {@link #AWAITING} 相同。 */
+        RETURNING,
         /** 持有權杖，等其他執行緒停住。 */
         BORROWING,
         /** 操作做到一半，等獨占歸還。獨占者卡在自己的鎖上時會帶著這個狀態繼續走，但只碰自己的區域。 */
@@ -51,6 +62,7 @@ public final class PluginGate<R> {
         boolean midOperation() {
             return this != CLEAN && this != RESERVING && this != CLAIMING;
         }
+
     }
 
     /** 一層外掛呼叫，最外面還有一層代表工作單位本身。只有自己的執行緒存取。 */
@@ -115,6 +127,20 @@ public final class PluginGate<R> {
         GateStats blame;
         /** 最外層外掛呼叫的原因，通常是事件，只供診斷。 */
         Object cause;
+        /** 以下到 {@link #asked} 只在 {@link State#AWAITING} 與 {@link State#RETURNING} 使用。從什麼時候開始等，以及等多久之後才讓別人先走。 */
+        long awaitSince;
+        long awaitPatience;
+        /** 等待開始時，核心有沒有做到一半的操作。 */
+        boolean midway;
+        /** 這次等待已經讓別人先走過，下一個人不必再等。 */
+        boolean gaveWay;
+        /** 這次等待期間，原本持有的權杖或獨占給了別人，醒來後要拿回來。 */
+        boolean gaveToken;
+        boolean gaveExclusive;
+        /** 等待之前的 {@link #touched}；等待期間重新記。 */
+        boolean touchedBefore;
+        /** 別人需要這條執行緒手上的獨占。只有它自己能放，見 {@link PluginGate#yieldExclusive()}。 */
+        volatile boolean asked;
         volatile boolean signal;
         volatile boolean parked;
         /** 睡著時被叫醒的時間，0 代表沒有。 */
@@ -136,6 +162,23 @@ public final class PluginGate<R> {
         /** 這次獨占期間已經確認可以存取的區域。{@link #declaredAt} 和 {@link #overtakes} 不同就作廢。 */
         final Set<R> declared = Collections.newSetFromMap(new IdentityHashMap<>());
         int declaredAt = NOT_DECLARED;
+        /** 這個工作單位裡存取過的其他區域，核心可能正在那裡做到一半，見 {@link PluginGate#kept}。 */
+        final Set<R> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        /** 和 {@link #visited} 相同，依存取的順序，見 {@link PluginGate#visited(int)}。 */
+        final List<R> visits = new ArrayList<>();
+        /** 停下來等別人時，核心正在做到一半的其他區域。拿回獨占之後才清掉；拿不回來的話，留到工作單位結束或下一次等待。 */
+        final Set<R> halfway = Collections.newSetFromMap(new IdentityHashMap<>());
+
+        void visit(R region) {
+            if (visited.add(region)) {
+                visits.add(region);
+            }
+        }
+
+        /** 停在外掛的程式碼或通知外掛之前，核心本來就允許別人在這時改動它的區域。 */
+        boolean open() {
+            return state == State.QUEUED || (state == State.AWAITING || state == State.RETURNING) && !midway;
+        }
 
         @Override
         public String toString() {
@@ -143,16 +186,19 @@ public final class PluginGate<R> {
         }
     }
 
-    /** 因為鎖循環而把權利轉走一次。權利只會由目前的持有者交出，所以紀錄是堆疊，最上層的 to 就是目前的持有者。 */
+    /** 因為鎖循環，或持有者停下來等別人，而把權利轉走一次。權利只會由目前的持有者交出，所以紀錄是堆疊，最上層的 to 就是目前的持有者。 */
     private static final class Loan<R> {
         final Slot<R> from;
         final Slot<R> to;
         final boolean withExclusive;
+        /** 出借者停下來等別人，不是卡在鎖上。 */
+        final boolean awaiting;
         /** 出借者已經離開，歸還時跳過它。 */
         boolean fromDone;
         boolean toDone;
 
-        Loan(Slot<R> from, Slot<R> to, boolean withExclusive) {
+        Loan(Slot<R> from, Slot<R> to, boolean withExclusive, boolean awaiting) {
+            this.awaiting = awaiting;
             this.from = from;
             this.to = to;
             this.withExclusive = withExclusive;
@@ -223,6 +269,11 @@ public final class PluginGate<R> {
 
     /** 跟著被移走的對象取得獨占時，最多讓卡在鎖上的人往前走幾次。 */
     private static final int MAX_FOLLOW_ROUNDS = 8;
+    /**
+     * 要存取的區域裡，核心做到一半而外掛停下來等別人時，最多等它這麼久，之後丟出例外。期間其他區域照常執行，所以等這麼久還沒做完，多半
+     * 是它等的正好是要存取的人。例外會讓要存取的外掛只做一半，比多停一下更糟，所以不設得太短；也要比看門狗開始警告的 5 秒短。
+     */
+    private static final long MIDWAY_LIMIT_NANOS = 3_000_000_000L;
     /** 單次喚醒最多算這麼久，免得一次停頓就讓估計值跳得太高。 */
     private static final long MAX_WAKE_NANOS = 10_000_000L;
     /** {@link #awaitToken} 的結果。 */
@@ -239,6 +290,8 @@ public final class PluginGate<R> {
     /** 標示支援的外掛停住別人超過這個時間就提醒一次。 */
     private static final long LONG_BORROW_NANOS = 1_000_000_000L;
 
+    /** 只有測試會改。 */
+    long midwayLimit = MIDWAY_LIMIT_NANOS;
     private final GateConfig config;
     private final Consumer<String> reporter;
     private final ThreadControl threads;
@@ -260,6 +313,10 @@ public final class PluginGate<R> {
     private long stopStart;
     /** 有人要求或持有獨占、權利還沒歸還，或關閉伺服器後有人卡死。為 false 時 checkOwned 不必做任何事。 */
     private volatile boolean busy;
+    /** 正在等某個區域做完一步的人，見 {@link #letFinish}。期間預先要求獨占的人也不停住大家，只有 {@link #kept} 的區域繼續停著。 */
+    private Slot<R> letting;
+    /** 有幾個人的 {@link Slot#halfway} 不是空的。 */
+    private int holding;
     /** 沒有獨占、只把權杖留到工作單位結束的人。不併入 busy，否則別人每個安全點都要搶 mutex。 */
     private volatile Slot<R> keeper;
     /** 正在輸出的診斷。 */
@@ -532,10 +589,16 @@ public final class PluginGate<R> {
         lock(me);
         try {
             if (token != me) {
-                if (me.state != State.RUNNING || !tokenFree()) {
+                if (me.state != State.RUNNING) {
                     return false;
                 }
-                token = me;
+                if (tokenFree()) {
+                    token = me;
+                } else if (!reserving() && lends(token, me, false)) {
+                    takeOver(me);
+                } else {
+                    return false;
+                }
                 progress(me);
             }
             limit(me, limitNanos);
@@ -567,7 +630,8 @@ public final class PluginGate<R> {
         long nextProbe = start + config.probeNanos();
         long now = start;
         do {
-            if (token == null && tryKeepToken(plugin, limitNanos)) {
+            Slot<R> holder = token;
+            if ((holder == null || holder.gaveWay) && tryKeepToken(plugin, limitNanos)) {
                 return Awaited.KEPT;
             }
             lock(me);
@@ -591,13 +655,9 @@ public final class PluginGate<R> {
     }
 
     private boolean mayAwait(Slot<R> me, boolean probe) {
-        if (closed || me.state != State.RUNNING || exclusive != null || token != null && token.state != State.RUNNING) {
+        if (closed || me.state != State.RUNNING || exclusive != null || reserving()
+            || token != null && token.state != State.RUNNING && token.state != State.AWAITING) {
             return false;
-        }
-        for (Slot<R> slot : active) {
-            if (slot.state == State.RESERVING) {
-                return false;
-            }
         }
         return !probe || !holderNeedsMyLock(me);
     }
@@ -650,10 +710,22 @@ public final class PluginGate<R> {
         Slot<R> me = slots.get();
         lock(me);
         try {
-            return exclusive == me && unfinished(me) == null && lenderAbroad(me) == null;
+            // 別人停著的區域也做到一半。他自己可能停在通知外掛之前，所以要另外看
+            return exclusive == me && unfinished(me) == null && lenderAbroad(me) == null && holding == (me.halfway.isEmpty() ? 0 : 1);
         } finally {
             unlock();
         }
+    }
+
+    /** 這個工作單位到現在存取過幾個其他區域。只會增加，所以記住這個數字就能知道當時有哪些。 */
+    int visitedCount() {
+        return slots.get().visits.size();
+    }
+
+    /** 這個工作單位最早存取的 {@code count} 個其他區域，見 {@link #visitedCount}。 */
+    List<R> visited(int count) {
+        List<R> visits = slots.get().visits; // 只有自己會改
+        return List.copyOf(visits.subList(0, Math.min(count, visits.size())));
     }
 
     /** 目前執行緒持有權杖期間，因為自己卡在鎖上而讓別人前進過幾次。只用來比較前後是否相同。 */
@@ -692,6 +764,14 @@ public final class PluginGate<R> {
         return previous;
     }
 
+    /** 這個工作單位有上限而剩下不到 {@code limitNanos} 時，換成這麼久。 */
+    void extendLimit(long limitNanos) {
+        Slot<R> me = slots.get();
+        if (me.limit != 0L && me.limit < limitNanos) {
+            startLimit(me, limitNanos);
+        }
+    }
+
     private void limit(Slot<R> me, long limitNanos) {
         if (me.call == null && me.limit == 0L) {
             startLimit(me, limitNanos);
@@ -716,6 +796,196 @@ public final class PluginGate<R> {
             restartBorrow(me);
             me.abroad = true;
         }
+    }
+
+    // ───── 標示支援的外掛停下來等別人 ─────
+
+    /**
+     * 外掛即將停下來等別的執行緒做完一件事。到 {@link #tryEndWait} 為止，別人可以先拿走手上的權利，那件事可能要靠這些權利才做得完。
+     * 只有真的有人在等，而且兩邊都等得夠久時才會發生。
+     *
+     * <p>核心做到一半時（{@code midway}），例如漏斗正要搬動物品，別人不可以存取目前的區域：核心可能暫時改過數量，之後會寫回去。要存取的人
+     * 等它做完；太久的話，可能就是它在等那個人，照其他停在操作中途的情況丟出例外。
+     *
+     * <p>期間不可以執行任何外掛的程式碼，也不可以呼叫這個類別的其他方法，{@link #isAsked} 與 {@link #yieldExclusive()} 除外。
+     *
+     * @param sinceNanos 從什麼時候開始等
+     * @param patienceNanos 等多久之後才讓別人先走
+     * @param midway 核心的操作做到一半
+     * @return 是否成立。沒有在執行區域時不成立。呼叫者要先確認外層沒有排隊的外掛：它在 Paper 上停下來時，整個主執行緒也停著
+     */
+    public boolean beginWait(long sinceNanos, long patienceNanos, boolean midway) {
+        return beginWait(sinceNanos, patienceNanos, midway, List.of());
+    }
+
+    /**
+     * 和 {@link #beginWait(long, long, boolean)} 相同，但核心也在別的區域做到一半：外掛存取 {@code abroad} 時，核心在那裡觸發了事件，而事件裡的
+     * 外掛停下來等。到等待結束並拿回獨占為止，那些區域不會往前走，別人也不可以存取；等的正好是它們的話會等不到。
+     *
+     * <p>最後拿不回獨占的話，核心還是會把剩下的步驟做完，所以那些區域一直停到工作單位結束，或停到下一次等待：那時由新的 {@code abroad} 決定。
+     */
+    public boolean beginWait(long sinceNanos, long patienceNanos, boolean midway, Collection<? extends R> abroad) {
+        Slot<R> me = slots.get();
+        if (me.region == null) {
+            return false;
+        }
+        lock(me); // 結束時不會再確認堆疊，所以這裡一定要先確認
+        try {
+            // 剛從鎖上醒來時，權利可能還在別人手上
+            me.gaveToken = me.state == State.YIELDED;
+            me.state = State.AWAITING;
+            me.awaitSince = sinceNanos;
+            me.awaitPatience = patienceNanos;
+            me.midway = midway || !abroad.isEmpty();
+            boolean held = !me.halfway.isEmpty(); // 上一次等待沒有拿回獨占，一直停到現在
+            holdHalfway(me, abroad);
+            me.gaveWay = false;
+            me.gaveExclusive = false;
+            me.asked = false;
+            me.touchedBefore = me.touched;
+            me.touched = false;
+            progress(me);
+            if (held) {
+                settle();
+            }
+            return true;
+        } finally {
+            unlock();
+        }
+    }
+
+    /** 在 {@link #beginWait} 之後呼叫：別人需要這條執行緒手上的獨占，要先收掉只有自己能收的東西，再呼叫 {@link #yieldExclusive()}。 */
+    public boolean isAsked() {
+        return slots.get().asked;
+    }
+
+    /** 這次等待放掉過獨占，{@link #endWait} 會拿回來。 */
+    boolean gaveExclusive() {
+        return slots.get().gaveExclusive;
+    }
+
+    /** 放掉獨占，讓其他區域往前走。權杖等到有人要用才會轉走。 */
+    public void yieldExclusive() {
+        Slot<R> me = slots.get();
+        mutex.lock();
+        try {
+            me.asked = false;
+            if (me.state == State.AWAITING && exclusive == me) {
+                noteGivenAway(me);
+                me.gaveExclusive = true;
+                me.abroad = false;
+                resumeOthers();
+                settle();
+            }
+        } finally {
+            unlock();
+        }
+    }
+
+    /**
+     * 外掛停下來等的事情結束了，或不再等。沒有人前進過就回到執行中。
+     *
+     * @return 結束了；{@code false} 時要接著呼叫 {@link #endWait}
+     */
+    public boolean tryEndWait() {
+        Slot<R> me = slots.get();
+        mutex.lock();
+        try {
+            if (needsToken(me) || exclusive != null && exclusive != me || kept(me)) {
+                return false;
+            }
+            me.state = State.RUNNING;
+            me.touched = me.touchedBefore;
+            progress(me);
+            release(me);
+            return true;
+        } finally {
+            unlock();
+        }
+    }
+
+    /**
+     * {@link #tryEndWait} 不成立時呼叫。別人正在存取目前的區域時等他歸還；手上的權利給過別人就先拿回來，核心剩下的步驟還要靠它；
+     * 區域被存取過，或原本有獨占時，接著取得獨占並保留到工作單位結束，和 {@link #keepToken} 相同。
+     *
+     * <p>只是拿回權杖時最多等 {@code limitNanos}，不然拿著它的人又在等這個區域的話會一直等下去；等不到就當成歸還了。等別人停住也一樣。
+     * 原本就有獨占的由 {@code patience} 決定：外掛可能從別的區域拿走了東西，回來之後才要放回去，別人只是忙碌時不可以放棄。
+     *
+     * <p>回來之後要重新確認先前讀到的狀態。自己的區域被存取過，或失去過權利時，{@link #overtakes} 也會增加。
+     */
+    public void endWait(String plugin, long limitNanos, Patience<R> patience) {
+        Slot<R> me = slots.get();
+        GateStats entry = entry(plugin);
+        mutex.lock();
+        long limit = me.limit;
+        Patience<R> outer = me.patience;
+        boolean kept = me.used;
+        boolean inside = me.call != null; // 事件的監聽者裡也有排隊的外掛，整個事件都要有權杖
+        try {
+            me.tokenLimit = inside ? 0L : limitNanos;
+            me.patience = me.gaveExclusive ? patience : outer;
+            await(me, State.RETURNING, false);
+            if (!needsToken(me)) {
+                return;
+            }
+            if (!me.gaveToken && !me.gaveExclusive) {
+                overtake(me);
+            }
+            if (token == me) {
+                me.limit = me.gaveExclusive || (kept || inside) && limit == 0L ? 0L : limitNanos; // 核心沒有上限地保留的，照樣沒有上限
+                if ((me.touched || me.gaveExclusive) && exclusive != me) {
+                    followMoved(me, entry, State.RETURNING);
+                }
+            }
+            if (token == me) {
+                if (me.blame == null) {
+                    me.blame = entry;
+                }
+                if (!inside) {
+                    me.used = true;
+                    limit = kept ? limit : limitNanos;
+                }
+            } else if (!inside) {
+                me.used = false;
+                leavePlugin(me); // 不再需要，轉走的紀錄要跳過這條執行緒
+            }
+            settle();
+        } finally {
+            me.tokenLimit = 0L;
+            me.limit = limit;
+            me.patience = outer;
+            me.touched |= me.touchedBefore;
+            restore(me);
+            release(me);
+            unlock();
+        }
+    }
+
+    /** 核心做到一半的區域一直停著，沒有別人存取過，所以拿回獨占就能繼續；把獨占讓出來的人在別的區域做到一半時也一樣。 */
+    private void restore(Slot<R> me) {
+        if (exclusive == me && !me.halfway.isEmpty()) {
+            goAbroad(me);
+            for (R region : me.halfway) {
+                me.visit(region);
+                declare(me, region);
+            }
+        }
+    }
+
+    /** 等完了，而且拿回了獨占：{@link Slot#halfway} 的區域改由獨占停著。沒有拿回來的話要繼續停著，核心還沒做完。 */
+    private void release(Slot<R> me) {
+        if (exclusive == me && !me.halfway.isEmpty()) {
+            holdHalfway(me, List.of());
+            settle();
+        }
+    }
+
+    /** 之後要呼叫 {@link #settle}，原本停著的區域才會往前走。 */
+    private void holdHalfway(Slot<R> me, Collection<? extends R> regions) {
+        holding -= me.halfway.isEmpty() ? 0 : 1;
+        me.halfway.clear();
+        me.halfway.addAll(regions);
+        holding += me.halfway.isEmpty() ? 0 : 1;
     }
 
     // ───── 外掛程式碼 ─────
@@ -945,6 +1215,11 @@ public final class PluginGate<R> {
      * 可以先把權杖交給拿著鎖的人，等他做完再重新排隊。
      */
     private void followMoved(Slot<R> me, GateStats entry) {
+        followMoved(me, entry, State.QUEUED);
+    }
+
+    /** @param returning 要先讓別人走的時候停在哪個狀態；核心做到一半的話，不可以讓別人存取我的區域 */
+    private void followMoved(Slot<R> me, GateStats entry, State returning) {
         me.blame = entry;
         entry.followBorrows.increment();
         // 每一輪都可能換成別人卡在別的鎖上，所以要有上限，不能等到完全沒有
@@ -967,7 +1242,7 @@ public final class PluginGate<R> {
             Slot<R> other = blocked;
             Slot<R> owner = lockHolder(other);
             // 權利是因為鎖循環轉來的時候，要還給原本的人，不能再交給別人
-            if (round == MAX_FOLLOW_ROUNDS || !loans.isEmpty() || owner != null && owner.state != State.QUEUED) {
+            if (round == MAX_FOLLOW_ROUNDS || !loans.isEmpty() || owner != null && (owner.state != State.QUEUED || kept(owner))) {
                 entry.stuckFollows.increment();
                 if (owner == null) {
                     stuckFollow.report(me, " 等權杖時區域被別人存取過，但 ", other, " 停在操作中途，不能存取它的區域；它在等別人往前走");
@@ -986,7 +1261,7 @@ public final class PluginGate<R> {
                 token = owner;
                 owner.state = State.RUNNING;
                 signal(owner);
-                await(me, State.QUEUED, false);
+                await(me, returning, false);
             }
         }
     }
@@ -994,7 +1269,7 @@ public final class PluginGate<R> {
     /** 做到一半，卻不是停在通知外掛之前的其他執行緒。 */
     private Slot<R> unfinished(Slot<R> me) {
         for (Slot<R> slot : active) {
-            if (slot != me && slot.state.midOperation() && slot.state != State.QUEUED) {
+            if (slot != me && slot.state.midOperation() && !slot.open()) {
                 return slot;
             }
         }
@@ -1101,6 +1376,7 @@ public final class PluginGate<R> {
                 borrow(me, false);
             }
             boolean advanced = false;
+            long midwayUntil = 0L;
             while (exclusive == me) {
                 Slot<R> other = lenderAbroad(me);
                 if (other != null) {
@@ -1110,19 +1386,41 @@ public final class PluginGate<R> {
                 if (other == null) {
                     break;
                 }
-                if (other.state == State.YIELDED || advanced) {
-                    throw conflict(me, target, other + (other.state == State.YIELDED ? " 正在等別人歸還" : " 卡在鎖上"));
+                if (other.state == State.AWAITING && !closed && (midwayUntil == 0L || midwayUntil - threads.nanoTime() > 0L)) {
+                    try {
+                        midwayUntil = letFinish(me, target, midwayUntil);
+                        borrow(me, false);
+                    } finally {
+                        endLetting(me);
+                    }
+                    continue;
+                }
+                boolean returning = other.state == State.YIELDED || other.state == State.RETURNING && needsToken(other);
+                if (returning || advanced || other.state == State.AWAITING) {
+                    throw conflict(me, target, other + (returning ? " 正在等別人歸還" : other.state == State.AWAITING ? " 停下來等別人，一直沒有做完" : " 卡在鎖上"));
                 }
                 // 取得獨占時它卡在鎖上，現在可能已經醒來：放開獨占，讓它走到下一個可以停的地方
                 me.blame.advances.increment();
                 overtake(me);
-                borrow(me, true);
+                letting = me; // 其他存取過的區域不可以跟著往前走
+                boolean visited = me.visited.remove(other.region);
+                try {
+                    borrow(me, true);
+                } finally {
+                    if (visited) {
+                        me.visited.add(other.region);
+                    }
+                    endLetting(me);
+                }
                 advanced = true;
             }
             if (exclusive != me) {
                 throw conflict(me, target, closed ? "伺服器正在關閉" : "其他區域一直沒有停住");
             }
             markTouched(target);
+            if (target != null) {
+                me.visit(target);
+            }
             me.used = true;
             goAbroad(me);
             declare(me, target);
@@ -1133,6 +1431,58 @@ public final class PluginGate<R> {
         } finally {
             unlock();
         }
+    }
+
+    /** 放掉獨占又重新取得之後呼叫。期間 {@link #letting} 讓存取過的區域一直停著，所以要等重新停住大家才可以清掉。 */
+    private void endLetting(Slot<R> me) {
+        letting = null;
+        if (exclusive != me) {
+            holdHalfway(me, me.visited); // 放棄了，但核心可能還要在那些區域把剩下的步驟做完
+        }
+        settle();
+    }
+
+    /**
+     * {@code target} 裡核心做到一半，而外掛停下來等別人：放掉獨占讓所有區域照常執行，等它離開這一步。它等的可能是第三個區域或全域的工作，
+     * 繼續停住大家的話永遠等不到。權杖還在手上，所以不會有別的排隊的外掛插進來；要到時間還沒做完，由呼叫者決定。
+     *
+     * <p>自己存取過的區域不放開：外層的核心操作可能正在那裡做到一半，例如那裡的漏斗觸發了事件，而事件又要存取 {@code target}。它等的正好
+     * 是那些區域時，會等到時間用完。呼叫者重新取得獨占之後才清掉 {@link #letting}。
+     *
+     * @param until 等到什麼時候，0 代表還沒開始計時
+     * @return 等到什麼時候
+     */
+    private long letFinish(Slot<R> me, R target, long until) {
+        long start = threads.nanoTime();
+        boolean limited = me.call == null && me.limit != 0L;
+        long end = until == 0L ? start + (limited ? Math.min(me.limit, midwayLimit) : midwayLimit) : until;
+        boolean interrupted = false;
+        me.blame.advances.increment();
+        overtake(me);
+        resumeOthers();
+        forgetDeclared(me);
+        letting = me;
+        settle();
+        try {
+            for (Slot<R> other = operating(target, me); other != null && other.state == State.AWAITING && !closed && end - threads.nanoTime() > 0L;
+                 other = operating(target, me)) {
+                unlock();
+                try {
+                    threads.park(AWAIT_STEP_NANOS);
+                } finally {
+                    mutex.lock();
+                }
+                interrupted |= Thread.interrupted();
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (limited) {
+            me.limit = Math.max(1L, me.limit - (threads.nanoTime() - start));
+        }
+        return end;
     }
 
     /**
@@ -1184,7 +1534,7 @@ public final class PluginGate<R> {
         if (!me.listed) {
             return;
         }
-        // 別人只會在自己卡在鎖上時改成 YIELDED，而且改完才會放掉那把鎖，所以這裡讀得到
+        // 別人只會在自己卡在鎖上時改成 YIELDED，而且改完才會放掉那把鎖，所以這裡讀得到。kept 的區域在那之前就已經停住
         if (holder == me || holder == null && me.state != State.YIELDED) {
             return;
         }
@@ -1220,11 +1570,14 @@ public final class PluginGate<R> {
         }
         lock(me);
         try {
-            // 宣告時已經確認沒有借出者在別的區域，持有獨占的期間也不會再有
-            if (exclusive != me || !me.abroad || operating(target, me) != null) {
+            // 借出者可能在別的區域做到一半，而我只恢復了自己做到一半的區域，見 restore
+            if (exclusive != me || !me.abroad || lenderAbroad(me) != null || operating(target, me) != null) {
                 return false;
             }
             markTouched(target);
+            if (target != null) {
+                me.visit(target); // 停住大家之後才出現的區域沒有宣告過
+            }
             if (me.declaredAt == me.overtakes) {
                 declare(me, target); // 只在宣告過之後才記，沒有宣告的人不能靠這裡跳過檢查
             }
@@ -1325,6 +1678,13 @@ public final class PluginGate<R> {
         me.used = false;
         me.abroad = false;
         me.touched = false;
+        if (!me.visits.isEmpty()) {
+            me.visited.clear();
+            me.visits.clear();
+        }
+        if (!me.halfway.isEmpty()) {
+            holdHalfway(me, List.of()); // 呼叫的一方接著都會 settle
+        }
         me.overtaken.clear();
         me.unit.seenByTouch = me.overtakes;
         me.unit.seenByEnter = me.overtakes;
@@ -1346,6 +1706,9 @@ public final class PluginGate<R> {
 
     private void stopOthers(Slot<R> me) {
         giveExclusive(me);
+        for (Slot<R> slot : active) {
+            slot.gaveWay |= slot.state == State.AWAITING;
+        }
         if (me.countsStops) {
             stopper = me;
             stopStart = threads.nanoTime();
@@ -1400,10 +1763,18 @@ public final class PluginGate<R> {
         me.missedAt = token == me ? -1L : releases;
     }
 
-    /** 權杖的持有者卡在我的鎖上：先轉過來，做完再還。 */
+    /** 權杖的持有者卡在我的鎖上，或停下來等別人：先轉過來，做完再還。 */
     private void takeOver(Slot<R> me) {
         Slot<R> holder = token;
-        loans.push(new Loan<>(holder, me, exclusive == holder));
+        if (holder.state == State.AWAITING) {
+            // 已經放掉獨占了，見 lends
+            loans.push(new Loan<>(holder, me, false, true));
+            noteGivenAway(holder);
+            holder.gaveToken = true;
+            token = me;
+            return;
+        }
+        loans.push(new Loan<>(holder, me, exclusive == holder, false));
         if (holder.blame != null) {
             holder.blame.lockHandoffs.increment();
         }
@@ -1416,6 +1787,57 @@ public final class PluginGate<R> {
             giveExclusive(me);
         }
         token = me;
+    }
+
+    /** 停下來等別人的 {@code holder} 第一次失去原本的權利。同一次等待只記一次，等很久時才不會一直累積。 */
+    private void noteGivenAway(Slot<R> holder) {
+        holder.gaveWay = true;
+        if (!holder.gaveToken && !holder.gaveExclusive) {
+            overtake(holder);
+        }
+    }
+
+    /** {@code slot} 停下來等別人已經夠久，{@code me} 也等得夠久，可以先走。等待很快就結束時誰都不插隊。 */
+    private boolean givesWay(Slot<R> slot, Slot<R> me) {
+        if (slot.state != State.AWAITING) {
+            return false;
+        }
+        if (slot.gaveWay) {
+            return true;
+        }
+        long now = threads.nanoTime();
+        return now - slot.awaitSince >= slot.awaitPatience && now - me.waitStart >= slot.awaitPatience;
+    }
+
+    /** 權杖的持有者 {@code holder} 停下來等別人，可以先轉走。還有獨占時不行，要由它自己先放。 */
+    private boolean lends(Slot<R> holder, Slot<R> me, boolean waiting) {
+        return holder != null && holder != me && exclusive == null && (waiting ? givesWay(holder, me) : holder.state == State.AWAITING && holder.gaveWay);
+    }
+
+    /** 持有獨占的人停下來等別人時，請它放掉。它不在協調器裡等，所以要另外叫醒。 */
+    private void askForExclusive(Slot<R> me) {
+        Slot<R> holder = exclusive;
+        if (holder != null && holder != me && !holder.asked && givesWay(holder, me) && !kept(me) && !borrowsExclusive()) {
+            holder.asked = true;
+            wakeups.add(holder.thread);
+        }
+    }
+
+    /**
+     * 目前的獨占是從卡在鎖上的人手中借來的，而他還沒用完。他可能在別的區域做到一半，醒來時還要用，所以借到的人停下來等時也不可以放掉。
+     */
+    boolean borrowsExclusive() {
+        for (Loan<R> loan : loans) {
+            if (loan.withExclusive && !loan.fromDone) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 醒來後要不要等到權杖：原本就有，或區域被存取過，對象可能已經在別的區域。 */
+    private boolean needsToken(Slot<R> me) {
+        return me.gaveToken || me.gaveExclusive || me.touched;
     }
 
     /** 出借者存取過我的區域，而且可能改到一半才卡在我的鎖上；不讓我先走就會卡死，只能記錄下來。 */
@@ -1443,6 +1865,16 @@ public final class PluginGate<R> {
         return isDeclared(me, target) && (me.call == null ? me.unit : me.call).seenByTouch == me.overtakes;
     }
 
+    /** 給測試核對用：目前的獨占是我因為鎖而借來的，停下來等也不會放掉。 */
+    boolean holdsBorrowedExclusive() {
+        mutex.lock();
+        try {
+            return exclusive == slots.get() && borrowsExclusive();
+        } finally {
+            unlock();
+        }
+    }
+
     /** 給測試核對用。 */
     Thread exclusiveThread() {
         Slot<R> holder = exclusive;
@@ -1461,18 +1893,45 @@ public final class PluginGate<R> {
      */
     private Slot<R> lenderAbroad(Slot<R> me) {
         for (Slot<R> slot : active) {
-            if (slot != me && slot.abroad) {
+            if (slot != me && slot.abroad && !slot.open()) {
                 return slot;
             }
         }
         return null;
     }
 
-    /** 正在執行該區域，而且停在不能讓別人存取的地方。停在通知外掛之前的不算。 */
+    /** 正在執行該區域，而且停在不能讓別人存取的地方。停在通知外掛之前，或外掛自己停下來等別人的不算。 */
     private Slot<R> operating(R target, Slot<R> me) {
         for (Slot<R> slot : active) {
-            if (slot != me && target != null && slot.region == target && slot.state.midOperation()
-                && slot.state != State.QUEUED) {
+            if (slot != me && target != null && (slot.region == target && slot.state.midOperation() && !slot.open() || slot.halfway.contains(target))) {
+                return slot;
+            }
+        }
+        return null;
+    }
+
+    /** 有人暫時放開大家，但核心可能正在這個區域做到一半：他存取過這裡，或他停下來等別人時說過。 */
+    private boolean kept(Slot<R> slot) {
+        if (letting == null && holding == 0 || slot.region == null) {
+            return false;
+        }
+        if (letting != null && letting != slot && letting.visited.contains(slot.region)) {
+            return true;
+        }
+        if (holding != 0) {
+            for (Slot<R> other : active) {
+                if (other != slot && other.halfway.contains(slot.region)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 停著我的區域的人已經等完，在做剩下的步驟時卡在我手上的鎖：不讓我先走就會卡死。他自己沒有在動，不會同時存取。 */
+    private Slot<R> keeperNeedsMyLock(Slot<R> me) {
+        for (Slot<R> slot : active) {
+            if (slot != me && slot.halfway.contains(me.region) && stuck(slot, me, false, false)) {
                 return slot;
             }
         }
@@ -1481,7 +1940,7 @@ public final class PluginGate<R> {
 
     private void markTouched(R target) {
         for (Slot<R> slot : active) {
-            slot.touched |= target != null && slot.region == target && slot.state == State.QUEUED;
+            slot.touched |= target != null && slot.region == target && slot.open();
         }
     }
 
@@ -1490,12 +1949,16 @@ public final class PluginGate<R> {
         if (token != null) {
             return false;
         }
+        return !reserving();
+    }
+
+    private boolean reserving() {
         for (Slot<R> slot : active) {
-            if (slot.state == State.RESERVING) {
-                return false;
+            if (slot.state == State.RESERVING && !kept(slot)) {
+                return true;
             }
         }
-        return true;
+        return false;
     }
 
     /** 重算 busy，把等到條件的執行緒改回執行中，並喚醒可以自己往前走的人。每次改變權利或狀態後都要呼叫。 */
@@ -1503,11 +1966,11 @@ public final class PluginGate<R> {
         boolean stop = exclusive != null;
         boolean hung = false;
         for (Slot<R> slot : active) {
-            stop |= slot.state == State.RESERVING || slot.state == State.BORROWING;
+            stop |= slot.state == State.RESERVING && letting == null && !kept(slot) || slot.state == State.BORROWING;
             hung |= slot.hung;
         }
         // 被當成卡死的執行緒要走一次完整的安全點，才會知道它又有進展
-        busy = stop || hung || !loans.isEmpty();
+        busy = stop || hung || !loans.isEmpty() || letting != null || holding != 0;
         keeper = token != null && token.used && exclusive == null ? token : null;
         Slot<R> first = null;
         boolean spinning = false;
@@ -1515,15 +1978,17 @@ public final class PluginGate<R> {
         for (Slot<R> slot : active) {
             // 由歸還的人直接改回執行中，否則連續的獨占要求會讓它一直醒來又得再等
             boolean go = switch (slot.state) {
-                case CLEAN -> !stop;
-                case HELD -> exclusive == null || exclusive == slot;
-                case QUEUED, CLAIMING, YIELDED -> token == slot;
+                case CLEAN -> !stop && !kept(slot);
+                case HELD -> (exclusive == null || exclusive == slot) && !kept(slot);
+                case QUEUED, CLAIMING -> token == slot && !kept(slot);
+                case YIELDED -> token == slot;
+                case RETURNING -> (needsToken(slot) ? token == slot : exclusive == null || exclusive == slot) && !kept(slot);
                 default -> false;
             };
             if (go) {
                 slot.state = State.RUNNING;
                 signal(slot);
-            } else if (slot.state == State.QUEUED || slot.state == State.CLAIMING && !stop) {
+            } else if ((slot.state == State.QUEUED || slot.state == State.CLAIMING && !stop || slot.state == State.RETURNING && needsToken(slot)) && !kept(slot)) {
                 // 等在工作單位之前的人空轉時不看權杖，只能靠喚醒
                 spinning |= slot.state == State.QUEUED && !slot.parked;
                 waiting++;
@@ -1535,6 +2000,8 @@ public final class PluginGate<R> {
         if (token != null) {
             if (token.state == State.BORROWING && othersStopped(token, false)) {
                 signal(token);
+            } else if (token.state == State.AWAITING && token.gaveWay && exclusive == null) {
+                signalNext(first, stop); // 權杖回到停下來等別人的人手上，他還用不到
             }
         } else if (first != null) {
             if (threads.nanoTime() - first.waitStart > config.patience(waiting, wakeNanos)) {
@@ -1545,8 +2012,16 @@ public final class PluginGate<R> {
                 signal(first);
             }
         } else if (stop) {
+            signalNext(null, true);
+        }
+    }
+
+    private void signalNext(Slot<R> first, boolean stop) {
+        if (first != null) {
+            signal(first);
+        } else if (stop) {
             for (Slot<R> slot : active) {
-                if (slot.state == State.RESERVING && othersStopped(slot, false)) {
+                if (slot.state == State.RESERVING && !kept(slot) && othersStopped(slot, false)) {
                     signal(slot);
                     break;
                 }
@@ -1588,10 +2063,11 @@ public final class PluginGate<R> {
         long now = start;
         boolean carryingLock = false;
         while (me.state != State.RUNNING) {
+            askForExclusive(me);
             if (advance(me, now - nextProbe >= 0)) {
                 // 照順序輪到時沒有轉移紀錄；有的話，權利是從卡在我的鎖上的人手中轉來的
                 carryingLock = me.region != null
-                    && (state == State.CLEAN || (state == State.RESERVING || state == State.CLAIMING) && !loans.isEmpty());
+                    && (state == State.CLEAN || (state == State.RESERVING || state == State.CLAIMING) && !loans.isEmpty() && !loans.peek().awaiting);
                 break;
             }
             if (closed && giveUp(me, start, now)) {
@@ -1600,14 +2076,14 @@ public final class PluginGate<R> {
                 break;
             }
             // 別人持有獨占時不可以放棄：它可能正在存取我的區域
-            boolean forToken = (me.state == State.QUEUED || me.state == State.CLAIMING) && !me.touched;
+            boolean forToken = (me.state == State.QUEUED || me.state == State.CLAIMING || me.state == State.RETURNING && !me.gaveExclusive) && !me.touched;
             long patience = forToken ? me.tokenLimit : me.state == State.BORROWING && me.call == null ? me.limit : 0L;
-            if (patience != 0L && now - start >= patience && exclusive == null) {
+            if (patience != 0L && now - start >= patience && exclusive == null && !kept(me)) {
                 me.state = State.RUNNING;
                 break;
             }
             if (me.patience != null && (me.state == State.RESERVING || me.state == State.BORROWING) && exclusive == null
-                && isOver(me, now - start)) {
+                && !kept(me) && isOver(me, now - start)) {
                 me.state = State.RUNNING;
                 break;
             }
@@ -1693,19 +2169,47 @@ public final class PluginGate<R> {
 
     /** 試著自己往前走。查鎖很貴，只有 {@code probe} 為真時才查。 */
     private boolean advance(Slot<R> me, boolean probe) {
+        if (kept(me)) {
+            Slot<R> keeper = probe ? keeperNeedsMyLock(me) : null;
+            if (keeper == null) {
+                return false; // 就算別人在等我手上的鎖也一樣：往下走的話，會和做到一半的核心同時存取我的區域
+            }
+            if (me.state == State.CLEAN || me.state == State.HELD) {
+                overtake(keeper);
+                me.state = exclusive == null ? State.RUNNING : State.HELD;
+                return true;
+            }
+        }
         switch (me.state) {
             case QUEUED, CLAIMING -> {
                 if (me.state == State.QUEUED ? token == null : tokenFree()) {
                     token = me;
-                } else if (probe && holderNeedsMyLock(me)) {
+                } else if ((me.state == State.QUEUED || !reserving()) && lends(token, me, true) || probe && holderNeedsMyLock(me)) {
+                    takeOver(me);
+                } else {
+                    return false;
+                }
+            }
+            case RETURNING -> {
+                if (!needsToken(me)) {
+                    if (exclusive != null) {
+                        return passHolder(me, probe); // 別人可能正在存取我的區域
+                    }
+                } else if (token == null) {
+                    token = me;
+                } else if (lends(token, me, true) || probe && holderNeedsMyLock(me)) {
                     takeOver(me);
                 } else {
                     return false;
                 }
             }
             case RESERVING -> {
-                if (token == null && othersStopped(me, probe)) {
-                    token = me;
+                if ((token == null || lends(token, me, true)) && othersStopped(me, probe)) {
+                    if (token == null) {
+                        token = me;
+                    } else {
+                        takeOver(me);
+                    }
                     stopOthers(me);
                     me.used = true;
                 } else if (probe && holderNeedsMyLock(me)) {
@@ -1721,32 +2225,37 @@ public final class PluginGate<R> {
                 stopOthers(me);
             }
             case YIELDED -> {
-                if (!probe || !holderNeedsMyLock(me)) {
+                if (!lends(token, me, true) && (!probe || !holderNeedsMyLock(me))) {
                     return false;
                 }
                 takeOver(me);
             }
             default -> { // CLEAN、HELD：對方要等我放掉鎖，只能先往下走
-                if (!probe || !holderNeedsMyLock(me)) {
-                    return false;
-                }
-                overtake(token);
-                if (token.blame != null) {
-                    token.blame.lockPasses.increment();
-                }
-                me.state = exclusive == null ? State.RUNNING : State.HELD;
-                return true;
+                return passHolder(me, probe);
             }
         }
         me.state = State.RUNNING;
         return true;
     }
 
-    /** 預先要求獨占時，停在操作中途的不算停住：權杖空著，它們會自己做完。 */
+    /** 不需要權利，只是要先往下走，讓持有者拿得到鎖。 */
+    private boolean passHolder(Slot<R> me, boolean probe) {
+        if (!probe || !holderNeedsMyLock(me)) {
+            return false;
+        }
+        overtake(token);
+        if (token.blame != null) {
+            token.blame.lockPasses.increment();
+        }
+        me.state = exclusive == null ? State.RUNNING : State.HELD;
+        return true;
+    }
+
+    /** 預先要求獨占時，停在操作中途的不算停住：權杖空著，它們會自己做完。停下來等別人的例外，它等的人可能就停在這裡。 */
     private boolean othersStopped(Slot<R> me, boolean probe) {
         boolean clean = me.state == State.RESERVING;
         for (Slot<R> slot : active) {
-            if (slot == me || stopped(slot, clean)) {
+            if (slot == me || stopped(slot, me, clean)) {
                 continue;
             }
             if (!probe || slot.state != State.RUNNING || !stuck(slot, me, true, clean)) {
@@ -1756,22 +2265,38 @@ public final class PluginGate<R> {
         return true;
     }
 
-    private static boolean stopped(Slot<?> slot, boolean clean) {
+    private boolean stopped(Slot<R> slot, Slot<R> me, boolean clean) {
+        if (slot.state == State.AWAITING) {
+            return givesWay(slot, me);
+        }
+        if (clean && slot.state != State.RUNNING && kept(slot)) {
+            return true; // 輪不到它，等它做完的話要等到別人不再停著它
+        }
+        if (clean && slot.state == State.YIELDED) {
+            // 借走權杖的人停下來等別人，還不了，所以它也做不完
+            return token != null && token != me && givesWay(token, me);
+        }
         return slot.state != State.RUNNING && !(clean && slot.state.midOperation());
     }
 
     private boolean holderNeedsMyLock(Slot<R> me) {
-        return token != null && token != me && stuck(token, me, false, false);
+        // 停下來等別人的人要自己先放掉獨占，見 askForExclusive
+        return token != null && token != me && !(token.state == State.AWAITING && exclusive == token) && stuck(token, me, false, false);
     }
 
-    /** 鎖的擁有者不會動：是 {@code me} 自己；{@code others} 為真時，已經停住的人也算。 */
+    /**
+     * 鎖的擁有者不會動：是 {@code me} 自己；{@code others} 為真時，已經停住的人也算。
+     *
+     * <p>擁有者拿著鎖停下來等別人時一律算。查不到他在等誰，可能就是 {@code me} 要做的事，不讓 {@code me} 先走就會互相等。
+     */
     private boolean motionless(long id, Slot<R> me, boolean others, boolean clean) {
-        if (id == me.thread.threadId() || !others) {
-            return id == me.thread.threadId();
+        if (id == me.thread.threadId()) {
+            return true;
         }
         for (Slot<R> owner : active) {
             if (owner.thread.threadId() == id) {
-                return stopped(owner, clean);
+                // 區域被停著的人要等別人等完才會動，那個人等的可能就是我
+                return others ? stopped(owner, me, clean) : givesWay(owner, me) || owner.state != State.RUNNING && kept(owner);
             }
         }
         return false;

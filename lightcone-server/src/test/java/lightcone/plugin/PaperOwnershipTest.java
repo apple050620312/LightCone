@@ -151,11 +151,11 @@ class PaperOwnershipTest {
     void 不能借用時由標示支援的外掛呼叫不算擁有() throws Exception {
         final BooleanSupplier called = () -> {
             final PluginContext context = PluginContext.current();
-            context.suspended = true;
+            context.mode = PluginContext.SUSPENDED;
             try {
                 return this.queued.getAsBoolean();
             } finally {
-                context.suspended = false;
+                context.mode = 0;
             }
         };
         assertTrue(held(called));

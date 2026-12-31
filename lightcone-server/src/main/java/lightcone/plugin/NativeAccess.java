@@ -15,6 +15,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import lightcone.config.LightConeConfig;
 import lightcone.region.NotOwnedException;
+import lightcone.world.WorldUnloadedException;
 import net.minecraft.commands.Commands;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -334,9 +335,9 @@ public final class NativeAccess {
     public static <T> T perform(final Supplier<T> work) {
         final PluginContext context = PluginContext.current();
         StackRoom.ensure(++context.turns);
-        final boolean suspended = context.suspended;
+        final int mode = context.mode;
         final boolean outermost = context.depth == 0;
-        context.suspended = false;
+        context.mode = mode & ~PluginContext.SUSPENDED;
         if (++context.depth == 1) {
             ++context.task;
             MainThread.entered(context);
@@ -350,7 +351,7 @@ public final class NativeAccess {
             giveUp(context);
             throw NotOwnedException.report("Cannot finish touching another region", conflict.getMessage());
         } finally {
-            context.suspended = suspended;
+            context.mode = mode;
             if (--context.depth == 0) {
                 MainThread.exited(context);
             }
@@ -666,6 +667,28 @@ public final class NativeAccess {
         return waited;
     }
 
+    /**
+     * 外掛停下來等別人的期間，別人前進過，而現在已經拿回權杖，當成剛取得。之前存取過別的區域的也可以繼續：和權杖因為鎖的循環轉走不同，
+     * 是外掛自己要停下來等的，本來就知道別人會前進；而且它可能從別的區域拿走了東西，不讓它放回去就不見了。
+     *
+     * @param before 停下來等之前的 {@link PluginGate#overtakes}
+     */
+    static void resumed(final PluginContext context, final String plugin, final int before) {
+        if (context.lent) {
+            if (before == context.overtakes) { // 在這之前就因為鎖的循環轉走過的，照樣不可以
+                context.overtakes = PluginCalls.GATE.overtakes();
+                PluginCalls.GATE.extendLimit(FINISH_LIMIT_NANOS);
+            }
+            return;
+        }
+        PluginTick.acquired(context);
+        if (context.retained) {
+            context.lent = true; // 和 hold 相同
+            used = true;
+            context.plugin = plugin;
+        }
+    }
+
     // ───── 核心 ─────
 
     /**
@@ -677,6 +700,9 @@ public final class NativeAccess {
             return;
         }
         final PluginContext context = thread.lightcone$plugins;
+        if (context.homeClosed) {
+            WorldUnloadedException.check();
+        }
         if (context.depth == 0 && context.retained && TickRegionScheduler.getCurrentRegion() != context.home) {
             TickRegionScheduler.lightcone$switchRegion(context.home, null);
         }

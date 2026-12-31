@@ -19,28 +19,44 @@ public class RewritingLoader extends URLClassLoader {
 
     /** 改寫後的類別會用到的。 */
     private static final Set<String> OWN = Set.of(MainThread.class.getName(), MainThreadLocal.class.getName(),
-        MainThreadLocal.Inheritable.class.getName(), PaperView.class.getName(), RewritingLoader.class.getName());
+        MainThreadLocal.Inheritable.class.getName(), PluginWaits.class.getName(), PaperView.class.getName(), RewritingLoader.class.getName());
 
-    private final LibraryClasses classes = new LibraryClasses();
+    private final LibraryClasses classes;
+    /** 標示支援的外掛的函式庫，只換掉停下來等待的呼叫。 */
+    private final boolean waits;
 
     public RewritingLoader(final URL[] urls) {
         super(urls);
+        this.classes = new LibraryClasses(PaperView::rewrite);
+        this.waits = false;
     }
 
     public RewritingLoader(final URL[] urls, final ClassLoader parent) {
+        this(urls, parent, false);
+    }
+
+    RewritingLoader(final URL[] urls, final ClassLoader parent, final boolean waits) {
         super(urls, parent);
+        this.classes = new LibraryClasses(waits ? WaitCalls::rewrite : PaperView::rewrite);
+        this.waits = waits;
     }
 
     public RewritingLoader(final URL[] urls, final ClassLoader parent, final URLStreamHandlerFactory factory) {
         super(urls, parent, factory);
+        this.classes = new LibraryClasses(PaperView::rewrite);
+        this.waits = false;
     }
 
     public RewritingLoader(final String name, final URL[] urls, final ClassLoader parent) {
         super(name, urls, parent);
+        this.classes = new LibraryClasses(PaperView::rewrite);
+        this.waits = false;
     }
 
     public RewritingLoader(final String name, final URL[] urls, final ClassLoader parent, final URLStreamHandlerFactory factory) {
         super(name, urls, parent, factory);
+        this.classes = new LibraryClasses(PaperView::rewrite);
+        this.waits = false;
     }
 
     /** 取代 {@link URLClassLoader#newInstance(URL[])}。 */
@@ -55,6 +71,9 @@ public class RewritingLoader extends URLClassLoader {
 
     @Override
     protected Class<?> findClass(final String name) throws ClassNotFoundException {
+        if (this.waits && !PluginWaits.isUsed()) {
+            return super.findClass(name);
+        }
         if (OWN.contains(name)) {
             return Class.forName(name, false, RewritingLoader.class.getClassLoader()); // 上層不是伺服器時，改寫後的類別也要找得到
         }

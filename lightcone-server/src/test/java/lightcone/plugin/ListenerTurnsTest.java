@@ -171,7 +171,7 @@ class ListenerTurnsTest {
                 body.run();
                 final PluginContext context = PluginContext.current();
                 assertEquals(0, context.depth);
-                assertFalse(context.suspended);
+                assertEquals(0, context.mode);
             } catch (final Exception e) {
                 throw new IllegalStateException(e);
             } finally {
@@ -201,6 +201,41 @@ class ListenerTurnsTest {
         });
         assertEquals(List.of(FIRST + " 1", FIRST + " 1 不算在排隊的外掛裡", SECOND + " 2", FIRST + " 1", THIRD + " 2"), this.seen);
         assertEquals(List.of(), this.logged);
+    }
+
+    /** 標示支援的監聽者能不能停下來讓別人先走，看的是堆疊上有沒有排隊的外掛；監聽者之間換手時不上鎖，也要照樣設定和換回來。 */
+    @Test
+    void 換手之後記得堆疊上有沒有排隊的外掛() throws Exception {
+        final List<String> modes = new ArrayList<>();
+        final Body note = event -> modes.add(event.level + (PluginContext.current().isSuspended() ? " 原生" : "") + (PluginContext.current().runsQueuedCode() ? " 排隊" : ""));
+        this.listen(FIRST, note);
+        this.listen(NATIVE, note);
+        this.listen(SECOND, event -> {
+            note.run(event);
+            if (event.level == 0) {
+                this.call(new Step(1));
+                note.run(event);
+            }
+        });
+        this.listen(NATIVE, note);
+        inUnit(() -> {
+            this.call(new Step(0));
+            assertEquals(0, PluginContext.current().mode);
+        });
+        assertEquals(List.of("0 排隊", "0 原生", "0 排隊", "1 排隊", "1 原生 排隊", "1 排隊", "1 原生 排隊", "0 排隊", "0 原生"), modes);
+    }
+
+    /** 監聽者之間換手時不上鎖，丟出例外也要換回來。 */
+    @Test
+    void 換手之後的外掛丟出例外時也要換回來() throws Exception {
+        final List<Boolean> queued = new ArrayList<>();
+        this.listen(FIRST, event -> {});
+        this.listen(SECOND, event -> {
+            throw new IllegalStateException("測試");
+        });
+        this.listen(NATIVE, event -> queued.add(PluginContext.current().runsQueuedCode()));
+        inUnit(() -> this.call(new Step(0)));
+        assertEquals(List.of(false), queued);
     }
 
     /** 監聽者觸發同一種事件：裡面那一次結束後，外面要接著算在原本的外掛身上。 */

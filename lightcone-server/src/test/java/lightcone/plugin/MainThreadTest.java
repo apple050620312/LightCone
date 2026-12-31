@@ -120,7 +120,7 @@ class MainThreadTest {
 
     private void configure(final boolean shared) throws IOException {
         final Path file = this.dir.resolve(shared + ".yml");
-        Files.writeString(file, "plugins:\n  shared-main-thread: " + shared + "\n");
+        Files.writeString(file, "plugins:\n  yield-while-waiting: false\n  shared-main-thread: " + shared + "\n");
         LightConeConfig.load(file);
     }
 

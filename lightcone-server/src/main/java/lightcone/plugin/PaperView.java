@@ -81,7 +81,8 @@ public final class PaperView extends ClassLoader implements PluginClassLoader.Ad
         if (PluginTiers.isQueued(meta)) {
             return INSTANCE;
         }
-        return LightConeConfig.get().plugins.canvasApi() ? server : CanvasView.INSTANCE;
+        final ClassLoader seen = LightConeConfig.get().plugins.canvasApi() ? server : CanvasView.INSTANCE;
+        return PluginWaits.isUsed() ? NativeView.of(seen) : seen;
     }
 
     /** 函式庫的載入器由 API 模組建立，父載入器固定是伺服器，所以要換成同樣內容、不同父載入器的一個。 */
@@ -97,14 +98,17 @@ public final class PaperView extends ClassLoader implements PluginClassLoader.Ad
     }
 
     public static URLClassLoader librariesFor(final PluginMeta meta, final URL[] libraries, final ClassLoader parent) {
-        return PluginTiers.isQueued(meta) && LightConeConfig.get().plugins.sharedMainThread()
-            ? new RewritingLoader(libraries, parent) : new URLClassLoader(libraries, parent);
+        final LightConeConfig.Plugins config = LightConeConfig.get().plugins;
+        final boolean queued = PluginTiers.isQueued(meta);
+        // Paper 格式的外掛一登記就建立載入器，還不知道後面有沒有排隊的外掛，所以載入類別時才決定要不要改寫
+        return (queued ? config.sharedMainThread() : config.yieldWhileWaiting() && libraries.length != 0)
+            ? new RewritingLoader(libraries, parent, !queued) : new URLClassLoader(libraries, parent);
     }
 
     /** 外掛在執行中用 {@code addURL} 加進自己載入器的函式庫，和伺服器替它下載的一樣處理。 */
     @Override
     public PluginClassLoader.AddedClasses addedClasses() {
-        return LightConeConfig.get().plugins.sharedMainThread() ? new LibraryClasses() : null;
+        return LightConeConfig.get().plugins.sharedMainThread() ? new LibraryClasses(PaperView::rewrite) : null;
     }
 
     @Override
@@ -172,7 +176,7 @@ public final class PaperView extends ClassLoader implements PluginClassLoader.Ad
     public static boolean ownsEverything() {
         final LightConeConfig.Plugins config = LightConeConfig.get().plugins;
         return PluginTiers.hasQueued() && config.paperOwnership() && MainThread.isCurrent()
-            && (config.borrowRegions() || !PluginContext.current().suspended) && isPaperCaller()
+            && (config.borrowRegions() || !PluginContext.current().isSuspended()) && isPaperCaller()
             || StoppingServer.ownsEverything();
     }
 
@@ -196,7 +200,7 @@ public final class PaperView extends ClassLoader implements PluginClassLoader.Ad
     /** 載入外掛的類別時呼叫。沒有用到的類別不會重新產生。 */
     public static byte[] rewrite(final PluginMeta meta, final byte[] original) {
         final byte[] bytecode = lightcone.cpu.ProcessorCalls.rewrite(original);
-        return PluginTiers.isQueued(meta) ? rewrite(meta.getName(), bytecode) : bytecode;
+        return PluginTiers.isQueued(meta) ? rewrite(meta.getName(), bytecode) : WaitCalls.rewrite(meta.getName(), bytecode);
     }
 
     /** @param source 只在失敗時顯示 */

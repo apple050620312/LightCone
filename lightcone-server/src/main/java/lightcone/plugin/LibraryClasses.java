@@ -16,8 +16,19 @@ import org.bukkit.plugin.java.PluginClassLoader;
 /** 一個載入器裡的函式庫類別。讀出來並改寫，由載入器自己定義。 */
 final class LibraryClasses implements PluginClassLoader.AddedClasses {
 
+    interface Rewriter {
+
+        /** @return 不需要改寫時是同一個物件 */
+        byte[] rewrite(String source, byte[] bytecode);
+    }
+
+    private final Rewriter rewriter;
     private final Map<String, JarFile> jars = new HashMap<>();
     private boolean closed;
+
+    LibraryClasses(final Rewriter rewriter) {
+        this.rewriter = rewriter;
+    }
 
     /** @return 不需要改寫或讀不到時是 {@code null}，由載入器原本的方法處理 */
     @Override
@@ -34,7 +45,7 @@ final class LibraryClasses implements PluginClassLoader.AddedClasses {
             try (var in = entry == null ? connection.getInputStream() : jar.getInputStream(entry)) {
                 original = in.readAllBytes();
             }
-            final byte[] rewritten = PaperView.rewrite(name, original);
+            final byte[] rewritten = this.rewriter.rewrite(name, original);
             if (rewritten == original) {
                 return null;
             }

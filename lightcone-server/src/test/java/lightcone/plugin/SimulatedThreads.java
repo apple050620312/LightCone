@@ -57,10 +57,22 @@ abstract class SimulatedThreads implements ThreadControl {
         // 情境用；volatile 的欄位會被其他執行緒拿來核對
         volatile SimulatedWorld.Region unit;
         volatile boolean free;
+        /** 標示支援的外掛停下來等的事；null 代表沒有在等。 */
+        volatile SimulatedWorld.Request request;
         volatile boolean pastLock;
         volatile int depth;
         /** 核心操作做到一半的 section，包含用獨占在別的區域做的；同一條執行緒的巢狀事件也不可以碰。 */
         final Set<Integer> halfway = ConcurrentHashMap.newKeySet();
+        /** 停下來等的時候，核心正在做到一半的其他區域；等完之前它們不會往前走。 */
+        final java.util.concurrent.CopyOnWriteArrayList<SimulatedWorld.Region> held = new java.util.concurrent.CopyOnWriteArrayList<>();
+        /** 等完之後拿不回獨占，但核心還沒做完的區域：到工作單位結束或下一次等待之前，它們照樣不可以往前走。 */
+        final java.util.concurrent.CopyOnWriteArrayList<SimulatedWorld.Region> kept = new java.util.concurrent.CopyOnWriteArrayList<>();
+        /** 要求別的區域的途中失去了獨占；存取過的區域都停到工作單位結束。 */
+        boolean lostHalfway;
+        /** 目前的區域被別人停著，但那個人卡在自己手上的鎖，只好先往下走；到下一次檢查為止。 */
+        volatile boolean pastKeeper;
+        /** 其中由這條執行緒標記成執行中的，和 RegionAccess 相同：到工作單位結束才還。 */
+        final List<SimulatedWorld.Region> marked = new ArrayList<>();
         SimulatedWorld.Region ticking;
         /** 停在事件呼叫點等權杖，或正要進去、剛出來；這時別人可以存取它的區域。 */
         volatile boolean atEvent;
@@ -95,6 +107,8 @@ abstract class SimulatedThreads implements ThreadControl {
     static final ThreadLocal<SimThread> CURRENT = new ThreadLocal<>();
 
     final List<SimThread> all = new ArrayList<>();
+    /** 停住時附上協調器的狀態。 */
+    java.util.function.Supplier<String> state = () -> "";
     volatile String failure;
     volatile boolean aborted;
 
@@ -119,6 +133,9 @@ abstract class SimulatedThreads implements ThreadControl {
 
     /** 必須持有 {@link #lock}；等待期間放掉。 */
     abstract void await(BooleanSupplier ready);
+
+    /** 不可以持有 {@link #lock}。等到成立或時間用完；{@code nanos} 小於 0 時一直等。 */
+    abstract void sleep(BooleanSupplier ready, long nanos);
 
     abstract void locked(SimLock lock, Runnable body);
 
@@ -161,7 +178,7 @@ abstract class SimulatedThreads implements ThreadControl {
      * 所以漏掉的喚醒會變成多出來的時間跳躍，連續跳躍都沒有人前進就是死結。
      */
     static final class Deterministic extends SimulatedThreads {
-        private static final int MAX_JUMPS = 3000;
+        private static final int MAX_JUMPS = 12_000; // 有上限的等待每隔一小段時間看一次，要夠它們等完
         private final Random random;
         private final int switchPercent;
         private long time;
@@ -238,7 +255,7 @@ abstract class SimulatedThreads implements ThreadControl {
                 chosen = ready.get(random.nextInt(ready.size()));
             } else {
                 if (earliest == null || ++jumps > MAX_JUMPS) {
-                    throw fail("死結");
+                    throw fail("死結：" + state.get());
                 }
                 chosen = earliest;
                 time = Math.max(time, chosen.deadline);
@@ -287,8 +304,13 @@ abstract class SimulatedThreads implements ThreadControl {
 
         @Override
         void await(BooleanSupplier ready) {
+            this.sleep(ready, -1);
+        }
+
+        @Override
+        void sleep(BooleanSupplier ready, long nanos) {
             if (!ready.getAsBoolean()) {
-                block(ready, -1, false);
+                block(ready, nanos, false);
             }
         }
 
@@ -441,6 +463,20 @@ abstract class SimulatedThreads implements ThreadControl {
                 } catch (InterruptedException e) {
                     throw new IllegalStateException(e);
                 }
+            }
+        }
+
+        @Override
+        void sleep(BooleanSupplier ready, long nanos) {
+            long start = System.nanoTime();
+            while (!ready.getAsBoolean() && (nanos < 0 || System.nanoTime() - start < nanos)) {
+                if (aborted) {
+                    throw new Abort();
+                }
+                if (nanos < 0 && System.nanoTime() - start > 20_000_000_000L) {
+                    throw fail("死結：" + CURRENT.get() + " 停下來等別人，一直等不到");
+                }
+                LockSupport.parkNanos(20_000);
             }
         }
 

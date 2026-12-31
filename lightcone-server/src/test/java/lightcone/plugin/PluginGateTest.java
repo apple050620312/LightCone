@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -21,6 +23,8 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Timeout;
 
 @Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -3353,6 +3357,1356 @@ class PluginGateTest {
         late.join();
         holder.join();
         gate.endRegion();
+        assertFree();
+    }
+
+    /** 停下來等的人，{@code midway} 代表核心的操作做到一半。 */
+    private Task waiting(boolean midway, CountDownLatch done, AtomicBoolean finished) {
+        return start("甲", () -> {
+            gate.beginRegion("甲");
+            assertTrue(gate.beginWait(System.nanoTime(), 0L, midway));
+            done.await();
+            if (!gate.tryEndWait()) {
+                gate.endWait("原生", 0L, null);
+            }
+            finished.set(true);
+            gate.endRegion();
+        });
+    }
+
+    @Test
+    void 停下來等而且核心沒有做到一半時可以存取它的區域() throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicBoolean finished = new AtomicBoolean();
+        Task waiter = waiting(false, done, finished);
+        untilState("甲", "AWAITING");
+        start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("排隊");
+            gate.touchForeign("甲");
+            assertTrue(gate.mayAccess("甲"));
+            done.countDown();
+            LockSupport.parkNanos(20_000_000L);
+            assertFalse(finished.get(), "還在存取它的區域，不可以繼續");
+            gate.exit();
+            gate.endRegion();
+        }).join();
+        waiter.join();
+        assertTrue(finished.get());
+        assertFree();
+    }
+
+    @Test
+    void 核心做到一半時要等它做完才能存取它的區域() throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicBoolean finished = new AtomicBoolean();
+        Task waiter = waiting(true, done, finished);
+        untilState("甲", "AWAITING");
+        Task other = start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("排隊");
+            gate.touchForeign("甲");
+            assertTrue(finished.get());
+            gate.exit();
+            gate.endRegion();
+        });
+        LockSupport.parkNanos(200_000_000L);
+        assertFalse(other.done().isDone());
+        done.countDown();
+        other.join();
+        waiter.join();
+        assertFree();
+    }
+
+    /**
+     * 乙存取丙的區域做到一半（例如丙的漏斗），內層的事件又要存取甲，甲正停下來等丁。等甲的期間要讓丁執行，但丙要一直停著，不然會和乙同時改
+     * 同一個地方。停住大家之後才出現的區域（{@code created}）沒有宣告過，核心直接存取，也要一樣停著。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 等別人做完一步的期間自己做到一半的區域仍然停著(boolean created) throws Exception {
+        gate.midwayLimit = 20_000_000_000L;
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicBoolean finished = new AtomicBoolean();
+        Task waiter = waiting(true, done, finished);
+        untilState("甲", "AWAITING");
+        AtomicBoolean halfway = new AtomicBoolean();
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicInteger overlapped = new AtomicInteger();
+        AtomicInteger steps = new AtomicInteger();
+        CountDownLatch started = new CountDownLatch(1);
+        Task third = start("丙", () -> {
+            gate.beginRegion("丙");
+            while (!stop.get()) {
+                gate.safepoint();
+                overlapped.addAndGet(halfway.get() ? 1 : 0);
+                steps.incrementAndGet();
+                started.countDown();
+                LockSupport.parkNanos(100_000L);
+            }
+            gate.endRegion();
+        });
+        started.await();
+        CountDownLatch waits = new CountDownLatch(1);
+        Task fourth = start("丁", () -> {
+            waits.await();
+            for (int i = 0; i < 50; i++) { // 每個 tick 都重新開始
+                gate.beginRegion("丁");
+                gate.safepoint();
+                gate.endRegion();
+                LockSupport.parkNanos(1_000_000L);
+            }
+            done.countDown();
+        });
+        start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("排隊");
+            gate.touchForeign(created ? null : "丙");
+            assertTrue(gate.mayAccess("丙"));
+            halfway.set(true);
+            gate.enter("內層");
+            waits.countDown();
+            gate.touchForeign("甲");
+            assertTrue(finished.get());
+            gate.exit();
+            halfway.set(false);
+            gate.exit();
+            gate.endRegion();
+        }).join();
+        int before = steps.get();
+        for (int i = 0; i < 2_000 && steps.get() == before; i++) {
+            LockSupport.parkNanos(1_000_000L);
+        }
+        assertTrue(steps.get() > before, "做完之後丙要繼續執行");
+        stop.set(true);
+        third.join();
+        fourth.join();
+        waiter.join();
+        assertEquals(0, overlapped.get(), "丙在乙做到一半時執行過");
+        assertFree();
+    }
+
+    /**
+     * 甲借了丙，核心在丙做到一半時觸發事件，事件裡的外掛停下來等丁。甲交出獨占之後，丁要能執行，但丙自己不可以往前走，別人也不可以存取丙。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 在借來的區域做到一半而停下來等時那個區域繼續停著(boolean queued) throws Exception {
+        gate.midwayLimit = 50_000_000L;
+        CountDownLatch touched = new CountDownLatch(1);
+        CountDownLatch waiting = new CountDownLatch(1);
+        AtomicBoolean halfway = new AtomicBoolean();
+        AtomicBoolean done = new AtomicBoolean();
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicInteger overlapped = new AtomicInteger();
+        AtomicInteger steps = new AtomicInteger();
+        Task waiter = start("甲", () -> {
+            gate.beginRegion("甲");
+            touched.await();
+            gate.keepToken("原生");
+            gate.touchForeign("丙");
+            halfway.set(true);
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true, List.of("丙")));
+            waiting.countDown();
+            while (!done.get()) {
+                if (gate.isAsked()) {
+                    gate.yieldExclusive();
+                }
+                LockSupport.parkNanos(100_000L);
+            }
+            if (!gate.tryEndWait()) {
+                gate.endWait("原生", 5_000_000_000L, null);
+            }
+            assertTrue(gate.isExclusive());
+            gate.touchForeign("丙");
+            assertTrue(gate.mayAccess("丙"));
+            halfway.set(false);
+            gate.endRegion();
+        });
+        // 丙有時停在通知外掛之前：核心本來允許這時改動它，但甲做到一半時不可以讓它輪到
+        Task owner = start("丙", () -> {
+            gate.beginRegion("丙");
+            touched.countDown();
+            while (!stop.get()) {
+                if (queued) {
+                    gate.enter("排隊三");
+                }
+                gate.safepoint();
+                overlapped.addAndGet(halfway.get() ? 1 : 0);
+                steps.incrementAndGet();
+                if (queued) {
+                    gate.exit();
+                }
+                gate.endRegion();
+                gate.beginRegion("丙");
+            }
+            gate.endRegion();
+        });
+        waiting.await();
+        start("丁", () -> {
+            for (int i = 0; i < 20; i++) {
+                gate.beginRegion("丁");
+                gate.enter("排隊二");
+                gate.exit();
+                gate.endRegion();
+            }
+        }).join();
+        start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("排隊");
+            assertThrows(CrossRegionConflictException.class, () -> gate.touchForeign("丙"));
+            gate.touchForeign("丁");
+            gate.exit();
+            gate.endRegion();
+        }).join();
+        start("戊", () -> {
+            gate.enterExclusive("指令"); // 要求所有人停住的，不可以因為丙停著就等不到
+            gate.exitExclusive();
+        }).join();
+        assertTrue(halfway.get());
+        done.set(true);
+        waiter.join();
+        int before = steps.get();
+        until(() -> steps.get() > before);
+        stop.set(true);
+        owner.join();
+        assertEquals(0, overlapped.get(), "丙在甲做到一半時執行過");
+        assertFree();
+    }
+
+    /**
+     * 甲借了丙，核心在丙做到一半時停下來等，等完卻拿不回獨占。核心還要把剩下的步驟做完，所以到甲的工作單位結束為止，丙不可以自己往下執行，別人也
+     * 不可以存取它。
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 拿不回獨占時做到一半的區域停到工作單位結束(boolean safepoint) throws Exception {
+        gate.midwayLimit = 20_000_000L;
+        CountDownLatch began = new CountDownLatch(1);
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch busy = new CountDownLatch(1);
+        CountDownLatch gaveUp = new CountDownLatch(1);
+        AtomicBoolean halfway = new AtomicBoolean();
+        AtomicBoolean overlapped = new AtomicBoolean();
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicInteger steps = new AtomicInteger();
+        Task owner = start("丙", () -> {
+            gate.beginRegion("丙");
+            began.countDown();
+            while (!stop.get()) {
+                gate.safepoint();
+                overlapped.compareAndSet(false, halfway.get());
+                steps.incrementAndGet();
+            }
+            gate.endRegion();
+        });
+        began.await();
+        Task other = start("丁", () -> {
+            waiting.await();
+            gate.beginRegion("丁");
+            busy.countDown();
+            gaveUp.await(); // 忙很久，一直沒有停住
+            gate.safepoint();
+            gate.endRegion();
+        });
+        start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生");
+            gate.touchForeign("丙");
+            halfway.set(true);
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true, List.of("丙")));
+            waiting.countDown();
+            while (busy.getCount() != 0L) {
+                if (gate.isAsked()) {
+                    gate.yieldExclusive();
+                }
+                LockSupport.parkNanos(100_000L);
+            }
+            assertFalse(gate.tryEndWait());
+            gate.endWait("原生", 5_000_000_000L, (waited, running) -> waited > 20_000_000L);
+            assertFalse(gate.isExclusive());
+            gaveUp.countDown();
+            other.join();
+            LockSupport.parkNanos(20_000_000L);
+            Task thief = start("乙", () -> {
+                gate.beginRegion("乙");
+                gate.enter("排隊");
+                try {
+                    gate.touchForeign(null);
+                    assertFalse(gate.reachesEveryone(), "丙做到一半，不可以當成到處都能讀取");
+                    assertThrows(CrossRegionConflictException.class, () -> gate.touchForeign("丙"));
+                } finally {
+                    gate.exit();
+                    gate.endRegion();
+                }
+            });
+            untilState("乙", "QUEUED");
+            gate.releaseToken();
+            until(() -> gate.tokenThread() == thief.thread());
+            gate.enter("別的監聽者"); // 停在通知外掛之前時，別人可以存取甲，但不可以存取丙
+            gate.exit();
+            thief.join();
+            halfway.set(false);
+            if (safepoint) {
+                gate.safepoint();
+                int before = steps.get();
+                until(() -> steps.get() > before);
+            }
+            gate.endRegion();
+        }).join();
+        int before = steps.get();
+        until(() -> steps.get() > before);
+        stop.set(true);
+        owner.join();
+        assertFalse(overlapped.get(), "丙在甲做到一半時執行過");
+        assertFree();
+    }
+
+    /** 拿不回獨占之後，核心剩下的步驟要用到丙手上的鎖：丙不先往下走的話，兩邊會一直等下去。走過之後甲也要知道。 */
+    @ParameterizedTest
+    @ValueSource(strings = {"停在安全點", "停在通知外掛之前", "權杖已經歸還"})
+    void 拿不回獨占之後卡在停著的區域手上的鎖時讓它先走(String kind) throws Exception {
+        boolean queued = kind.equals("停在通知外掛之前");
+        ReentrantLock lock = new ReentrantLock();
+        CountDownLatch began = new CountDownLatch(1);
+        CountDownLatch kept = new CountDownLatch(1);
+        AtomicBoolean touched = new AtomicBoolean();
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch busy = new CountDownLatch(1);
+        CountDownLatch gaveUp = new CountDownLatch(1);
+        Task owner = start("丙", () -> {
+            gate.beginRegion("丙");
+            lock.lock();
+            began.countDown();
+            if (queued) {
+                kept.await();
+                gate.enter("排隊");
+                gate.exit();
+            } else {
+                while (!touched.get()) {
+                    gate.safepoint();
+                }
+            }
+            lock.unlock();
+            gate.endRegion();
+        });
+        began.await();
+        Task other = start("丁", () -> {
+            waiting.await();
+            gate.beginRegion("丁");
+            busy.countDown();
+            gaveUp.await();
+            gate.endRegion();
+        });
+        start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生");
+            kept.countDown();
+            if (queued) {
+                untilState("丙", "QUEUED");
+            }
+            gate.touchForeign("丙");
+            touched.set(true);
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true, List.of("丙")));
+            waiting.countDown();
+            while (busy.getCount() != 0L) {
+                if (gate.isAsked()) {
+                    gate.yieldExclusive();
+                }
+                LockSupport.parkNanos(100_000L);
+            }
+            assertFalse(gate.tryEndWait());
+            gate.endWait("原生", 5_000_000_000L, (waited, running) -> waited > 20_000_000L);
+            assertFalse(gate.isExclusive());
+            gaveUp.countDown();
+            if (kind.equals("權杖已經歸還")) {
+                gate.releaseToken();
+            }
+            int overtakes = gate.overtakes();
+            long era = gate.era();
+            lock.lock(); // 有期限的等待會自己結束，不算卡住
+            lock.unlock();
+            assertTrue(gate.overtakes() != overtakes, "丙先往下走過，甲要知道先前讀到的可能過期了");
+            assertTrue(gate.era() != era, "甲先前確認過的區域要重新確認");
+            gate.endRegion();
+        }).join();
+        owner.join();
+        other.join();
+        assertFree();
+    }
+
+    /** 甲拿不回獨占，核心還要在丙做事；丙因為手上的鎖先往下走，接著自己也停下來等。它等完時沒有人拿過它的權利，但甲還沒做完，不可以往下走。 */
+    @Test
+    void 先往下走的人等完時別人還停著自己的區域就不可以繼續() throws Exception {
+        ReentrantLock lock = new ReentrantLock();
+        CountDownLatch began = new CountDownLatch(1);
+        AtomicBoolean touched = new AtomicBoolean();
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch busy = new CountDownLatch(1);
+        CountDownLatch gaveUp = new CountDownLatch(1);
+        CountDownLatch acquired = new CountDownLatch(1);
+        CountDownLatch tried = new CountDownLatch(1);
+        AtomicBoolean halfway = new AtomicBoolean();
+        Task owner = start("丙", () -> {
+            gate.beginRegion("丙");
+            lock.lock();
+            began.countDown();
+            while (!touched.get()) {
+                gate.safepoint(); // 停著，直到甲卡在這把鎖上
+            }
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, false));
+            lock.unlock();
+            acquired.await();
+            boolean ended = gate.tryEndWait();
+            tried.countDown();
+            assertFalse(ended, "甲的核心還在這裡做到一半");
+            gate.endWait("原生二", 5_000_000_000L, null);
+            assertFalse(halfway.get());
+            gate.endRegion();
+        });
+        began.await();
+        Task other = start("丁", () -> {
+            waiting.await();
+            gate.beginRegion("丁");
+            busy.countDown();
+            gaveUp.await();
+            gate.endRegion();
+        });
+        start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生");
+            gate.touchForeign("丙");
+            touched.set(true);
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true, List.of("丙")));
+            waiting.countDown();
+            while (busy.getCount() != 0L) {
+                if (gate.isAsked()) {
+                    gate.yieldExclusive();
+                }
+                LockSupport.parkNanos(100_000L);
+            }
+            assertFalse(gate.tryEndWait());
+            gate.endWait("原生", 5_000_000_000L, (waited, running) -> waited > 20_000_000L);
+            assertFalse(gate.isExclusive());
+            gate.releaseToken();
+            lock.lock();
+            halfway.set(true);
+            acquired.countDown();
+            tried.await();
+            LockSupport.parkNanos(20_000_000L);
+            halfway.set(false);
+            lock.unlock();
+            gate.endRegion();
+        }).join();
+        gaveUp.countDown();
+        owner.join();
+        other.join();
+        assertFree();
+    }
+
+    /**
+     * 甲借過丙，接著要存取乙；乙做到一半而停下來等，所以甲先放開大家，讓乙做完。這時丁一直沒有停住，甲放棄了：核心可能還在丙做到一半，丙要停到甲
+     * 的工作單位結束。
+     */
+    @Test
+    void 讓別人做完一步之後拿不回獨占時存取過的區域仍然停著() throws Exception {
+        CountDownLatch began = new CountDownLatch(1);
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        CountDownLatch busy = new CountDownLatch(1);
+        AtomicBoolean halfway = new AtomicBoolean();
+        AtomicBoolean overlapped = new AtomicBoolean();
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicInteger steps = new AtomicInteger();
+        Task owner = start("丙", () -> {
+            gate.beginRegion("丙");
+            began.countDown();
+            while (!stop.get()) {
+                gate.safepoint();
+                overlapped.compareAndSet(false, halfway.get());
+                steps.incrementAndGet();
+            }
+            gate.endRegion();
+        });
+        began.await();
+        Task waiter = start("乙", () -> {
+            gate.beginRegion("乙");
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true));
+            waiting.countDown();
+            busy.await();
+            if (!gate.tryEndWait()) {
+                gate.endWait("原生二", 5_000_000_000L, null);
+            }
+            gate.endRegion();
+        });
+        waiting.await();
+        Task other = start("丁", () -> {
+            gate.beginRegion("丁");
+            while (!halfway.get()) {
+                gate.safepoint();
+            }
+            busy.countDown();
+            done.await();
+            gate.endRegion();
+        });
+        start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生", 200_000_000L);
+            gate.touchForeign("丙");
+            halfway.set(true);
+            assertThrows(CrossRegionConflictException.class, () -> gate.touchForeign("乙"));
+            assertFalse(gate.isExclusive());
+            LockSupport.parkNanos(20_000_000L);
+            halfway.set(false);
+            gate.endRegion();
+        }).join();
+        done.countDown();
+        int before = steps.get();
+        until(() -> steps.get() > before);
+        stop.set(true);
+        owner.join();
+        waiter.join();
+        other.join();
+        assertFalse(overlapped.get(), "丙在甲做到一半時執行過");
+        assertFree();
+    }
+
+    /**
+     * 乙存取過甲，接著卡在甲手上的鎖，只好讓甲先往下走。甲放開鎖之後停下來等；乙的核心還在甲做到一半，也停下來等而放掉獨占。甲等完時沒有失去過任何
+     * 權利，但不可以往下走。
+     */
+    @Test
+    void 等完時別人還停著自己的區域就不可以往下走() throws Exception {
+        ReentrantLock lock = new ReentrantLock();
+        CountDownLatch began = new CountDownLatch(1);
+        CountDownLatch passed = new CountDownLatch(1);
+        CountDownLatch yielded = new CountDownLatch(1);
+        AtomicBoolean halfway = new AtomicBoolean();
+        Task waiter = start("甲", () -> {
+            gate.beginRegion("甲");
+            lock.lock();
+            began.countDown();
+            gate.safepoint(); // 停著等乙，直到乙卡在這把鎖上
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, false));
+            lock.unlock();
+            passed.countDown();
+            yielded.await();
+            assertFalse(gate.tryEndWait(), "乙的核心還在這裡做到一半");
+            gate.endWait("原生", 5_000_000_000L, null);
+            assertFalse(halfway.get());
+            gate.endRegion();
+        });
+        began.await();
+        start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.keepToken("原生二");
+            gate.touchForeign("甲");
+            halfway.set(true);
+            lock.lock();
+            lock.unlock();
+            passed.await();
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true, List.of("甲")));
+            gate.yieldExclusive();
+            yielded.countDown();
+            LockSupport.parkNanos(50_000_000L);
+            if (!gate.tryEndWait()) {
+                gate.endWait("原生二", 5_000_000_000L, null);
+            }
+            assertTrue(gate.isExclusive());
+            halfway.set(false);
+            gate.endRegion();
+        }).join();
+        waiter.join();
+        assertFree();
+    }
+
+    /** 等待之前自己的區域就被存取過，等完又拿不回獨占：之後再取得權杖時，對象仍然可能在別的區域，要接著取得獨占。 */
+    @Test
+    void 等待之前被存取過的紀錄等完還在() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch busy = new CountDownLatch(1);
+        CountDownLatch gaveUp = new CountDownLatch(1);
+        Task toucher = start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("排隊");
+            entered.countDown();
+            untilState("甲", "QUEUED");
+            gate.touchForeign("甲");
+            gate.exit();
+            gate.endRegion();
+        });
+        Task other = start("丁", () -> {
+            waiting.await();
+            gate.beginRegion("丁");
+            busy.countDown();
+            gaveUp.await();
+            gate.endRegion();
+        });
+        start("甲", () -> {
+            gate.beginRegion("甲");
+            entered.await();
+            gate.enter("別的");
+            assertTrue(gate.isExclusive(), "對象可能被乙移走了");
+            gate.exit();
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true));
+            waiting.countDown();
+            until(gate::isAsked);
+            gate.yieldExclusive();
+            busy.await();
+            assertFalse(gate.tryEndWait());
+            gate.endWait("原生", 5_000_000_000L, (waited, running) -> waited > 20_000_000L);
+            assertFalse(gate.isExclusive());
+            gaveUp.countDown();
+            other.join();
+            gate.releaseToken();
+            gate.enter("別的");
+            assertTrue(gate.isExclusive(), "等待之前就被存取過");
+            gate.exit();
+            gate.endRegion();
+        }).join();
+        toucher.join();
+        assertFree();
+    }
+
+    /** 甲拿著權杖卡在乙的鎖上，權杖先轉給了乙。甲醒來之後還不知道，就停下來等：等完要先等乙歸還。 */
+    @Test
+    void 權杖轉走之後才停下來等時要等它歸還() throws Exception {
+        ReentrantLock lock = new ReentrantLock();
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch kept = new CountDownLatch(1);
+        CountDownLatch waited = new CountDownLatch(1);
+        AtomicBoolean left = new AtomicBoolean();
+        Task borrower = start("乙", () -> {
+            gate.beginRegion("乙");
+            lock.lock();
+            locked.countDown();
+            kept.await();
+            gate.enter("排隊"); // 甲卡在鎖上，權杖先轉過來
+            lock.unlock();
+            waited.await();
+            LockSupport.parkNanos(20_000_000L);
+            left.set(true);
+            gate.exit();
+            gate.endRegion();
+        });
+        locked.await();
+        start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生");
+            kept.countDown();
+            lock.lock();
+            lock.unlock();
+            assertFalse(gate.hasToken());
+            assertTrue(gate.beginWait(System.nanoTime(), 1_000_000_000L, true));
+            boolean ended = gate.tryEndWait();
+            waited.countDown();
+            assertFalse(ended, "權杖還在乙手上");
+            gate.endWait("原生", 5_000_000_000L, null);
+            assertTrue(gate.hasToken());
+            assertTrue(left.get());
+            gate.endRegion();
+        }).join();
+        borrower.join();
+        assertFree();
+    }
+
+    /** 沒有任何權利的甲停下來等，期間乙存取過甲：甲先前讀到的都可能改變了，要讓呼叫的一方知道。 */
+    @Test
+    void 等待期間自己的區域被存取過就要重新確認() throws Exception {
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch touched = new CountDownLatch(1);
+        Task waiter = start("甲", () -> {
+            gate.beginRegion("甲");
+            int before = gate.overtakes();
+            long era = gate.era();
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, false));
+            waiting.countDown();
+            touched.await();
+            assertFalse(gate.tryEndWait());
+            gate.endWait("原生", 5_000_000_000L, null);
+            assertEquals(before + 1, gate.overtakes());
+            assertFalse(gate.isUnchanged(era));
+            assertTrue(gate.isExclusive(), "對象可能被移走了");
+            gate.endRegion();
+        });
+        waiting.await();
+        start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("排隊");
+            gate.touchForeign("甲");
+            touched.countDown();
+            gate.exit();
+            gate.endRegion();
+        }).join();
+        waiter.join();
+        assertFree();
+    }
+
+    /**
+     * 甲停住大家時，乙正卡在甲手上的鎖。甲借了丙，放開那把鎖，再要存取乙：乙已經醒來，所以甲先放掉獨占讓它走到可以停的地方，但它一直忙著，甲放棄
+     * 了。核心可能還在丙做到一半，丙要停到甲的工作單位結束。
+     */
+    @Test
+    void 等醒來的人停住而拿不回獨占時存取過的區域仍然停著() throws Exception {
+        ReentrantLock lock = new ReentrantLock();
+        CountDownLatch began = new CountDownLatch(1);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicBoolean halfway = new AtomicBoolean();
+        AtomicBoolean overlapped = new AtomicBoolean();
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicInteger steps = new AtomicInteger();
+        Task owner = start("丙", () -> {
+            gate.beginRegion("丙");
+            began.countDown();
+            while (!stop.get()) {
+                gate.safepoint();
+                overlapped.compareAndSet(false, halfway.get());
+                steps.incrementAndGet();
+            }
+            gate.endRegion();
+        });
+        began.await();
+        Task busy = start("乙", () -> {
+            locked.await();
+            gate.beginRegion("乙");
+            lock.lock();
+            lock.unlock();
+            done.await();
+            gate.endRegion();
+        });
+        start("甲", () -> {
+            gate.beginRegion("甲");
+            lock.lock();
+            locked.countDown();
+            until(lock::hasQueuedThreads);
+            gate.keepToken("原生", 200_000_000L);
+            gate.touchForeign("丙");
+            halfway.set(true);
+            lock.unlock();
+            until(() -> !lock.isLocked() && !lock.hasQueuedThreads());
+            assertThrows(CrossRegionConflictException.class, () -> gate.touchForeign("乙"));
+            assertFalse(gate.isExclusive());
+            LockSupport.parkNanos(20_000_000L);
+            halfway.set(false);
+            gate.endRegion();
+        }).join();
+        done.countDown();
+        int before = steps.get();
+        until(() -> steps.get() > before);
+        stop.set(true);
+        owner.join();
+        busy.join();
+        assertFalse(overlapped.get(), "丙在甲做到一半時執行過");
+        assertFree();
+    }
+
+    /** 拿不回獨占之後，核心已經離開丙；外掛再停下來等丙的工作時要放開它，不可以停到工作單位結束。 */
+    @Test
+    void 拿不回獨占之後再等一次時只停著還在做的區域() throws Exception {
+        CountDownLatch began = new CountDownLatch(1);
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch busy = new CountDownLatch(1);
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicInteger steps = new AtomicInteger();
+        Task owner = start("丙", () -> {
+            gate.beginRegion("丙");
+            began.countDown();
+            while (!stop.get()) {
+                gate.safepoint();
+                steps.incrementAndGet();
+            }
+            gate.endRegion();
+        });
+        began.await();
+        Task other = start("丁", () -> {
+            waiting.await();
+            gate.beginRegion("丁");
+            busy.countDown();
+            while (!stop.get()) {
+                Thread.onSpinWait();
+            }
+            gate.endRegion();
+        });
+        start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生");
+            gate.touchForeign("丙");
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true, List.of("丙")));
+            waiting.countDown();
+            while (busy.getCount() != 0L) {
+                if (gate.isAsked()) {
+                    gate.yieldExclusive();
+                }
+                LockSupport.parkNanos(100_000L);
+            }
+            assertFalse(gate.tryEndWait());
+            gate.endWait("原生", 5_000_000_000L, (waited, running) -> waited > 20_000_000L);
+            assertFalse(gate.isExclusive());
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, false));
+            int before = steps.get();
+            until(() -> steps.get() > before);
+            assertTrue(gate.tryEndWait());
+            gate.endRegion();
+        }).join();
+        stop.set(true);
+        owner.join();
+        other.join();
+        assertFree();
+    }
+
+    /** 關閉伺服器時拿不回獨占，而且甲再也不會結束：丙照樣要等一段寬限時間，但不可以一直停著。 */
+    @Test
+    void 關閉伺服器時停著的區域最後可以結束() throws Exception {
+        CountDownLatch began = new CountDownLatch(1);
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch hang = new CountDownLatch(1);
+        AtomicLong closedAt = new AtomicLong();
+        AtomicLong resumedAt = new AtomicLong();
+        Task owner = start("丙", () -> {
+            gate.beginRegion("丙");
+            began.countDown();
+            while (closedAt.get() == 0L) {
+                gate.safepoint();
+            }
+            gate.safepoint();
+            resumedAt.set(System.nanoTime());
+            gate.endRegion();
+        });
+        began.await();
+        Task waiter = start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生");
+            gate.touchForeign("丙");
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true, List.of("丙")));
+            waiting.countDown();
+            until(gate::isAsked);
+            gate.yieldExclusive();
+            until(() -> closedAt.get() != 0L);
+            if (!gate.tryEndWait()) {
+                gate.endWait("原生", 5_000_000_000L, null);
+            }
+            hang.await();
+            gate.endRegion();
+        });
+        waiting.await();
+        start("丁", () -> {
+            gate.beginRegion("丁");
+            gate.enter("排隊");
+            closedAt.set(System.nanoTime());
+            gate.close();
+            LockSupport.parkNanos(300_000_000L);
+            gate.exit();
+            gate.endRegion();
+        }).join();
+        owner.join();
+        assertTrue(resumedAt.get() - closedAt.get() >= 90_000_000L, "甲還沒做完，丙不可以馬上往下走");
+        hang.countDown();
+        waiter.join();
+    }
+
+    /**
+     * 甲拿著鎖等，核心在丙做到一半。乙存取丁的途中要那把鎖，只能讓甲先往下走：甲要能繼續存取丙，否則核心做不完；乙在丁也做到一半，所以甲不可以
+     * 再存取別的區域。
+     */
+    @Test
+    void 因為鎖而先往下走時仍然可以存取做到一半的區域() throws Exception {
+        ReentrantLock lock = new ReentrantLock();
+        CountDownLatch waiting = new CountDownLatch(1);
+        AtomicBoolean done = new AtomicBoolean();
+        AtomicBoolean released = new AtomicBoolean();
+        Task waiter = start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生");
+            gate.touchForeign("丙");
+            lock.lock();
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true, List.of("丙")));
+            waiting.countDown();
+            while (!done.get()) {
+                if (gate.isAsked()) {
+                    gate.yieldExclusive();
+                }
+                LockSupport.parkNanos(100_000L);
+            }
+            if (!gate.tryEndWait()) {
+                gate.endWait("原生", 5_000_000_000L, null);
+            }
+            try {
+                assertTrue(gate.mayAccess("丙"));
+                assertFalse(gate.mayAccess("丁"));
+                assertThrows(CrossRegionConflictException.class, () -> gate.touchForeign("戊"));
+                gate.touchForeign("丙");
+                assertFalse(released.get());
+            } finally {
+                lock.unlock();
+            }
+            gate.endRegion();
+        });
+        waiting.await();
+        start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("排隊");
+            gate.touchForeign("丁");
+            done.set(true);
+            lock.lock();
+            released.set(true);
+            lock.unlock();
+            gate.exit();
+            gate.endRegion();
+        }).join();
+        waiter.join();
+        assertFree();
+    }
+
+    /** 拿著權杖的乙卡在甲的鎖上時，別人可以先接手，但甲停著的丙不可以：核心還在那裡做到一半。 */
+    @Test
+    void 拿著權杖的人卡在鎖上時停著的區域也不可以先走() throws Exception {
+        ReentrantLock lock = new ReentrantLock();
+        CountDownLatch began = new CountDownLatch(1);
+        CountDownLatch waiting = new CountDownLatch(1);
+        AtomicBoolean go = new AtomicBoolean();
+        AtomicBoolean done = new AtomicBoolean();
+        AtomicBoolean halfway = new AtomicBoolean();
+        AtomicBoolean overlapped = new AtomicBoolean();
+        Task owner = start("丙", () -> {
+            gate.beginRegion("丙");
+            began.countDown();
+            while (!go.get()) {
+                gate.safepoint();
+                LockSupport.parkNanos(100_000L);
+            }
+            gate.enter("排隊三");
+            overlapped.set(halfway.get());
+            gate.exit();
+            gate.endRegion();
+        });
+        began.await();
+        Task waiter = start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生");
+            gate.touchForeign("丙");
+            halfway.set(true);
+            lock.lock();
+            try {
+                assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true, List.of("丙")));
+                waiting.countDown();
+                while (!done.get()) {
+                    if (gate.isAsked()) {
+                        gate.yieldExclusive();
+                    }
+                    LockSupport.parkNanos(100_000L);
+                }
+                if (!gate.tryEndWait()) {
+                    gate.endWait("原生", 5_000_000_000L, null);
+                }
+                halfway.set(false);
+            } finally {
+                lock.unlock();
+            }
+            gate.endRegion();
+        });
+        waiting.await();
+        go.set(true);
+        CountDownLatch holds = new CountDownLatch(1);
+        Task holder = start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("排隊");
+            holds.countDown();
+            lock.lock();
+            lock.unlock();
+            gate.exit();
+            gate.endRegion();
+        });
+        holds.await();
+        Thread.sleep(300L); // 比查鎖的間隔久很多
+        assertFalse(overlapped.get());
+        done.set(true);
+        waiter.join();
+        holder.join();
+        owner.join();
+        assertFalse(overlapped.get());
+        assertFree();
+    }
+
+    /** 甲停著丙，丙拿著鎖在排隊；拿走權利的乙卡在那把鎖上。丙不可以先走，所以等完的甲要能先拿回權利做完，否則三個人互相等待。 */
+    @Test
+    void 拿走權利的人卡在停著的區域的鎖上時等完的人先繼續() throws Exception {
+        ReentrantLock lock = new ReentrantLock();
+        CountDownLatch token = new CountDownLatch(1);
+        CountDownLatch waiting = new CountDownLatch(1);
+        AtomicBoolean done = new AtomicBoolean();
+        AtomicBoolean halfway = new AtomicBoolean();
+        AtomicBoolean overlapped = new AtomicBoolean();
+        CountDownLatch began = new CountDownLatch(1);
+        Task owner = start("丙", () -> {
+            gate.beginRegion("丙");
+            began.countDown();
+            token.await();
+            lock.lock();
+            try {
+                gate.enter("排隊三");
+                overlapped.set(halfway.get());
+                gate.exit();
+            } finally {
+                lock.unlock();
+            }
+            gate.endRegion();
+        });
+        began.await();
+        Task waiter = start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生");
+            token.countDown();
+            gate.touchForeign("丙");
+            halfway.set(true);
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true, List.of("丙")));
+            waiting.countDown();
+            while (!done.get()) {
+                if (gate.isAsked()) {
+                    gate.yieldExclusive();
+                }
+                LockSupport.parkNanos(100_000L);
+            }
+            if (!gate.tryEndWait()) {
+                gate.endWait("原生", 0L, null);
+            }
+            assertTrue(gate.mayAccess("丙"));
+            halfway.set(false);
+            gate.endRegion();
+        });
+        waiting.await();
+        Task holder = start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("排隊");
+            gate.touchForeign("丁");
+            done.set(true);
+            lock.lock();
+            lock.unlock();
+            gate.exit();
+            gate.endRegion();
+        });
+        waiter.join();
+        holder.join();
+        owner.join();
+        assertFalse(overlapped.get());
+        assertFree();
+    }
+
+    /**
+     * 甲的核心做到一半，等完要拿回獨占。這時丁卡在乙的鎖上，甲只好先把權杖交給乙，讓它放掉鎖。乙拿到權杖之後，一樣不可以存取甲的區域。
+     */
+    @Test
+    void 拿回獨占的途中先讓別人走時自己的區域仍然不可以存取() throws Exception {
+        ReentrantLock lock = new ReentrantLock();
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch lent = new CountDownLatch(1);
+        CountDownLatch locked = new CountDownLatch(1);
+        AtomicBoolean done = new AtomicBoolean();
+        AtomicBoolean leave = new AtomicBoolean();
+        Task waiter = start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生");
+            gate.touchForeign("丙");
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true));
+            waiting.countDown();
+            while (!done.get()) {
+                if (gate.isAsked()) {
+                    gate.yieldExclusive();
+                }
+                LockSupport.parkNanos(100_000L);
+            }
+            if (!gate.tryEndWait()) {
+                gate.endWait("原生", 0L, null);
+            }
+            assertTrue(gate.isExclusive());
+            gate.endRegion();
+        });
+        waiting.await();
+        Task borrower = start("戊", () -> {
+            gate.beginRegion("戊");
+            gate.enter("排隊");
+            lent.countDown();
+            until(leave::get);
+            gate.exit();
+            gate.endRegion();
+        });
+        lent.await();
+        AtomicBoolean refused = new AtomicBoolean();
+        Task owner = start("乙", () -> {
+            gate.beginRegion("乙");
+            lock.lock();
+            locked.countDown();
+            try {
+                gate.enter("排隊二");
+                refused.set(assertThrows(CrossRegionConflictException.class, () -> gate.touchForeign("甲")) != null);
+                gate.exit();
+            } finally {
+                lock.unlock();
+            }
+            gate.endRegion();
+        });
+        locked.await();
+        Task stuck = start("丁", () -> {
+            gate.beginRegion("丁");
+            lock.lock();
+            lock.unlock();
+            gate.endRegion();
+        });
+        untilState("乙", "QUEUED");
+        until(() -> lock.getQueueLength() == 1);
+        done.set(true);
+        untilState("甲", "RETURNING");
+        leave.set(true);
+        owner.join();
+        stuck.join();
+        borrower.join();
+        waiter.join();
+        assertTrue(refused.get());
+        assertFree();
+    }
+
+    /** 乙存取丁的途中卡在甲的鎖上，獨占先借給甲。甲之後停下來等時不可以放掉它：乙在丁做到一半，醒來時還要用。 */
+    @Test
+    void 因為鎖而借來的獨占停下來等時也不放掉() throws Exception {
+        ReentrantLock lock = new ReentrantLock();
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch waiting = new CountDownLatch(1);
+        AtomicBoolean asked = new AtomicBoolean();
+        AtomicBoolean kept = new AtomicBoolean();
+        Task borrower = start("甲", () -> {
+            gate.beginRegion("甲");
+            lock.lock();
+            try {
+                locked.countDown();
+                entered.await();
+                gate.keepToken("原生"); // 乙卡在鎖上之後，才借走它的權利
+                assertTrue(gate.isExclusive());
+            } finally {
+                lock.unlock();
+            }
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, false));
+            waiting.countDown();
+            for (int i = 0; i < 200; i++) {
+                if (gate.isAsked()) {
+                    asked.set(true);
+                    gate.yieldExclusive();
+                }
+                LockSupport.parkNanos(1_000_000L);
+            }
+            if (!gate.tryEndWait()) {
+                gate.endWait("原生", 0L, null);
+            }
+            gate.endRegion();
+        });
+        locked.await();
+        Task lender = start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("排隊");
+            entered.countDown();
+            untilState("甲", "QUEUED");
+            gate.touchForeign("丁");
+            lock.lock();
+            lock.unlock();
+            gate.checkOwned();
+            kept.set(gate.mayAccess("丁"));
+            gate.exit();
+            gate.endRegion();
+        });
+        Task other = start("戊", () -> {
+            waiting.await();
+            gate.beginRegion("戊");
+            gate.endRegion();
+        });
+        borrower.join();
+        lender.join();
+        other.join();
+        assertFalse(asked.get());
+        assertTrue(kept.get());
+        assertFree();
+    }
+
+    /** 有人停在做到一半的地方時，不可以把全部區域一次當成可以存取；停下來等但沒有做到一半的不算。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 在借來的區域做到一半的人算還沒做完(boolean abroad) throws Exception {
+        CountDownLatch waiting = new CountDownLatch(1);
+        AtomicBoolean done = new AtomicBoolean();
+        Task waiter = start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生");
+            gate.touchForeign("丙");
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, false, abroad ? List.of("丙") : List.of()));
+            waiting.countDown();
+            while (!done.get()) {
+                if (gate.isAsked()) {
+                    gate.yieldExclusive();
+                }
+                LockSupport.parkNanos(100_000L);
+            }
+            if (!gate.tryEndWait()) {
+                gate.endWait("原生", 5_000_000_000L, null);
+            }
+            gate.endRegion();
+        });
+        waiting.await();
+        start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("排隊");
+            gate.touchForeign("丁");
+            assertTrue(gate.isExclusive());
+            assertEquals(abroad, unfinished() != null);
+            assertEquals(!abroad, gate.reachesEveryone(), "有人在借來的區域做到一半時，不可以一次確認整個伺服器");
+            gate.exit();
+            gate.endRegion();
+        }).join();
+        done.set(true);
+        waiter.join();
+        assertFree();
+    }
+
+    private Object unfinished() throws Exception {
+        Field slots = PluginGate.class.getDeclaredField("slots");
+        slots.setAccessible(true);
+        Object me = ((ThreadLocal<?>) slots.get(gate)).get();
+        Method unfinished = PluginGate.class.getDeclaredMethod("unfinished", me.getClass());
+        unfinished.setAccessible(true);
+        return unfinished.invoke(gate, me);
+    }
+
+    /** 甲在丙做到一半時停下來等，丙正好也要求所有人停住：丙輪不到，但不可以讓其他區域一直等它。 */
+    @Test
+    void 繼續停著的區域在要求獨占時不擋住別人() throws Exception {
+        CountDownLatch waiting = new CountDownLatch(1);
+        AtomicBoolean done = new AtomicBoolean();
+        AtomicBoolean halfway = new AtomicBoolean();
+        AtomicBoolean entered = new AtomicBoolean();
+        Task waiter = start("甲", () -> {
+            gate.beginRegion("甲");
+            gate.keepToken("原生");
+            gate.touchForeign("丙");
+            halfway.set(true);
+            assertTrue(gate.beginWait(System.nanoTime() - 1_000_000_000L, 0L, true, List.of("丙")));
+            waiting.countDown();
+            while (!done.get()) {
+                if (gate.isAsked()) {
+                    gate.yieldExclusive();
+                }
+                LockSupport.parkNanos(100_000L);
+            }
+            if (!gate.tryEndWait()) {
+                gate.endWait("原生", 5_000_000_000L, null);
+            }
+            halfway.set(false);
+            gate.endRegion();
+        });
+        waiting.await();
+        CountDownLatch began = new CountDownLatch(1);
+        Task owner = start("丙", () -> {
+            began.countDown();
+            gate.beginRegion("丙");
+            gate.enterExclusive("排隊三");
+            entered.set(true);
+            assertFalse(halfway.get());
+            gate.exitExclusive();
+            gate.endRegion();
+        });
+        began.await();
+        start("丁", () -> {
+            for (int i = 0; i < 20; i++) {
+                gate.beginRegion("丁");
+                gate.enter("排隊二");
+                gate.exit();
+                gate.safepoint();
+                gate.endRegion();
+            }
+        }).join();
+        assertFalse(entered.get());
+        done.set(true);
+        waiter.join();
+        owner.join();
+        assertTrue(entered.get());
+        assertFree();
+    }
+
+    /** 甲在事件裡等丁的工作；乙要存取甲的時候，不可以把丁也停住。{@code reserve} 代表同時還有人在等大家停住。 */
+    private void othersKeepRunning(boolean reserve) throws Exception {
+        gate.midwayLimit = 20_000_000_000L;
+        CountDownLatch done = new CountDownLatch(1);
+        CountDownLatch touching = new CountDownLatch(1);
+        AtomicBoolean finished = new AtomicBoolean();
+        Task waiter = waiting(true, done, finished);
+        untilState("甲", "AWAITING");
+        AtomicBoolean stop = new AtomicBoolean();
+        Task third = start("丁", () -> {
+            gate.beginRegion("丁");
+            touching.await();
+            for (int i = 0; i < 100; i++) { // 每個 tick 都經過可以停住的地方
+                gate.safepoint();
+                LockSupport.parkNanos(500_000L);
+            }
+            done.countDown();
+            gate.endRegion();
+        });
+        Task other = start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enter("排隊");
+            touching.countDown();
+            assertTrue(gate.touchForeign("甲"), "別人前進過，要告訴呼叫者");
+            assertTrue(finished.get());
+            assertTrue(gate.mayAccess("甲"));
+            gate.exit();
+            gate.endRegion();
+        });
+        Task reserving = reserve ? start("戊", () -> {
+            touching.await();
+            gate.enterExclusive("排隊二");
+            stop.set(true);
+            gate.exitExclusive();
+        }) : null;
+        third.join();
+        waiter.join();
+        other.join();
+        if (reserve) {
+            reserving.join();
+            assertTrue(stop.get());
+        }
+        assertFree();
+    }
+
+    @Test
+    void 核心做到一半而等的是第三個區域時沒有例外() throws Exception {
+        othersKeepRunning(false);
+    }
+
+    @Test
+    void 等它做完的期間預先要求獨占的人也不停住大家() throws Exception {
+        for (int i = 0; i < 10; i++) {
+            othersKeepRunning(true);
+        }
+    }
+
+    @Test
+    void 核心做到一半而且一直沒有做完時丟出例外() throws Exception {
+        CountDownLatch done = new CountDownLatch(1); // 要由乙來做，所以等不到
+        Task waiter = waiting(true, done, new AtomicBoolean());
+        untilState("甲", "AWAITING");
+        start("乙", () -> {
+            gate.beginRegion("乙");
+            gate.enterExclusive("排隊"); // 停住大家不必等它，只有存取它的區域要等
+            long start = System.nanoTime();
+            assertThrows(CrossRegionConflictException.class, () -> gate.touchForeign("甲"));
+            long millis = (System.nanoTime() - start) / 1_000_000L;
+            assertTrue(millis >= 2_900L && millis < 5_000L, "等了 " + millis + " 毫秒");
+            assertTrue(gate.isExclusive(), "丟出例外之後權利不變");
+            assertFalse(gate.mayAccess("甲"));
+            gate.touchForeign("丙");
+            gate.exitExclusive();
+            gate.endRegion();
+        }).join();
+        done.countDown();
+        waiter.join();
         assertFree();
     }
 

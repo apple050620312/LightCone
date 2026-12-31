@@ -1,5 +1,8 @@
 package lightcone.plugin;
 
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -21,6 +24,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.EventLoop;
 import io.papermc.paper.plugin.provider.classloader.ConfiguredPluginClassLoader;
 import io.papermc.paper.threadedregions.RegionizedData;
+import io.papermc.paper.threadedregions.RegionizedServer;
 import io.papermc.paper.threadedregions.RegionizedWorldData;
 import io.papermc.paper.threadedregions.ThreadedRegionizer;
 import io.papermc.paper.threadedregions.ThreadedRegionizer.ThreadedRegion;
@@ -38,7 +42,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import net.minecraft.SharedConstants;
@@ -65,6 +72,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.api.io.TempDir;
 import sun.misc.Unsafe;
 
@@ -145,9 +154,11 @@ class NativeMoveTest {
     void start() throws Exception {
         this.configure(true);
         active(true);
+        PluginWaits.newPatience = () -> StopPatience.toResume(java.util.Map.of("app", "別的外掛")); // 測試裡沒有外掛清單
         this.world = (ServerLevel)unsafe.allocateInstance(ServerLevel.class);
         this.regions = new ThreadedRegionizer<>(8, 0.0, 1, 1, 1, 1, this.world, new Callbacks());
         put(this.world, ServerLevel.class, "regioniser", this.regions);
+        put(this.world, ServerLevel.class, "lightcone$state", new lightcone.world.WorldState());
         put(this.world, Level.class, "dimension", ResourceKey.create(Registries.DIMENSION, Identifier.withDefaultNamespace("test")));
         put(this.world, Level.class, "worldRegionData", new RegionizedData<>(null, region -> this.data(this.isHome(region)), new Keep()));
         this.regions.addChunk(0, 0);
@@ -181,6 +192,7 @@ class NativeMoveTest {
         reported.setAccessible(true);
         ((Set<?>)reported.get(null)).clear();
         LightConeConfig.load(this.dir.resolve("defaults.yml"));
+        PluginWaits.newPatience = StopPatience::toResume;
     }
 
     /** 實體登記在這個區域。 */
@@ -320,11 +332,11 @@ class NativeMoveTest {
     void 做完之後恢復原本的狀態而且例外的種類一致() throws Exception {
         this.inRegion(0, () -> {
             final PluginContext context = PluginContext.current();
-            context.suspended = true;
+            context.mode = PluginContext.SUSPENDED;
             assertTrue(NativeAccess.perform(PluginContext::inPluginCode));
-            assertTrue(context.suspended);
+            assertTrue(context.isSuspended());
             assertEquals(0, context.depth);
-            context.suspended = false;
+            context.mode = 0;
             assertThrows(NotOwnedException.class, () -> NativeAccess.perform(() -> {
                 throw new CrossRegionConflictException("Mover", "等不到");
             }));
@@ -587,6 +599,247 @@ class NativeMoveTest {
         assertEquals(BlockPos.containing(HERE), this.entity.blockPosition());
     }
 
+    /** 從別的區域拿走物品、停下來等、再放回去：放回時收到例外的話，物品就不見了。等的期間那個區域可能和別的區域合併。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 停下來等之後仍然可以存取先前借過的區域(final boolean merge) throws Exception {
+        final UnaryOperator<Object> plugin = plugin();
+        final int near = FAR + 24;
+        for (int x = near; x < near + 12; ++x) {
+            this.regions.addChunk(x, 0);
+        }
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> far = this.regions.getRegionAtUnsynchronised(FAR, 0);
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> next = this.regions.getRegionAtUnsynchronised(near, 0);
+        assertNotSame(far, next);
+        // 合併時留下哪一個不固定，所以兩個都要借
+        final Supplier<Object> both = () -> NativeAccess.claim(this.world, FAR, 0) && NativeAccess.claim(this.world, near, 0);
+        this.inRegion(0, () -> {
+            assertEquals(true, plugin.apply(both));
+            assertTrue(PluginCalls.GATE.isExclusive());
+            final CompletableFuture<Object> future = new CompletableFuture<>();
+            final TickThread other = new TickThread(() -> {
+                RegionAccess.beginRegion(null, "別人");
+                PluginCalls.GATE.enter("別人");
+                if (merge) {
+                    for (int x = FAR + 1; x < near; ++x) {
+                        this.regions.addChunk(x, 0);
+                    }
+                }
+                PluginCalls.GATE.exit();
+                RegionAccess.releaseBorrowed();
+                RegionAccess.endRegion();
+                future.complete("好");
+            }, "別人");
+            other.start();
+            assertEquals("好", plugin.apply((Supplier<Object>)() -> PluginWaits.join(future)));
+            other.join();
+            assertEquals(merge, this.regions.getRegionAtUnsynchronised(FAR, 0) == this.regions.getRegionAtUnsynchronised(near, 0));
+            assertTrue(PluginCalls.GATE.isExclusive());
+            assertEquals(true, plugin.apply(both));
+            assertTrue(TickThread.isTickThreadFor(this.world, near, 0));
+        });
+        assertEquals(ThreadedRegionizer.Borrow.TAKEN, this.regions.lightcone$tryBorrow(this.regions.getRegionAtUnsynchronised(FAR, 0)), "用完要還回去");
+    }
+
+    /**
+     * 外掛借了別的區域、存取時核心又在那裡觸發事件，事件裡的外掛停下來等：那個區域做到一半，不可以讓它自己執行，也不可以讓別人存取。已經做完、
+     * 只是自己停下來等的話照常放開，它等的可能就是那個區域的工作；事件開始之後監聽者自己借的也一樣。
+     *
+     * <p>核心可以同時處理好幾個區域而不換目前區域，例如爆炸波及邊界另一側的實體，所以不能只看目前區域。
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"沒有事件", "監聽者自己借", "目前區域", "不是目前區域"})
+    void 核心在借來的區域做到一半時不放開那個區域(final String kind) throws Exception {
+        final boolean nested = kind.endsWith("目前區域");
+        final boolean switched = !kind.equals("不是目前區域");
+        final UnaryOperator<Object> plugin = plugin();
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> far = this.regions.getRegionAtUnsynchronised(FAR, 0);
+        final long limit = PluginCalls.GATE.midwayLimit;
+        PluginCalls.GATE.midwayLimit = 20_000_000L;
+        final boolean[] reached = new boolean[1];
+        final ThreadedRegionizer.Borrow[] borrow = new ThreadedRegionizer.Borrow[1];
+        try {
+            this.inRegion(0, () -> {
+                final PluginContext context = PluginContext.current();
+                final ThreadedRegion<TickRegionData, TickRegionSectionData> home = TickRegionScheduler.getCurrentRegion();
+                PluginCalls.Scope scope = null;
+                if (kind.equals("監聽者自己借")) {
+                    PluginCalls.GATE.keepToken("Mover", 5_000_000_000L); // 事件開始之前已經取得權利
+                    context.lent = true;
+                    scope = PluginCalls.held();
+                    assertNotNull(scope);
+                }
+                assertEquals(true, plugin.apply((Supplier<Object>)() -> NativeAccess.claim(this.world, FAR, 0)));
+                assertSame(far, TickRegionScheduler.getCurrentRegion());
+                if (!switched) {
+                    TickRegionScheduler.lightcone$switchRegion(home, null);
+                }
+                final CompletableFuture<Object> future = new CompletableFuture<>();
+                final TickThread other = new TickThread(() -> {
+                    RegionAccess.beginRegion(null, "別人");
+                    PluginCalls.GATE.enter("別人");
+                    try {
+                        PluginCalls.GATE.touchForeign(far);
+                        reached[0] = true;
+                    } catch (final CrossRegionConflictException expected) {
+                        reached[0] = false;
+                    }
+                    borrow[0] = this.regions.lightcone$tryBorrow(far);
+                    if (borrow[0] == ThreadedRegionizer.Borrow.TAKEN) {
+                        this.regions.lightcone$releaseBorrowed(far);
+                    }
+                    PluginCalls.GATE.exit();
+                    RegionAccess.releaseBorrowed();
+                    RegionAccess.endRegion();
+                    future.complete("好");
+                }, "別人");
+                other.start();
+                if (nested) {
+                    scope = PluginCalls.held();
+                }
+                assertEquals(nested ? java.util.Set.of(far) : java.util.Set.of(), java.util.Set.copyOf(PluginCalls.halfway(context)));
+                assertEquals("好", plugin.apply((Supplier<Object>)() -> PluginWaits.join(future)));
+                assertSame(switched ? far : home, TickRegionScheduler.getCurrentRegion());
+                PluginCalls.exit(scope);
+                assertEquals(java.util.Set.of(), java.util.Set.copyOf(PluginCalls.halfway(context)));
+                other.join();
+                assertTrue(PluginCalls.GATE.isExclusive());
+                assertTrue(PluginCalls.GATE.mayAccess(far), "核心剩下的步驟還要存取那裡");
+            });
+        } finally {
+            PluginCalls.GATE.midwayLimit = limit;
+        }
+        assertEquals(!nested, reached[0]);
+        assertEquals(nested ? ThreadedRegionizer.Borrow.ALREADY_TICKING : ThreadedRegionizer.Borrow.TAKEN, borrow[0]);
+        assertEquals(ThreadedRegionizer.Borrow.TAKEN, this.regions.lightcone$tryBorrow(far), "用完要還回去");
+    }
+
+    /** 核心同時在兩個借來的區域做到一半，例如爆炸波及兩邊的實體：兩個都要停著，不可以只停住最早借的那個。 */
+    @Test
+    void 核心在好幾個借來的區域做到一半時都不放開() throws Exception {
+        final UnaryOperator<Object> plugin = plugin();
+        final int near = FAR + 24;
+        for (int x = near; x < near + 12; ++x) {
+            this.regions.addChunk(x, 0);
+        }
+        final List<ThreadedRegion<TickRegionData, TickRegionSectionData>> both = List.of(
+            this.regions.getRegionAtUnsynchronised(FAR, 0), this.regions.getRegionAtUnsynchronised(near, 0));
+        assertNotSame(both.getFirst(), both.getLast());
+        final long limit = PluginCalls.GATE.midwayLimit;
+        PluginCalls.GATE.midwayLimit = 20_000_000L;
+        final List<Object> reached = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try {
+            this.inRegion(0, () -> {
+                assertEquals(true, plugin.apply((Supplier<Object>)() -> NativeAccess.claim(this.world, FAR, 0) && NativeAccess.claim(this.world, near, 0)));
+                final PluginCalls.Scope scope = PluginCalls.held();
+                final CompletableFuture<Object> future = new CompletableFuture<>();
+                final TickThread other = new TickThread(() -> {
+                    RegionAccess.beginRegion(null, "別人");
+                    PluginCalls.GATE.enter("別人");
+                    for (final ThreadedRegion<TickRegionData, TickRegionSectionData> region : both) {
+                        try {
+                            PluginCalls.GATE.touchForeign(region);
+                            reached.add("第 " + (both.indexOf(region) + 1) + " 個可以存取");
+                        } catch (final CrossRegionConflictException expected) {
+                            // 停著，核心還在那裡做到一半
+                        }
+                        if (this.regions.lightcone$tryBorrow(region) == ThreadedRegionizer.Borrow.TAKEN) {
+                            this.regions.lightcone$releaseBorrowed(region);
+                            reached.add("第 " + (both.indexOf(region) + 1) + " 個解除了標記");
+                        }
+                    }
+                    PluginCalls.GATE.exit();
+                    RegionAccess.releaseBorrowed();
+                    RegionAccess.endRegion();
+                    future.complete("好");
+                }, "別人");
+                other.start();
+                assertEquals("好", plugin.apply((Supplier<Object>)() -> PluginWaits.join(future)));
+                PluginCalls.exit(scope);
+                other.join();
+            });
+        } finally {
+            PluginCalls.GATE.midwayLimit = limit;
+        }
+        assertEquals(List.of(), reached);
+    }
+
+    /** 正要放開借來的區域時丟出例外：獨占還在手上，已經解除標記的區域要標回來，不然它會在核心以為停著的時候執行或合併。 */
+    @Test
+    void 放開借來的區域途中丟出例外時要恢復標記() throws Exception {
+        final UnaryOperator<Object> plugin = plugin();
+        final int near = FAR + 24;
+        for (int x = near; x < near + 12; ++x) {
+            this.regions.addChunk(x, 0);
+        }
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> far = this.regions.getRegionAtUnsynchronised(FAR, 0);
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> next = this.regions.getRegionAtUnsynchronised(near, 0);
+        this.inRegion(0, () -> {
+            final PluginContext context = PluginContext.current();
+            assertEquals(true, plugin.apply((Supplier<Object>)() -> NativeAccess.claim(this.world, FAR, 0) && NativeAccess.claim(this.world, near, 0)));
+            assertEquals(java.util.List.of(far, next), context.borrowed);
+            this.regions.lightcone$releaseBorrowed(far); // 之後再放開一次就會丟出例外
+            final CompletableFuture<Object> future = new CompletableFuture<>();
+            final TickThread other = new TickThread(() -> {
+                RegionAccess.beginRegion(null, "別人");
+                PluginCalls.GATE.enter("別人");
+                PluginCalls.GATE.exit();
+                RegionAccess.releaseBorrowed();
+                RegionAccess.endRegion();
+            }, "別人");
+            other.start();
+            assertThrows(IllegalStateException.class, () -> plugin.apply((Supplier<Object>)() -> PluginWaits.join(future)));
+            assertTrue(PluginCalls.GATE.isExclusive());
+            assertEquals(java.util.Set.of(far, next), java.util.Set.copyOf(context.borrowed));
+            assertEquals(ThreadedRegionizer.Borrow.ALREADY_TICKING, this.regions.lightcone$tryBorrow(next));
+            assertEquals(ThreadedRegionizer.Borrow.ALREADY_TICKING, this.regions.lightcone$tryBorrow(far));
+            assertSame(next, TickRegionScheduler.getCurrentRegion());
+            assertEquals(java.util.List.of(), context.paused);
+        });
+        assertEquals(ThreadedRegionizer.Borrow.TAKEN, this.regions.lightcone$tryBorrow(next), "用完要還回去");
+    }
+
+    /**
+     * 確認過實體所在的區域之後，結果用編號記在實體上。停下來等的期間讓別人先走過的話，實體可能已經不在那裡，舊的編號不可以再用。
+     */
+    @Test
+    void 停下來等而讓別人先走之後要重新確認實體() throws Exception {
+        final UnaryOperator<Object> plugin = plugin();
+        this.place(FAR);
+        this.inRegion(0, () -> {
+            final PluginContext context = PluginContext.current();
+            assertEquals(true, plugin.apply((Supplier<Object>)() -> NativeAccess.claim(this.world, FAR, 0)));
+            assertTrue(PluginReads.isHeld(this.entity));
+            final long before = context.ticket;
+            assertEquals(before, this.entity.lightcone$held);
+            final CompletableFuture<Object> future = new CompletableFuture<>();
+            final TickThread other = new TickThread(() -> {
+                RegionAccess.beginRegion(null, "別人");
+                PluginCalls.GATE.enter("別人");
+                PluginCalls.GATE.exit();
+                RegionAccess.releaseBorrowed();
+                RegionAccess.endRegion();
+                future.complete("好");
+            }, "別人");
+            other.start();
+            assertEquals("好", plugin.apply((Supplier<Object>)() -> PluginWaits.join(future)));
+            other.join();
+            assertTrue(PluginCalls.GATE.isExclusive());
+            assertFalse(PluginReads.isHeld(this.entity), "拿回獨占之後，也不可以沿用等待之前的結果");
+            assertEquals(true, plugin.apply((Supplier<Object>)() -> NativeAccess.claim(this.world, FAR, 0)));
+            assertNotEquals(before, context.ticket);
+            assertTrue(PluginReads.isHeld(this.entity));
+            assertEquals(context.ticket, this.entity.lightcone$held);
+        });
+    }
+
+    private void place(final int chunkX) throws Exception {
+        final Vec3 position = new Vec3(chunkX * 16 + 8.0, HERE.y(), 8.0);
+        put(this.entity, Entity.class, "position", position);
+        put(this.entity, Entity.class, "blockPosition", BlockPos.containing(position));
+        put(this.entity, Entity.class, "chunkPosition", new ChunkPos(chunkX, 0));
+    }
+
     private static final class Keep implements RegionizedData.RegioniserCallback<RegionizedWorldData> {
         @Override public void merge(final RegionizedWorldData from, final RegionizedWorldData into, final long fromTickOffset) {}
         @Override public void split(final RegionizedWorldData from, final int chunkToRegionShift, final Long2ReferenceOpenHashMap<RegionizedWorldData> regionToData, final ReferenceOpenHashSet<RegionizedWorldData> dataSet) {}
@@ -610,5 +863,44 @@ class NativeMoveTest {
         @Override public void onRegionInactive(final ThreadedRegion<TickRegionData, TickRegionSectionData> region) {}
         @Override public void preMerge(final ThreadedRegion<TickRegionData, TickRegionSectionData> from, final ThreadedRegion<TickRegionData, TickRegionSectionData> into) {}
         @Override public void preSplit(final ThreadedRegion<TickRegionData, TickRegionSectionData> from, final List<ThreadedRegion<TickRegionData, TickRegionSectionData>> into) {}
+    }
+
+    /** 核心通知外掛時，外掛等先前存取過的區域或全域的工作：它們停著，所以等不到。訊息要說是哪個外掛、在等什麼。 */
+    @ParameterizedTest
+    @ValueSource(strings = {"區域", "全域"})
+    void 等先前存取過的地方時會放棄並說明是誰(final String kind) throws Exception {
+        final boolean global = kind.equals("全域");
+        final UnaryOperator<Object> plugin = plugin();
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> far = this.regions.getRegionAtUnsynchronised(FAR, 0);
+        final Object handle = RegionizedServer.getGlobalTickData();
+        final CompletableFuture<Object> future = new CompletableFuture<>();
+        final CompletableFuture<Boolean> early = new CompletableFuture<>();
+        final AtomicBoolean ended = new AtomicBoolean();
+        final long limit = PluginWaits.endlessNanos;
+        PluginWaits.endlessNanos = 300_000_000L;
+        try {
+            this.inRegion(0, () -> {
+                assertEquals(true, plugin.apply((Supplier<Object>)() -> global ? NativeAccess.claimAll() : NativeAccess.claim(this.world, FAR, 0)));
+                new TickThread(() -> {
+                    RegionAccess.beginRegion(global ? null : far, handle);
+                    early.complete(!ended.get());
+                    future.complete("好");
+                    RegionAccess.endRegion();
+                }, "別人").start();
+                final PluginCalls.Scope scope = PluginCalls.held();
+                final String message = assertThrows(NotOwnedException.class,
+                    () -> plugin.apply((Supplier<Object>)() -> PluginWaits.join(future))).getMessage();
+                assertTrue(message.startsWith("外掛 Mover 停下來等 java.util.concurrent.CompletableFuture（join，"), message);
+                assertEquals(global, message.contains("全域 tick"), message);
+                assertFalse(future.isDone());
+                assertTrue(PluginCalls.GATE.mayAccess(global ? handle : far), "放棄之後還可以把東西放回去");
+                PluginCalls.exit(scope);
+                ended.set(true);
+            });
+        } finally {
+            PluginWaits.endlessNanos = limit;
+        }
+        assertFalse(early.get(10L, TimeUnit.SECONDS), "還停著的時候就開始執行了");
+        assertEquals("好", future.get(10L, TimeUnit.SECONDS));
     }
 }

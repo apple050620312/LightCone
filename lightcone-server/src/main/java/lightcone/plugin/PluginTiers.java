@@ -89,8 +89,13 @@ public final class PluginTiers {
             LOGGER.info("外掛 {} 標示支援區域執行緒，但直接執行時{}，所以改成排隊執行，和在 Paper 上一樣。想照它的標示直接執行，"
                 + "可以在 config/lightcone.yml 的 plugins.native 加入 \"{}\" 後重新啟動", meta.getName(), missing, meta.getName());
         }
+        final boolean first = !hasQueued() && !meta.getName().equals(ExclusiveCommands.OWNER);
         commandsOnly = meta.getName().equals(ExclusiveCommands.OWNER) && (commandsOnly || !active);
         active = true;
+        if (first && sealed && config.yieldWhileWaiting()) {
+            LOGGER.info("啟動時沒有排隊執行的外掛，所以先載入的標示支援區域執行緒的外掛，在區域執行緒上停下來等別的區域時不會讓別人先走。"
+                + "和外掛 {} 同時使用時可能互相等待，重新啟動伺服器之後就會", meta.getName());
+        }
         return true;
     }
 

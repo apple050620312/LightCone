@@ -63,6 +63,11 @@ public final class RegionAccess {
         context.inUnit = true;
         context.missedGoals = false;
         context.midwayWait = NativeAccess.MIDWAY_WAIT_NANOS;
+        context.waited = false;
+        context.gaveWay = false;
+        context.homeClosed = false;
+        context.visited = 0;
+        context.mode = 0;
         context.events = 0; // 最外面那一層也可能因為堆疊用完而沒有設回來
         return true;
     }
@@ -136,6 +141,8 @@ public final class RegionAccess {
         context.gaveUp = false;
         context.gaveUpAt = null;
         ++context.unit;
+        context.waited = false;
+        context.gaveWay = false;
         if (!context.retained) {
             return;
         }
@@ -153,6 +160,60 @@ public final class RegionAccess {
         for (int i = context.borrowed.size() - 1; i >= 0; --i) {
             final ThreadedRegion<TickRegionData, TickRegionSectionData> region = context.borrowed.remove(i);
             region.regioniser.lightcone$releaseBorrowed(region);
+        }
+    }
+
+    /**
+     * 標示支援的外掛停下來等別人，而別人需要這條執行緒的獨占：放掉之前先解除借來的區域的標記，它們才能自己執行。還持有獨占時呼叫。途中丟出
+     * 例外的話，照樣要呼叫 {@link #resumeBorrowed}。
+     *
+     * @param halfway 核心做到一半的區域，不可以解除
+     */
+    static void pauseBorrowed(final PluginContext context, final List<Object> halfway) {
+        context.latest.clear();
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> current = TickRegionScheduler.getCurrentRegion();
+        if (current != null && current != context.home && !context.borrowed.contains(current)) {
+            context.paused.add(current);
+        }
+        for (int i = context.borrowed.size() - 1; i >= 0; --i) {
+            final ThreadedRegion<TickRegionData, TickRegionSectionData> region = context.borrowed.get(i);
+            context.paused.add(region);
+            if (!halfway.contains(region)) { // 核心在那裡做到一半：標記留著，它不會自己執行，也不會和別的區域合併
+                context.borrowed.remove(i);
+                region.regioniser.lightcone$releaseBorrowed(region);
+            }
+        }
+    }
+
+    /**
+     * 等待結束、拿回權利之後呼叫，重新標記 {@link #pauseBorrowed} 解除的區域：核心可能正在那裡做到一半。期間被合併或分開的不再
+     * 標記，之後碰到時會重新查詢；目前區域是那一個的話要換回原本的區域。
+     */
+    static void resumeBorrowed(final PluginContext context) {
+        if (context.paused.isEmpty()) {
+            return;
+        }
+        final ThreadedRegion<TickRegionData, TickRegionSectionData> current = TickRegionScheduler.getCurrentRegion();
+        boolean valid = current == context.home;
+        try {
+            for (final ThreadedRegion<TickRegionData, TickRegionSectionData> region : context.paused) {
+                if (!PluginCalls.GATE.isExclusive() || region.regioniser.world.lightcone$state.isClosed()) {
+                    continue;
+                }
+                PluginCalls.GATE.touchForeign(region);
+                final ThreadedRegionizer.Borrow result = region.regioniser.lightcone$tryBorrow(region);
+                if (result == ThreadedRegionizer.Borrow.TAKEN) {
+                    context.borrowed.add(region);
+                }
+                valid |= region == current && result != ThreadedRegionizer.Borrow.RETRY;
+            }
+        } catch (final CrossRegionConflictException _) {
+            // 剩下的之後碰到時會再試一次，仍然不行就照原本的方式丟出例外
+        } finally {
+            context.paused.clear();
+            if (!valid) {
+                TickRegionScheduler.lightcone$switchRegion(context.home, null);
+            }
         }
     }
 
@@ -680,15 +741,15 @@ public final class RegionAccess {
         if (!context.retained || context.areaLocks != 0) {
             return;
         }
-        final boolean suspended = context.suspended;
-        context.suspended = false;
+        final int mode = context.mode;
+        context.mode = mode & ~PluginContext.SUSPENDED;
         try {
             visitNow(world, chunkX, chunkZ, () -> {
                 work.run();
                 return null;
             });
         } finally {
-            context.suspended = suspended;
+            context.mode = mode;
         }
     }
 
@@ -696,7 +757,7 @@ public final class RegionAccess {
     public static boolean mayClaim() {
         return Thread.currentThread() instanceof TickThread thread
             && (thread.lightcone$plugins.lent && !thread.lightcone$plugins.gaveUp
-                || !thread.lightcone$plugins.suspended && (thread.lightcone$plugins.depth != 0 || thread.lightcone$plugins.retained));
+                || !thread.lightcone$plugins.isSuspended() && (thread.lightcone$plugins.depth != 0 || thread.lightcone$plugins.retained));
     }
 
     private static ThreadedRegion<TickRegionData, TickRegionSectionData> acquire(

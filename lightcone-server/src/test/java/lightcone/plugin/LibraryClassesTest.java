@@ -41,7 +41,7 @@ class LibraryClassesTest {
         final Path root = Files.createDirectories(this.dir.resolve("函式庫 1"));
         final URL url = this.added(root, Sample.class);
         final String name = Sample.class.getName();
-        try (URLClassLoader loader = new URLClassLoader(new URL[] {url}, null); LibraryClasses classes = new LibraryClasses()) {
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {url}, null); LibraryClasses classes = new LibraryClasses(PaperView::rewrite)) {
             final PluginClassLoader.AddedClass found = classes.find(name, loader.findResource(name.replace('.', '/') + ".class"));
             assertNotNull(found);
             assertEquals(loader.loadClass(name).getProtectionDomain().getCodeSource(), found.source());
@@ -52,7 +52,7 @@ class LibraryClassesTest {
     void 不需要改寫的照原本的方式載入() throws Exception {
         final URL url = this.added(this.dir, Plain.class);
         final String name = Plain.class.getName();
-        try (URLClassLoader loader = new URLClassLoader(new URL[] {url}, null); LibraryClasses classes = new LibraryClasses()) {
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {url}, null); LibraryClasses classes = new LibraryClasses(PaperView::rewrite)) {
             assertNull(classes.find(name, loader.findResource(name.replace('.', '/') + ".class")));
         }
     }

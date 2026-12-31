@@ -13,6 +13,7 @@ import io.papermc.paper.threadedregions.TickRegionScheduler;
 import io.papermc.paper.threadedregions.TickRegions.TickRegionData;
 import io.papermc.paper.threadedregions.TickRegions.TickRegionSectionData;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,6 +32,7 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.RegisteredListener;
 import org.bukkit.plugin.messaging.Messenger;
 import org.bukkit.plugin.messaging.PluginMessageListenerRegistration;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
 /**
@@ -63,7 +65,8 @@ public final class PluginCalls {
         private final ThreadedRegion<TickRegionData, TickRegionSectionData> region = TickRegionScheduler.getCurrentRegion();
         private final RegionizedWorldData worldData = TickRegionScheduler.getCurrentRegionizedWorldData();
 
-        private final boolean suspended;
+        /** 開始之前的 {@link PluginContext#mode}。 */
+        private final int mode;
         private final String outer;
         private final long confirmedEra;
 
@@ -75,27 +78,42 @@ public final class PluginCalls {
         private long last;
         /** 這個事件裡，計在其他外掛身上的時間。 */
         private long others;
+        /** 開始之前的 {@link PluginContext#visited}。 */
+        private final int visited;
 
-        /** @param suspended 這段期間是否當成不在排隊的外掛裡 */
-        private Scope(final String plugin, final boolean exclusive, final boolean suspended) {
-            this(null, plugin, exclusive, suspended, false, 0L);
+        private Scope(final String plugin, final boolean exclusive, final int mode) {
+            this(null, plugin, exclusive, mode, false, 0L);
         }
 
-        private Scope(final Scope event, final String plugin, final boolean exclusive, final boolean suspended, final boolean nested, final long start) {
+        /** @param mode 這段期間的 {@link PluginContext#mode} */
+        private Scope(final Scope event, final String plugin, final boolean exclusive, final int mode, final boolean nested, final long start) {
             this.event = event;
             this.plugin = plugin;
             this.exclusive = exclusive;
             this.nested = nested;
             this.start = start;
             final PluginContext context = PluginContext.current();
-            this.suspended = context.suspended;
+            this.mode = context.mode;
             this.outer = context.plugin;
             this.confirmedEra = context.confirmedEra;
-            context.suspended = suspended;
+            context.mode = mode;
+            this.visited = context.visited;
+            if (context.retained) {
+                context.visited = GATE.visitedCount();
+                ++context.notices;
+            }
         }
     }
 
     private PluginCalls() {}
+
+    /**
+     * 核心可能正在哪些借來的區域裡做到一半：核心呼叫外掛時，這個工作單位已經存取過的都算。核心可以同時處理好幾個區域而不換目前區域，例如爆炸
+     * 波及邊界另一側的實體，所以分不出哪些已經做完。呼叫之後外掛自己存取的不算。
+     */
+    static List<Object> halfway(final PluginContext context) {
+        return context.visited == 0 ? List.of() : GATE.visited(context.visited);
+    }
 
     // ───── 進出 ─────
 
@@ -113,7 +131,7 @@ public final class PluginCalls {
      */
     public static Scope held() {
         return Thread.currentThread() instanceof final TickThread thread && thread.lightcone$plugins.mayRoam()
-            ? new Scope(null, false, thread.lightcone$plugins.suspended) : null;
+            ? new Scope(null, false, thread.lightcone$plugins.mode) : null;
     }
 
     /** 執行外掛之前先停住其他區域。只能用在工作單位剛開始、還沒動到任何狀態，也沒有持有鎖的時候。 */
@@ -156,7 +174,7 @@ public final class PluginCalls {
             return held();
         }
         final PluginMeta owner = PluginTiers.ownerOf(target.getClass());
-        return NativeAccess.beforeObject(target, owner) ? new Scope(null, false, PluginContext.current().suspended) : enter(owner);
+        return NativeAccess.beforeObject(target, owner) ? new Scope(null, false, PluginContext.current().mode) : enter(owner);
     }
 
     /** 核心直接呼叫選單，以及選單裡每一格的容器；外掛可以換成自己的子類別。 */
@@ -276,7 +294,7 @@ public final class PluginCalls {
             ++context.task;
             MainThread.entered(context);
         }
-        final Scope scope = new Scope(event, plugin, exclusive, false, false, GATE.clock());
+        final Scope scope = new Scope(event, plugin, exclusive, PluginContext.QUEUED_CODE, false, GATE.clock());
         context.plugin = plugin;
         return scope;
     }
@@ -294,7 +312,7 @@ public final class PluginCalls {
         }
         waited(context, false);
         ++context.depth;
-        final Scope scope = new Scope(event, plugin, false, false, true, now);
+        final Scope scope = new Scope(event, plugin, false, PluginContext.QUEUED_CODE, true, now);
         context.plugin = plugin;
         return scope;
     }
@@ -361,7 +379,8 @@ public final class PluginCalls {
             TickRegionScheduler.lightcone$switchRegion(scope.region, scope.worldData);
         }
         final PluginContext context = PluginContext.current();
-        context.suspended = scope.suspended;
+        context.mode = scope.mode;
+        context.visited = scope.visited;
         final Scope event = scope.event;
         if (scope.plugin == null) {
             if (event != null) {
@@ -370,6 +389,9 @@ public final class PluginCalls {
             // 標示支援的外掛等鎖時，外層或核心保留的權利可能暫時讓給別人。沒有等它歸還就繼續，做到一半的搬移會改到別人正在用的區域
             if ((context.depth != 0 || context.retained) && context.areaLocks == 0) {
                 GATE.checkOwned();
+            }
+            if (context.homeClosed) {
+                WorldUnloadedException.check();
             }
             return;
         }
@@ -428,13 +450,15 @@ public final class PluginCalls {
         for (final RegisteredListener listener : listeners) {
             final String plugin = PluginTiers.queuedName(listener);
             if (plugin != null) {
-                return begin(null, plugin, false, event, null);
+                final Scope scope = begin(null, plugin, false, event, null);
+                PluginContext.current().mode = scope.mode & PluginContext.QUEUED_CODE; // 還沒輪到它
+                return scope;
             }
         }
         // 監聽者都不排隊，但外層是排隊的外掛，或這個工作單位還持有獨占
         final PluginContext context = PluginContext.current();
         // 沒有監聽者時也要回傳，呼叫的一方才不會以為還沒取得過別的區域
-        return (listeners.length != 0 || context.lent) && (PluginContext.inPluginCode() || context.retained) ? new Scope(null, false, context.suspended) : null;
+        return (listeners.length != 0 || context.lent) && (PluginContext.inPluginCode() || context.retained) ? new Scope(null, false, context.mode) : null;
     }
 
     /**
@@ -446,8 +470,11 @@ public final class PluginCalls {
             return null;
         }
         final String plugin = PluginTiers.queuedName(listener);
-        if (plugin == null || plugin.equals(event.plugin)) {
-            return new Scope(event, null, false, plugin == null, false, 0L);
+        if (plugin == null) {
+            return new Scope(event, null, false, PluginContext.current().mode | PluginContext.SUSPENDED, false, 0L);
+        }
+        if (plugin.equals(event.plugin)) {
+            return new Scope(event, null, false, PluginContext.QUEUED_CODE, false, 0L);
         }
         return event.plugin == null ? begin(plugin, false) : beginNested(event, plugin);
     }

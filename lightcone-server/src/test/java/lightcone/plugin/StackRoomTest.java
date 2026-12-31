@@ -254,7 +254,7 @@ class StackRoomTest {
             final PluginContext context = PluginContext.current();
             final int overflows = everyDepth(() -> NativeAccess.perform(() -> NativeAccess.perform(() -> null)), where -> {
                 assertEquals(0, context.depth, where);
-                assertFalse(context.suspended, where);
+                assertEquals(0, context.mode, where);
             });
             assertTrue(overflows > 0);
         });
