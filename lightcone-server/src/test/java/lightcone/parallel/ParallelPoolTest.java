@@ -527,16 +527,24 @@ class ParallelPoolTest {
                         await(lowered);
                     } else if (Thread.currentThread() != self) {
                         peak.accumulateAndGet(inside.incrementAndGet(), Math::max);
-                        LockSupport.parkNanos(20_000);
+                        spin(20_000L);
                         inside.decrementAndGet();
                     } else {
-                        LockSupport.parkNanos(20_000);
+                        spin(20_000L);
                     }
                 });
                 assertTrue(peak.get() <= 1, "上限為 1 時有 " + peak.get() + " 個工作者");
                 pool.adjustWorkerLimit(2);
             }
         });
+    }
+
+    /** 不靠計時器：它可能晚一毫秒以上才叫醒（Windows 上很常見），很多次加起來會超過時限。 */
+    private static void spin(long nanos) {
+        long start = System.nanoTime();
+        while (System.nanoTime() - start < nanos) {
+            Thread.onSpinWait();
+        }
     }
 
     @Test

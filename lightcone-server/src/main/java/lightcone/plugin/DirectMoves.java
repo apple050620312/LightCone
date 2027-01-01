@@ -333,6 +333,15 @@ public final class DirectMoves {
         return !entity.hasNullCallback() && !entity.isRemoved() && entity.handoff == null;
     }
 
+    /**
+     * 玩家目前所在的區域和目的地不同。處理函式把玩家傳走之後，核心可能又把他寫回原本的區域；這時目前執行緒擁有目的地，但玩家不在
+     * 那裡。當成同一區內的移動的話，{@link #teleport} 又會判定是跨區，兩邊互相呼叫沒有盡頭。
+     */
+    public static boolean leavesRegion(final Entity entity, final ServerLevel destination, final Vec3 to) {
+        return entity instanceof ServerPlayer && PluginTiers.isActive() && entity.level() == destination && isInWorld(entity)
+            && crosses(destination, entity, Mth.floor(to.x) >> 4, Mth.floor(to.z) >> 4);
+    }
+
     /** 沒有區域的位置不會有已載入的區塊，移過去之後會有自己的區域，所以也算跨區。 */
     private static boolean crosses(final ServerLevel world, final Entity entity, final int chunkX, final int chunkZ) {
         final int fromX = entity.moonrise$getSectionX();

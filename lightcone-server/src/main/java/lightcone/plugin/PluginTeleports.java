@@ -385,6 +385,9 @@ public final class PluginTeleports {
         if (!entity.isAlive() || !entity.valid) {
             return false;
         }
+        if (entity instanceof final ServerPlayer sleeping && sleeping.isSleeping() && LightConeConfig.get().plugins.paperTeleports()) {
+            return false; // 和 Paper 一樣不叫醒他，也不觸發事件
+        }
         final org.bukkit.craftbukkit.entity.CraftEntity handle = entity.getBukkitEntity();
         final Location from = CanvasEvents.wantsTeleports() ? handle.getLocation() : null;
         final Location to = from == null ? planned : CanvasEvents.beforeTeleport(entity, from, planned, cause);

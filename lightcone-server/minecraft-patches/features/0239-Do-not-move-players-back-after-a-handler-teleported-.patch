@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 19:55:32 +0800
+Subject: [PATCH] Do not move players back after a handler teleported them
+ while waking up
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+起床與入睡途中，處理函式把玩家傳到別的區域之後，核心又把他寫回原本的位置。同區判斷只問目前執行緒是否擁有目的地，沒有問玩家在
+哪裡，兩段程式因此互相呼叫沒有盡頭，整台伺服器停止。
+- 玩家已經離開時不再寫回座標，也不標記成在床上睡覺。
+- 玩家所在的區域和目的地不同時，走完整的跨區傳送。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 53565254fc5ac5d28e94300ff2b9f48af4f33fd6..3190d77e1c966d868dbdb5dfa877a967b337d026 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -2609,6 +2609,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         }
+ 
+         super.stopSleepInBed(forcefulWakeUp, updateLevelList);
++        if (this.lightcone$leftRegion()) return; // LightCone - 處理函式把玩家傳走後就不可以再動他
+         if (this.connection != null) {
+             this.connection.teleport(this.getX(), this.getY(), this.getZ(), this.getYRot(), this.getXRot(), org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.EXIT_BED); // CraftBukkit
+         }
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 1df84543c42ea0d1a06f2cd99cc2407c8421738f..3a234e6357dd7578fef75a57bf1139b7cb9bfcce 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -5018,7 +5018,7 @@ public abstract class Entity
+ 
+         // check for same region
+         if (destination == this.level()
+-                && (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(destination, ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkX(pos), ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkZ(pos), lightcone.region.CompactRegions.teleportReach(destination)) // LightCone - 緩衝調小時，目的地已載入的仍要當場完成
++                && (!lightcone.plugin.DirectMoves.leavesRegion(this, destination, pos) && ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(destination, ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkX(pos), ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkZ(pos), lightcone.region.CompactRegions.teleportReach(destination)) // LightCone - 緩衝調小時，目的地已載入的仍要當場完成
+                     || lightcone.plugin.DirectMoves.keepsEntities(this, destination, teleportFlags)) // LightCone - 外掛直接把實體移到別的區域
+                 && (((teleportFlags & TELEPORT_FLAG_LOAD_CHUNK) == 0L) || destination.areChunksLoadedForMove(this.getBoundingBoxAt(pos.x, pos.y, pos.z)))) {
+             boolean hasPassengers = !this.passengers.isEmpty();
+diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
+index c3912e8d3541fc0dc440f787af5fcde3c70ed3ac..27007d9a14081edf865e1b7ca703b87d2dbb2362 100644
+--- a/net/minecraft/world/entity/LivingEntity.java
++++ b/net/minecraft/world/entity/LivingEntity.java
+@@ -4848,7 +4848,17 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+ 
+             this.setPosToBed(sleepHeight.getAsDouble(), bedPosition);
+             this.level().setBlockAndUpdate(bedPosition, blockState.setValue(BedBlock.OCCUPIED, true));
++            final Level lightcone$level = this.level(); // LightCone - 處理函式把玩家傳走後就不可以再動他
+             this.setPose(Pose.SLEEPING);
++            // LightCone start - 處理函式把玩家傳走後就不可以再動他
++            if (this.lightcone$leftRegion()) {
++                if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(lightcone$level, bedPosition.getX() >> 4, bedPosition.getZ() >> 4)
++                    && lightcone$level.getBlockState(bedPosition).getBlock() instanceof AbstractBedBlock) {
++                    lightcone$level.setBlockAndUpdate(bedPosition, lightcone$level.getBlockState(bedPosition).setValue(BedBlock.OCCUPIED, false));
++                }
++                return false;
++            }
++            // LightCone end - 處理函式把玩家傳走後就不可以再動他
+             this.setSleepingPos(bedPosition);
+             this.setDeltaMovement(Vec3.ZERO);
+             this.needsSync = true;
+@@ -4910,6 +4920,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+         // Folia end - separate out
+         Vec3 pos = this.position();
+         this.setPose(Pose.STANDING);
++        if (this.lightcone$leftRegion()) return; // LightCone - 處理函式把玩家傳走後就不可以再動他。傳送時已經起床，寫回原本的座標會和登記的區塊不一致
+         this.setPos(pos.x, pos.y, pos.z);
+         this.clearSleepingPos();
+     }

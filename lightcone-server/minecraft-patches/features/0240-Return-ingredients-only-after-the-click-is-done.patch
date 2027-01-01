@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 19:55:32 +0800
+Subject: [PATCH] Return ingredients only after the click is done
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+交易、合成、附魔等點擊途中觸發的事件裡，處理函式把玩家傳走或關閉畫面時，材料先退回，成品接著照樣給出去，物品因此複製。現在等
+點擊做完才退回剩下的。玩家死亡或離線時照舊當場退回。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index e56a1a3e7cb988bfcf5be993308c27aec436ea9f..a79f755c42615bd3dcad181c9a3539c8ada9edd6 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -1233,7 +1233,9 @@ public class ServerGamePacketListenerImpl
+                 return;
+             }
+ 
+-            if (!menu.updateEffects(packet.primary(), packet.secondary())) {
++            final boolean[] lightcone$valid = {false}; // LightCone - 操作途中關閉畫面時不可以複製物品
++            menu.lightcone$act(this.player, () -> lightcone$valid[0] = menu.updateEffects(packet.primary(), packet.secondary())); // LightCone - 操作途中關閉畫面時不可以複製物品
++            if (!lightcone$valid[0]) {
+                 this.disconnect(Component.translatable("multiplayer.disconnect.generic"), org.bukkit.event.player.PlayerKickEvent.Cause.ILLEGAL_ACTION); // Paper - kick event cause
+                 LOGGER.warn("Player {} tried to set invalid beacon effects", this.player);
+             }
+@@ -3820,8 +3822,10 @@ public class ServerGamePacketListenerImpl
+             if (!this.player.containerMenu.stillValid(this.player)) {
+                 LOGGER.debug("Player {} interacted with invalid menu {}", this.player, this.player.containerMenu);
+             } else {
+-                boolean clickAccepted = this.player.containerMenu.clickMenuButton(this.player, packet.buttonId());
+-                if (clickAccepted) {
++                final net.minecraft.world.inventory.AbstractContainerMenu lightcone$menu = this.player.containerMenu; // LightCone - 操作途中關閉畫面時不可以複製物品
++                final boolean[] clickAccepted = {false};
++                lightcone$menu.lightcone$act(this.player, () -> clickAccepted[0] = lightcone$menu.clickMenuButton(this.player, packet.buttonId())); // LightCone - 操作途中關閉畫面時不可以複製物品
++                if (clickAccepted[0]) {
+                     this.player.containerMenu.broadcastChanges();
+                 }
+                 if (io.papermc.paper.configuration.GlobalConfiguration.get().unsupportedSettings.updateEquipmentOnPlayerActions) this.player.detectEquipmentUpdates(); // Paper - Force update attributes.
+diff --git a/net/minecraft/world/inventory/AbstractContainerMenu.java b/net/minecraft/world/inventory/AbstractContainerMenu.java
+index 81642136ca03d1cf0dfeb75bf9cca5578aab5538..71cbf9685e00025e4f099c3c041d308423b24fc2 100644
+--- a/net/minecraft/world/inventory/AbstractContainerMenu.java
++++ b/net/minecraft/world/inventory/AbstractContainerMenu.java
+@@ -89,6 +89,45 @@ public abstract class AbstractContainerMenu {
+         lightcone$notify(destination.getBottomInventory(), player, true);
+     }
+ 
++    // LightCone start - 操作途中關閉畫面時不可以複製物品
++    /** 正在處理這個畫面的點擊或按鈕，可能有好幾層。 */
++    private int lightcone$acting;
++    private java.util.@Nullable List<Runnable> lightcone$returns;
++
++    /**
++     * 執行一次操作。途中觸發的事件裡，處理函式可能把玩家傳走或關閉畫面：材料在那時就退回的話，接下來扣不到款，成品卻照樣給出去。
++     * 所以等操作做完才退回剩下的。
++     */
++    public final void lightcone$act(final Player player, final Runnable action) {
++        ++this.lightcone$acting;
++        try {
++            action.run();
++        } finally {
++            final java.util.List<Runnable> returns = this.lightcone$returns;
++            if (--this.lightcone$acting == 0 && returns != null) {
++                this.lightcone$returns = null;
++                final Runnable all = () -> returns.forEach(Runnable::run);
++                if (!player.lightcone$leftRegion() || !player.getBukkitEntity().taskScheduler.schedule((final Player now) -> all.run(), (final Player now) -> all.run(), 1L)) {
++                    all.run();
++                }
++            }
++        }
++    }
++
++    /** @return 已經記下，操作做完才退回；玩家死亡或離線時不能等，由呼叫者當場退回 */
++    protected final boolean lightcone$returnLater(final Player player, final Runnable giveBack) {
++        if (this.lightcone$acting == 0 || !(player instanceof ServerPlayer server) || server.hasDisconnected() || server.getHealth() <= 0.0F
++            || server.isRemoved() && server.getRemovalReason() != Entity.RemovalReason.CHANGED_DIMENSION) { // 傳送途中會暫時移出世界，不是死亡
++            return false;
++        }
++        if (this.lightcone$returns == null) {
++            this.lightcone$returns = new java.util.ArrayList<>(2);
++        }
++        this.lightcone$returns.add(giveBack);
++        return true;
++    }
++    // LightCone end - 操作途中關閉畫面時不可以複製物品
++
+     // LightCone start - 排隊執行的外掛
+     private io.papermc.paper.plugin.configuration.@Nullable PluginMeta lightcone$pluginOwner;
+     private Slot @Nullable [] lightcone$checkedSlots;
+@@ -461,7 +500,7 @@ public abstract class AbstractContainerMenu {
+ 
+     public void clicked(final int slotIndex, final int buttonNum, final ContainerInput containerInput, final Player player) {
+         try {
+-            this.doClick(slotIndex, buttonNum, containerInput, player);
++            this.lightcone$act(player, () -> this.doClick(slotIndex, buttonNum, containerInput, player)); // LightCone - 操作途中關閉畫面時不可以複製物品
+         } catch (Exception e) {
+             CrashReport report = CrashReport.forThrowable(e, "Container click");
+             CrashReportCategory category = report.addCategory("Click info");
+@@ -790,6 +829,11 @@ public abstract class AbstractContainerMenu {
+     }
+ 
+     public void removed(final Player player) {
++        if (this.lightcone$returnLater(player, () -> this.lightcone$returnCarried(player))) return; // LightCone - 操作途中關閉畫面時不可以複製物品
++        this.lightcone$returnCarried(player);
++    }
++
++    private void lightcone$returnCarried(final Player player) { // LightCone - 操作途中關閉畫面時不可以複製物品
+         if (player instanceof ServerPlayer) {
+             ItemStack carried = this.getCarried();
+             if (!carried.isEmpty()) {
+@@ -812,6 +856,7 @@ public abstract class AbstractContainerMenu {
+     }
+ 
+     protected void clearContainer(final Player player, final Container container) {
++        if (this.lightcone$returnLater(player, () -> this.clearContainer(player, container))) return; // LightCone - 操作途中關閉畫面時不可以複製物品
+         for (int i = 0; i < container.getContainerSize(); i++) {
+             dropOrPlaceInInventory(player, container.removeItemNoUpdate(i));
+         }
+diff --git a/net/minecraft/world/inventory/BeaconMenu.java b/net/minecraft/world/inventory/BeaconMenu.java
+index b37761006c08717434a075ed64948166132baac0..b3a1b84508b22b8c65772d4053db615f71b139db 100644
+--- a/net/minecraft/world/inventory/BeaconMenu.java
++++ b/net/minecraft/world/inventory/BeaconMenu.java
+@@ -70,6 +70,11 @@ public class BeaconMenu extends AbstractContainerMenu {
+     @Override
+     public void removed(final Player player) {
+         super.removed(player);
++        if (this.lightcone$returnLater(player, () -> this.lightcone$returnPayment(player))) return; // LightCone - 操作途中關閉畫面時不可以複製物品
++        this.lightcone$returnPayment(player);
++    }
++
++    private void lightcone$returnPayment(final Player player) { // LightCone - 操作途中關閉畫面時不可以複製物品
+         if (!player.level().isClientSide()) {
+             ItemStack itemStack = this.paymentSlot.remove(this.paymentSlot.getMaxStackSize());
+             if (!itemStack.isEmpty()) {
+diff --git a/net/minecraft/world/inventory/MerchantMenu.java b/net/minecraft/world/inventory/MerchantMenu.java
+index f00ccb05098fab7b4f100f586dab898481d98857..26634b81e13950db3c7e2a8df977ce76f84798b7 100644
+--- a/net/minecraft/world/inventory/MerchantMenu.java
++++ b/net/minecraft/world/inventory/MerchantMenu.java
+@@ -186,6 +186,11 @@ public class MerchantMenu extends AbstractContainerMenu {
+     public void removed(final Player player) {
+         super.removed(player);
+         lightcone.plugin.SharedInventories.atHolder(this.tradeContainer, player, () -> lightcone.plugin.SharedInventories.stopTrading(this.trader, player)); // LightCone - 主人在別的區域
++        if (this.lightcone$returnLater(player, () -> this.lightcone$returnPayment(player))) return; // LightCone - 操作途中關閉畫面時不可以複製物品
++        this.lightcone$returnPayment(player);
++    }
++
++    private void lightcone$returnPayment(final Player player) { // LightCone - 操作途中關閉畫面時不可以複製物品
+         if (!this.trader.isClientSide()) {
+             if (!player.isAlive() || player instanceof ServerPlayer serverPlayer && serverPlayer.hasDisconnected()) {
+                 ItemStack itemStack = this.tradeContainer.removeItemNoUpdate(0);
