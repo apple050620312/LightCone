@@ -582,6 +582,7 @@ In principle, every change that differs from Folia has a switch, listed in [Conf
 | An entity that no longer belongs to the current region is not deleted when an error occurs | Two regions change the same entity at once |
 | When a handler teleports a player away and the core then moves them back into the original region, a full teleport between regions is done. Getting out of or into bed no longer moves them back | Two pieces of code call each other endlessly and the whole server stops |
 | When a screen is closed in the middle of a click, for example while trading, crafting or enchanting, the remaining ingredients are returned only after the click is done. Paper returns them right away | The ingredients are returned and the result is handed out as well, which duplicates items |
+| When an entity is removed, a copy of its list of viewers is used, and the entity is always taken off the tracking list | The whole server stops when a plugin teleports one of the viewers away in `PlayerUntrackEntityEvent` |
 | When an item frame or painting is teleported to another world, the block it is attached to is updated as well, as on Paper | The item frame and the item inside disappear |
 | When a plugin calls `spawnAt` with another world on a player who is already in a world, is teleporting or has gone offline, or on an entity that is already in a world, nothing is changed and it returns `false` | The whole server stops |
 | Data already saved when a player leaves is not overwritten by later steps | Vehicles and the items in them are lost |

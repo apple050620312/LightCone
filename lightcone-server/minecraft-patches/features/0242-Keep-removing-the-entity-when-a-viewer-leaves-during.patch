@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 22:49:17 +0800
+Subject: [PATCH] Keep removing the entity when a viewer leaves during
+ untracking
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+移除實體時逐一通知觀看者，處理函式在 PlayerUntrackEntityEvent 裡把其中一位傳到別的世界會改變正在走訪的名單，丟出例外。後面的步驟
+沒有執行，已經移除的實體還留在追蹤名單，下一個 tick 整個區域停止。
+- 走訪名單的複本，已經離開的略過。
+- 中途失敗也一定移出追蹤名單。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index a40b29bc52b4ca355a16b9d66083f658d415a7aa..3c059e399b41b4963e3398216224c66678724fec 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1064,6 +1064,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             // Folia end - region threading
+         }
+ 
++        try { // LightCone - 中途失敗時也要移出名單，否則下一個 tick 會讀到已經移除的實體，整個區域停止
+         ChunkMap.TrackedEntity trackedEntity = entity.moonrise$getTrackedEntity(); // Folia - region threading
+         if (trackedEntity != null) {
+             // LightCone start - 外掛的類別要排隊執行
+@@ -1073,11 +1074,13 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             } finally { lightcone.plugin.PluginCalls.leaveObject(queued, trackedEntity.lightcone$pluginObject(), claims); }
+             // LightCone end - 外掛的類別要排隊執行
+         }
++        } finally { // LightCone - 中途失敗時也要移出名單
+         // Paper start - optimise entity tracker
+         ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerEntity)entity).moonrise$setTrackedEntity(null);
+         this.checkIteratingTrackerEntities();
+         this.level.getCurrentWorldData().trackerEntities.remove(entity); // Folia - region threading
+         // Paper end - optimise entity tracker
++        } // LightCone - 中途失敗時也要移出名單
+     }
+ 
+     // Paper start - rewrite chunk system
+@@ -1612,9 +1615,11 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         // LightCone end - 操作途中不等外掛
+ 
+         public void broadcastRemoved() {
+-            for (ServerPlayerConnection connection : this.seenBy) {
+-                this.serverEntity.removePairing(connection.getPlayer());
++            // LightCone start - 停止追蹤的事件裡，處理函式可能把其他觀看者傳走而改變名單
++            for (ServerPlayerConnection connection : this.seenBy.toArray(new ServerPlayerConnection[0])) {
++                if (this.seenBy.contains(connection)) this.serverEntity.removePairing(connection.getPlayer());
+             }
++            // LightCone end - 停止追蹤的事件裡，處理函式可能把其他觀看者傳走而改變名單
+         }
+ 
+         public void removePlayer(final ServerPlayer player) {
