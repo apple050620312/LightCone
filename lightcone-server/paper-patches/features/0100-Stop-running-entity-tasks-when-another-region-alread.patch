@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 05:33:42 +0800
+Subject: [PATCH] Stop running entity tasks when another region already
+ finished them
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+玩家輸入的指令等待期間，他可能被別人傳到別的區域，由那裡做完剩下的工作，再回到原本的區域。迴圈仍照事先數好的數量繼續，拿到空的
+工作而丟出例外，整台伺服器停止。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java b/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java
+index f585f693ccbc1c8e89398d0c94ed7e3e484e7e62..ca7380e870f6189cd3d29ef895456ca18b57dd94 100644
+--- a/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java
++++ b/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java
+@@ -304,6 +304,7 @@ public final class EntityScheduler {
+             final ScheduledTask task = this.currentlyExecuting.pollFirst();
+ 
+             if (this.tickCount != RETIRED_TICK_COUNT) {
++                if (task == null) break; // LightCone - 前一個工作等待期間，實體去過別的區域，剩下的已經在那裡做完
+                 // LightCone start - 核心的工作碰到別的區域時不可以停止整個區域
+                 try {
+                     ((Consumer<Entity>)task.run).accept(thisEntity);
