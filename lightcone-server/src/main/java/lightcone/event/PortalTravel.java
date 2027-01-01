@@ -283,13 +283,15 @@ public final class PortalTravel {
     /**
      * 已經離開原本的世界，放進終界之前先重建平台。{@code next} 在終界的區域執行。
      *
+     * @param shown 執行期間讓對象的座標看起來已經抵達，外掛在平台的事件裡才拿得到正確的位置
+     *
      * <p>平台建好之前仍登記在原本的位置。這段期間關閉伺服器會放回原本的世界，不會存在還沒有平台的虛空。
      */
     public static void buildPlatform(
-        final Entity.EntityTreeNode travelers, final ServerLevel origin, final Vec3 from, final ServerLevel end, final Runnable next
+        final Entity.EntityTreeNode travelers, final ServerLevel origin, final Vec3 from, final ServerLevel end, final Consumer<Runnable> shown, final Runnable next
     ) {
         visit(travelers, origin, from, end, ServerLevel.END_SPAWN_POINT,
-            () -> EndPlatformFeature.createEndPlatform(end, ServerLevel.END_SPAWN_POINT.below(), true, travelers.root), next);
+            () -> shown.accept(() -> EndPlatformFeature.createEndPlatform(end, ServerLevel.END_SPAWN_POINT.below(), true, travelers.root)), next);
     }
 
     /**

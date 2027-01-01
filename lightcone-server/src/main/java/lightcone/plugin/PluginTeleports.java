@@ -490,7 +490,9 @@ public final class PluginTeleports {
             load(world, box);
         }
         // 移出世界之後不可以再等待，否則這段期間執行的其他外掛會看到不在任何世界裡的對象
-        if (!RegionAccess.claim(world, CoordinateUtils.getChunkX(pos), CoordinateUtils.getChunkZ(pos))) {
+        if (!RegionAccess.claim(world, CoordinateUtils.getChunkX(pos), CoordinateUtils.getChunkZ(pos))
+            // 玩家自己輸入的指令，目標都在目前區域時不取得獨占，也就不能取得別的區域；目的地本來就在這裡時照樣傳送
+            && (RegionAccess.mayClaim() || !TickThread.isTickThreadFor(world, CoordinateUtils.getChunkX(pos), CoordinateUtils.getChunkZ(pos)))) {
             return false;
         }
         // 載入區塊時可能換了目前區域，也可能觸發其他外掛

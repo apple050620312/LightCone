@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 20:52:50 +0800
+Subject: [PATCH] Show travelers at their destination while the end platform is
+ built
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+終界平台的事件觸發時，玩家的世界已經換成終界，座標還是出發的位置。外掛依他的位置丟出的東西會落在終界裡不相干的地方而消失。
+觸發期間改成抵達的位置，做完換回來。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 3a234e6357dd7578fef75a57bf1139b7cb9bfcce..8ab42b87351ac0b61056fba74427501c10252e4b 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -5091,7 +5091,7 @@ public abstract class Entity
+             for (EntityTreeNode node : fullPassengerTree) {
+                 node.root = node.root.transformForAsyncTeleport(destination, null, null, null, null);
+             }
+-            lightcone.event.PortalTravel.buildPlatform(passengerTree, originWorld, from, destination, () -> {
++            lightcone.event.PortalTravel.buildPlatform(passengerTree, originWorld, from, destination, platform -> lightcone$showAt(fullPassengerTree, destination, pos, platform), () -> {
+                 for (EntityTreeNode node : fullPassengerTree) {
+                     node.root.transform(pos, yaw, pitch, velocity);
+                 }
+@@ -5110,6 +5110,34 @@ public abstract class Entity
+         return true;
+     }
+ 
++    // LightCone start - 傳送門事件
++    /**
++     * 執行期間，途中的對象看起來已經在 {@code pos}。世界已經換成目的地，座標卻還是出發的位置時，外掛在事件裡依他的位置丟出的東西會
++     * 落在目的地世界裡不相干的地方而消失。做完就換回來：等待與關閉伺服器都靠出發的位置。
++     */
++    private static void lightcone$showAt(final List<EntityTreeNode> travelers, final ServerLevel destination, final Vec3 pos, final Runnable action) {
++        final Vec3[] before = new Vec3[travelers.size()];
++        for (int i = 0; i < before.length; ++i) {
++            final Entity entity = travelers.get(i).root;
++            if (entity.level() == destination && entity.isRemoved()) { // 關閉伺服器時可能已經放回原本的世界
++                before[i] = entity.position();
++                entity.transform(pos, null, null, null);
++            }
++        }
++        try {
++            action.run();
++        } finally {
++            for (int i = 0; i < before.length; ++i) {
++                final Entity entity = travelers.get(i).root;
++                if (before[i] != null && entity.level() == destination && entity.isRemoved()) {
++                    entity.transform(before[i], null, null, null);
++                    lightcone.region.ForeignMoves.hold(entity);
++                }
++            }
++        }
++    }
++    // LightCone end - 傳送門事件
++
+     public void preChangeDimension() {
+         if (this instanceof Leashable leashable) {
+             leashable.dropLeash();
