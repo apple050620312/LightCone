@@ -172,6 +172,23 @@ The two machines are not equally fast. On one, LightCone got 14.3 and 14.9 TPS a
 
 Earlier versions were measured with the same plugins and number of players: `ceeff6b` got 11.3 TPS (Paper got 3.2 alongside it), `b35ab53` got 8.0 and `0bcdfec` got 3.5. The longest stall in each run was 0.4, 0.8 and 15.6 seconds. Two different machines were used this time, and Paper's numbers went up as well, so the difference from those older numbers is not all due to LightCone. Most of the gain since `b35ab53` comes from fewer repeated checks when plugins read and write the world directly, and from converting common text faster. In `0bcdfec`, synchronous work queued by LevelledMobs piled up and was then done all at once. It is now done in batches, and every region gets to finish a tick first. [Section 8.6 of the design](design.md#86-cost) explains how.
 
+## Running for 24 hours
+
+60 simulated players are spread over 10 places, about 1,500 to 2,200 blocks apart. They leave and come back from time to time, about 3,700 joins in 24 hours. They walk, mine, place blocks, open chests, fight, die and respawn, teleport, and travel to the Nether and the End and back. The three runs were on three machines, from 2026-12-31 to 2027-01-01, with LightCone version `9bfcd59`. The 12 plugins are Vault, EssentialsX (with Chat and Spawn), LuckPerms, WorldEdit, WorldGuard, CoreProtect, GriefPrevention, Multiverse-Core, PlaceholderAPI and Chunky.
+
+| | LightCone, no plugins | LightCone, 12 plugins | Paper, 12 plugins |
+| --- | ---: | ---: | ---: |
+| Crashes, watchdog warnings, damaged saves | 0 | 0 | 0 |
+| TPS in the worst hour (lowest 5%) | 20.0 | 20.0 | 11.5 |
+| Memory after a full collection, start → end | 932 → 853 MB | 968 → 1,129 MB | 1,259 → 3,368 MB |
+| Offline players still in memory at the end | 294 | 933 | 2,233 |
+
+All three shut down normally when the time was up. After a restart, all 60 players could join, with the same inventories and positions.
+
+**Objects of offline players stay in memory.** The target set before the test was that, without plugins, they must not keep increasing. That target was not met. LightCone and Paper then each ran for 4 hours without plugins to find out what keeps these objects. It is mostly mobs that are still alive: in vanilla they remember their target, whom they hit and where damage came from. Paper does the same. After 3.5 hours it had kept 101 extra, and LightCone 11, but the number varies a lot between runs. Memory use in the run without plugins did not grow because of it, so the vanilla behaviour stays as it is.
+
+Limits of this test: the map is superflat and natural slime spawning is blocked. The simulated players have no physics and wear diamond armor. Of the 12 plugins, Multiverse-Core, PlaceholderAPI, Chunky and WorldGuard are only installed, not exercised. Nothing longer than 24 hours has been tested yet.
+
 ## What single features change
 
 | Item | Folia's approach | LightCone |

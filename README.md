@@ -55,7 +55,7 @@ Other numbers. Lower is better:
 | Vanilla mechanics stay the same | The mechanics tests give the same results as Paper | All 190 pass |
 | Use less memory than Folia | Less memory in use after a full garbage collection with the same 200 players | 8,256 MB, Folia uses 9,599 MB |
 | Every change can be turned off | Each one has a setting that goes back to Folia's behaviour | In progress. The ones without a switch are listed in [design, section 12](docs/design.md#12-changes-without-a-switch) |
-| Run for a long time | Several days without a crash | Not tested yet. The longest run so far was 3 hours |
+| Run for a long time | Several days without a crash | Not there yet. The longest run so far was 24 hours, without a crash or damaged saves ([numbers and limits](docs/benchmarks.md#running-for-24-hours)) |
 
 The defaults behave like vanilla with every optimisation turned on. The [development plan](docs/plan.md) lists the order of work.
 
