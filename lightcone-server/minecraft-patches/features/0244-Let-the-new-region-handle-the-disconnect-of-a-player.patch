@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 04:04:54 +0800
+Subject: [PATCH] Let the new region handle the disconnect of a player who was
+ moved
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+同一個 tick 裡，處理函式踢出玩家又把他傳到別的區域時，原本的區域仍接著處理離線，不能把他移出世界。離線只做到一半，那個名稱到伺服器
+重開之前都不能再登入。原本只有等待過外掛才確認連線還在這個區域，現在一律確認。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index dde02596ef615df4504b41e3a7413e1bfe2defca..febfe9ac56e365b4f5068fbe00ea3359e6905bbd 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -1062,14 +1062,16 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+      * 處理玩家離線之前呼叫，取得外掛權杖並保留到離線流程結束。存檔之後還會觸發下坐騎、移出世界等事件，這段期間玩家仍在
+      * 名單上，別的外掛拿走的物品不會反映在存檔裡。必須早於記下「已處理」。
+      *
+-     * @return 是否由目前的執行緒處理；等待期間連線可能跟著玩家搬到別的區域，由那裡的下一個 tick 處理
++     * @return 是否由目前的執行緒處理；連線可能已經跟著玩家搬到別的區域，由那裡的下一個 tick 處理
+      */
+     public boolean lightcone$holdForDeparture() {
+         if (!(this.packetListener instanceof net.minecraft.server.network.ServerGamePacketListenerImpl) || this.disconnectionHandled.get()) {
+             return true;
+         }
+         final io.papermc.paper.threadedregions.RegionizedWorldData region = io.papermc.paper.threadedregions.TickRegionScheduler.getCurrentRegionizedWorldData();
+-        return !lightcone.plugin.ActionHold.beforeUnit(lightcone.plugin.ActionHold.ANY) || region == null || region.hasConnection(this);
++        lightcone.plugin.ActionHold.beforeUnit(lightcone.plugin.ActionHold.ANY);
++        // 沒有等待過也要確認：同一個 tick 裡，處理函式可能踢出玩家又把他傳到別的區域
++        return region == null || region.hasConnection(this);
+     }
+     // LightCone end - 等外掛時狀態不可以被改掉
+ 

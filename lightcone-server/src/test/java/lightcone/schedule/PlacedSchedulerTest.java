@@ -42,6 +42,8 @@ final class PlacedSchedulerTest {
         volatile int limit = Integer.MAX_VALUE;
         volatile long interval = 2L * MILLI;
         volatile Runnable during = () -> {};
+        /** 這一次比預定晚多久才開始。 */
+        volatile long late;
         /** 輪到了卻讓別人先走，沒有真的執行。 */
         volatile BooleanSupplier skips = () -> false;
 
@@ -64,7 +66,8 @@ final class PlacedSchedulerTest {
             if (!this.running.compareAndSet(false, true)) {
                 PlacedSchedulerTest.this.failure.set(new AssertionError("同時執行兩次"));
             }
-            if (System.nanoTime() - this.start() < 0L) {
+            this.late = System.nanoTime() - this.start();
+            if (this.late < 0L) {
                 PlacedSchedulerTest.this.failure.set(new AssertionError("太早執行"));
             }
             if (this.skips.getAsBoolean()) {
@@ -172,6 +175,8 @@ final class PlacedSchedulerTest {
     /**
      * 重的區域一做完就到期，不靠計時器叫醒執行緒。計時器可能晚一毫秒以上（Windows 上很常見），超過
      * {@link RunQueue#TAKE_OVER_NANOS} 之後本來就由任何一條接手，量到的會是電腦的計時，不是固定的規則。
+     *
+     * <p>電腦很忙時執行緒仍可能被打斷而晚開始，所以只計算還沒到可以接手的時間就開始的。
      */
     @Test
     void 重的區域大多在同一條執行緒() throws InterruptedException {
@@ -190,7 +195,11 @@ final class PlacedSchedulerTest {
         for (int i = 0; i < 2; ++i) { // 固定之前的不算
             final Map<String, Integer> threads = seen.get(i);
             final AtomicInteger count = counts.get(i);
-            tasks.get(i).during = () -> {
+            final Task task = tasks.get(i);
+            task.during = () -> {
+                if (task.late >= RunQueue.TAKE_OVER_NANOS) {
+                    return;
+                }
                 threads.merge(Thread.currentThread().getName(), 1, Integer::sum);
                 count.incrementAndGet();
             };
