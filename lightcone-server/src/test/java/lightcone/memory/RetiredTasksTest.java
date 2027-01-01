@@ -72,9 +72,9 @@ class RetiredTasksTest {
         assertEquals(3, waiting(scheduler));
     }
 
-    /** 工作等待期間，實體可能被傳到別的區域，由那裡做完剩下的，再回到原本的區域。 */
+    /** 工作等待期間，實體可能被傳到別的區域再回來。那裡不可以先做後面的工作，順序才會和排進去時相同。 */
     @Test
-    void 等待期間別的區域已經做完時不再繼續() throws ReflectiveOperationException {
+    void 等待期間別的區域不會先做後面的工作() throws ReflectiveOperationException {
         final EntityScheduler scheduler = new EntityScheduler(entity());
         final List<String> done = new ArrayList<>();
         scheduler.schedule(entity -> {
@@ -84,6 +84,8 @@ class RetiredTasksTest {
         scheduler.schedule(entity -> done.add("乙"), null, 1L);
         scheduler.schedule(entity -> done.add("丙"), null, 1L);
         scheduler.schedule(entity -> done.add("丁"), null, 2L);
+        scheduler.executeTick();
+        assertEquals(List.of("甲", "乙", "丙"), done);
         scheduler.executeTick();
         assertEquals(List.of("甲", "乙", "丙", "丁"), done);
     }

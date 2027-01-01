@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 06:00:13 +0800
+Subject: [PATCH] Keep the order of entity tasks while one of them waits
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+工作等待期間，實體被傳到別的區域時，那裡會先做後面的工作，同一位玩家連續輸入的指令因此亂了順序。現在有一個工作做到一半時，別的
+區域不取出後面的，留到它做完或下一個 tick。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java b/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java
+index ca7380e870f6189cd3d29ef895456ca18b57dd94..adebdf2ac70d3aff6a3eb2151421c8b172103d16 100644
+--- a/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java
++++ b/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java
+@@ -50,6 +50,7 @@ public final class EntityScheduler {
+     private boolean insideScheduledList;
+ 
+     private final ArrayDeque<ScheduledTask> currentlyExecuting = new ArrayDeque<>();
++    private volatile boolean lightcone$running; // LightCone - 有一個工作做到一半。它等待期間，實體可能去了別的區域，那裡不可以先做後面的
+ 
+     public EntityScheduler(final CraftEntity entity) {
+         this.entity = Objects.requireNonNull(entity);
+@@ -294,6 +295,7 @@ public final class EntityScheduler {
+             }
+         }
+ 
++        if (this.lightcone$running) return; // LightCone - 前一個工作還沒做完，留到它做完或下一個 tick
+         // Note: It is allowed for the tasks executed to retire the entity in a given task.
+         for (int i = 0, len = this.currentlyExecuting.size(); i < len; ++i) {
+             if (!TickThread.isTickThreadFor(thisEntity)) {
+@@ -304,14 +306,17 @@ public final class EntityScheduler {
+             final ScheduledTask task = this.currentlyExecuting.pollFirst();
+ 
+             if (this.tickCount != RETIRED_TICK_COUNT) {
+-                if (task == null) break; // LightCone - 前一個工作等待期間，實體去過別的區域，剩下的已經在那裡做完
++                if (task == null) break; // LightCone - 做到一半時名單可能已經清空
+                 // LightCone start - 核心的工作碰到別的區域時不可以停止整個區域
++                this.lightcone$running = true;
+                 try {
+                     ((Consumer<Entity>)task.run).accept(thisEntity);
+                 } catch (final Throwable thrown) {
+                     if (!lightcone.region.NotOwnedException.skipTask("實體工作", (net.minecraft.server.level.ServerLevel)thisEntity.level(), thisEntity, thrown)) {
+                         throw thrown;
+                     }
++                } finally {
++                    this.lightcone$running = false;
+                 }
+                 // LightCone end - 核心的工作碰到別的區域時不可以停止整個區域
+             } else {
