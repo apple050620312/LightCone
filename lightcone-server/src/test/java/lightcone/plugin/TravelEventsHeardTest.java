@@ -91,6 +91,7 @@ class TravelEventsHeardTest {
 
     @AfterEach
     void stop() throws Exception {
+        AsyncReads.travel(this.player, false);
         queuedNames().remove("TravelQueued");
         field("active").setBoolean(null, this.active);
         LightConeConfig.load(this.dir.resolve("defaults.yml"));
@@ -100,9 +101,9 @@ class TravelEventsHeardTest {
     void onlyPluginsThatSupportRegionsHearTheTeleport() {
         final RegisteredListener[] all = {this.queued, this.supported};
         for (final Event event : this.events) {
-            this.player.lightcone$travelling = false;
+            AsyncReads.travel(this.player, false);
             assertSame(all, TickEvents.select(event, all)); // 真的加入或離開世界
-            this.player.lightcone$travelling = true;
+            AsyncReads.travel(this.player, true);
             assertArrayEquals(new RegisteredListener[] {this.supported}, TickEvents.select(event, all));
         }
     }
@@ -110,7 +111,7 @@ class TravelEventsHeardTest {
     @Test
     void everyoneHearsItWhenTurnedOff() throws Exception {
         LightConeConfig.load(Files.writeString(this.dir.resolve("off.yml"), "plugins:\n  paper-teleports: false\n"));
-        this.player.lightcone$travelling = true;
+        AsyncReads.travel(this.player, true);
         final RegisteredListener[] all = {this.queued, this.supported};
         for (final Event event : this.events) {
             assertSame(all, TickEvents.select(event, all));

@@ -2,6 +2,7 @@ package lightcone.schedule;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -11,6 +12,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -167,23 +169,39 @@ final class PlacedSchedulerTest {
         this.await(() -> tasks.stream().allMatch(task -> task.ticks.get() == task.limit));
     }
 
+    /**
+     * 重的區域一做完就到期，不靠計時器叫醒執行緒。計時器可能晚一毫秒以上（Windows 上很常見），超過
+     * {@link RunQueue#TAKE_OVER_NANOS} 之後本來就由任何一條接手，量到的會是電腦的計時，不是固定的規則。
+     */
     @Test
     void 重的區域大多在同一條執行緒() throws InterruptedException {
         final PlacedScheduler scheduler = this.start(4);
         final List<Task> tasks = new ArrayList<>();
         for (int i = 0; i < 20; ++i) {
             final Task task = new Task(i, i < 2 ? 0.6 : 0.01, System.nanoTime());
-            task.interval = 10L * MILLI;
+            task.interval = i < 2 ? 0L : 50L * MILLI;
             tasks.add(task);
             scheduler.schedule(task);
         }
         this.await(() -> scheduler.plan().homes().size() == 2);
-        final int before = tasks.getFirst().ticks.get();
-        this.await(() -> tasks.getFirst().ticks.get() >= before + 200);
+        assertNotEquals(scheduler.plan().home(0L), scheduler.plan().home(1L));
+        final List<Map<String, Integer>> seen = List.of(new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
+        final List<AtomicInteger> counts = List.of(new AtomicInteger(), new AtomicInteger());
+        for (int i = 0; i < 2; ++i) { // 固定之前的不算
+            final Map<String, Integer> threads = seen.get(i);
+            final AtomicInteger count = counts.get(i);
+            tasks.get(i).during = () -> {
+                threads.merge(Thread.currentThread().getName(), 1, Integer::sum);
+                count.incrementAndGet();
+            };
+        }
+        this.await(() -> counts.stream().allMatch(count -> count.get() >= 200));
         scheduler.halt();
         assertTrue(scheduler.join(20_000L));
-        final String home = "t" + scheduler.plan().home(0L);
-        assertTrue(tasks.getFirst().threads.getOrDefault(home, 0) >= 100, home + " " + tasks.getFirst().threads);
+        for (int i = 0; i < 2; ++i) {
+            final String home = "t" + scheduler.plan().home(i);
+            assertTrue(seen.get(i).getOrDefault(home, 0) * 4 >= counts.get(i).get() * 3, "區域 " + i + " 固定在 " + home + "，實際 " + seen.get(i));
+        }
     }
 
     @Test

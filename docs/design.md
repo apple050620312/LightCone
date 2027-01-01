@@ -579,8 +579,8 @@ In principle, every change that differs from Folia has a switch, listed in [Conf
 | Raids skip places in other regions when they choose where to appear | Raiders appear in another region, and two regions change the same data at the same time |
 | Finding out which structure a position belongs to does not require owning the chunk where the structure starts | After a world is reopened from disk, the server may stop when players come near a structure |
 | An entity that no longer belongs to the current region is not deleted when an error occurs | Two regions change the same entity at once |
-| When an item frame or painting is teleported to another world, the block it is attached to is updated as well, as on Paper | The item frame and the item inside disappear |
-| When a plugin calls `spawnAt` with another world on a player or entity that is already in a world, nothing is changed and it returns `false` | The whole server stops |
+| When an item frame or painting is teleported to another world, the block it is attached to is updated as well, as on Paper; shulkers are aligned to the block grid in the same way | The item frame and the item inside disappear |
+| When a plugin calls `spawnAt` with another world on a player who is already in a world, is teleporting or has gone offline, or on an entity that is already in a world, nothing is changed and it returns `false` | The whole server stops |
 | Data already saved when a player leaves is not overwritten by later steps | Vehicles and the items in them are lost |
 | When container items are read late and their content is damaged in memory, the chunk is no longer saved | The items in the chest are overwritten with nothing |
 | The header of a region file is only rewritten after a backup succeeds | When the disk is full, a damaged file is rewritten without a backup, and its chunks cannot be recovered |

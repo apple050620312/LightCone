@@ -1,5 +1,6 @@
 package lightcone.plugin;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -354,13 +355,34 @@ public class AsyncReadsTest {
         final Predicate<ServerPlayer> queued = new PluginLoader("AsyncQueued").load(SeesPlayer.class);
         final Predicate<ServerPlayer> supported = new PluginLoader("AsyncNative").load(SeesPlayer.class);
         assertFalse(onOwnThread(() -> queued.test(player)));
-        player.lightcone$travelling = true;
+        AsyncReads.travel(player, true);
         assertTrue(onOwnThread(() -> queued.test(player)));
         assertFalse(onOwnThread(() -> supported.test(player)));
         assertFalse(onOwnThread(() -> AsyncReads.isTravelling(player)));
         assertFalse(onRegionThread(() -> queued.test(player)));
         LightConeConfig.load(Files.writeString(this.dir.resolve("off.yml"), "plugins:\n  async-access: false\n"));
         assertFalse(onOwnThread(() -> queued.test(player)));
+        AsyncReads.travel(player, false);
+    }
+
+    /** 人數多減的話，之後傳送途中的玩家會從名單上消失；少減只會變慢。 */
+    @Test
+    void travellersAreCountedOnce() throws Exception {
+        final Field access = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        access.setAccessible(true);
+        final ServerPlayer player = (ServerPlayer)((sun.misc.Unsafe)access.get(null)).allocateInstance(ServerPlayer.class);
+        final Field field = AsyncReads.class.getDeclaredField("TRAVELLERS");
+        field.setAccessible(true);
+        final java.util.concurrent.atomic.AtomicInteger count = (java.util.concurrent.atomic.AtomicInteger)field.get(null);
+        final int before = count.get();
+        AsyncReads.travel(player, false); // 換世界時沒有開始過
+        assertEquals(before, count.get());
+        AsyncReads.travel(player, true);
+        AsyncReads.travel(player, true);
+        assertEquals(before + 1, count.get());
+        AsyncReads.travel(player, false);
+        AsyncReads.travel(player, false); // 失敗後重新加入世界時會再清一次
+        assertEquals(before, count.get());
     }
 
     /** 只有原版指令時，協調器也是啟用的。產生地形等其他執行緒不可以因此走背景的寫法。 */

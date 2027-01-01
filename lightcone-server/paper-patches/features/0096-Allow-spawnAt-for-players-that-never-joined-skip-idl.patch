@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 15:08:42 +0800
+Subject: [PATCH] Allow spawnAt for players that never joined, skip idle travel
+ checks
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 外掛自己建立、還沒加入世界的玩家，可以用 spawnAt 生成到別的世界；遊戲模式記著的世界一起更新。
+- 沒有人正在傳送時，getPlayers 與 getPlayerCount 直接回傳原本的名單與人數。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+index fc3f326e0a389c536169ee5208f52a665ee3d0b4..67f4c066f55fbfc4bb8901553a171f69bab9fee4 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+@@ -262,7 +262,11 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+ 
+     @Override
+     public int getPlayerCount() {
+-        return lightcone.plugin.AsyncReads.mayApply() ? this.getPlayers().size() : world.players().size(); // LightCone - 傳送途中的玩家在背景看來仍在世界裡
++        // LightCone start - 傳送途中的玩家在背景看來仍在世界裡
++        if (lightcone.plugin.AsyncReads.anyTravelling()) return this.getPlayers().size();
++        final int count = world.players().size();
++        return lightcone.plugin.AsyncReads.anyTravelling() ? this.getPlayers().size() : count; // 讀取時剛好有人離開的話重新計算
++        // LightCone end - 傳送途中的玩家在背景看來仍在世界裡
+     }
+ 
+     @Override
+@@ -1212,7 +1216,9 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+         // LightCone start - 傳送途中的玩家在背景看來仍在世界裡
+         final List<net.minecraft.server.level.ServerPlayer> before = lightcone.plugin.AsyncReads.travelling(this.world);
+         final List<Player> players = this.lightcone$players();
+-        for (final List<net.minecraft.server.level.ServerPlayer> travelling : List.of(before, lightcone.plugin.AsyncReads.travelling(this.world))) {
++        final List<net.minecraft.server.level.ServerPlayer> after = lightcone.plugin.AsyncReads.travelling(this.world);
++        if (before.isEmpty() && after.isEmpty()) return players;
++        for (final List<net.minecraft.server.level.ServerPlayer> travelling : List.of(before, after)) {
+             for (final net.minecraft.server.level.ServerPlayer player : travelling) {
+                 if (!players.contains(player.getBukkitEntity())) players.add(player.getBukkitEntity());
+             }
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+index 4cc10f2b18da05de0fb41c52ec2303ba79021ac7..c5fb692fb41aff7dfeb9e76a8e58804cc69afd30 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+@@ -1441,11 +1441,13 @@ public abstract class CraftEntity implements org.bukkit.entity.Entity {
+         Preconditions.checkNotNull(reason, "reason cannot be null");
+         // LightCone start - 已經在世界裡的實體不可以只換掉世界：玩家的話，原本的區域會在下一個 tick 失敗，整台伺服器停止
+         if (this.entity.level() != ((CraftWorld) location.getWorld()).getHandle()
+-            && (this.entity.valid || this.entity instanceof net.minecraft.server.level.ServerPlayer player && player.connection != null)) {
++            && (this.entity.valid || this.entity instanceof net.minecraft.server.level.ServerPlayer player && player.connection != null
++                && (player.hasDisconnected() || player.level().getServer().getPlayerList().getPlayer(player.getUUID()) == player))) { // 傳送途中的玩家也算；外掛自己建立、還沒加入的不算
+             lightcone.plugin.AsyncReads.denyAsync("entity add");
+             return false;
+         }
+         // LightCone end - 已經在世界裡的實體不可以只換掉世界
++        if (this.entity instanceof net.minecraft.server.level.ServerPlayer player) player.setServerLevel(((CraftWorld) location.getWorld()).getHandle()); else // LightCone - 遊戲模式也記著世界，沒有一起換的話，之後每個 tick 都會丟出例外
+         this.entity.setLevel(((CraftWorld) location.getWorld()).getHandle());
+         lightcone.plugin.RegionAccess.beforeEntity(this.entity); // LightCone - 排隊執行的外掛
+         this.entity.setPos(location.getX(), location.getY(), location.getZ());

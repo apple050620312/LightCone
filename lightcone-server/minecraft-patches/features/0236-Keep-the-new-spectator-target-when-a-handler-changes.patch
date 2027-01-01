@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 15:08:42 +0800
+Subject: [PATCH] Keep the new spectator target when a handler changes it
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 外掛在開始旁觀的事件裡改成旁觀別的對象時，不再取消旁觀。
+- 換掉旁觀對象之前，先取得對象所在的區域。
+- 界伏蚌傳送到別的世界時和展示框一樣對齊方塊。
+- 傳送途中的狀態改由 AsyncReads 設定，才能計算人數。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index bd1ae1c93bb499f8a3ee291bb682f5fe1fe456f8..53565254fc5ac5d28e94300ff2b9f48af4f33fd6 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -2174,7 +2174,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         this.resetStoredPositions();
+     }
+ 
+-    /** 在同一個世界裡傳送，已經離開原本的位置而還沒抵達。 */
++    /** 在同一個世界裡傳送，已經離開原本的位置而還沒抵達。只由 {@link lightcone.plugin.AsyncReads#travel} 設定。 */
+     public volatile boolean lightcone$travelling; // LightCone - 傳送途中的玩家在背景看來仍在世界裡
+ 
+     @Override
+@@ -2182,7 +2182,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         // must be manually removed from connections
+         this.level().getCurrentWorldData().removeConnection(this);
+         this.lightcone$movingInWorld = destination == this.level(); // LightCone - 定位列
+-        this.lightcone$travelling = this.lightcone$movingInWorld; // LightCone - 傳送途中的玩家在背景看來仍在世界裡
++        lightcone.plugin.AsyncReads.travel(this, this.lightcone$movingInWorld); // LightCone - 傳送途中的玩家在背景看來仍在世界裡
+         lightcone.plugin.SharedInventories.beforeLeaving(this, this.lightcone$movingInWorld); // LightCone - 傳送時保留畫面
+         this.lightcone$keepsScreen = this.lightcone$movingInWorld && lightcone.plugin.SharedInventories.staysOpen(this); // LightCone - 傳送時保留畫面
+         lightcone.region.ForeignMoves.hold(this); // LightCone - 別的區域不可以改實體的位置
+@@ -2211,7 +2211,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+             lightcone.compat.CanvasTravel.returning(this, destination); // LightCone - 從 CanvasMC 換過來時照它的做法
+             this.unsetRemoved();
+             destination.addDuringTeleport(this);
+-            this.lightcone$travelling = false; // LightCone - 傳送途中的玩家在背景看來仍在世界裡
++            lightcone.plugin.AsyncReads.travel(this, false); // LightCone - 傳送途中的玩家在背景看來仍在世界裡
+ 
+             // must be manually added to connections
+             this.level().getCurrentWorldData().addConnection(this);
+@@ -2266,7 +2266,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+             // regular world add logic
+             this.unsetRemoved();
+             destination.addDuringTeleport(this);
+-            this.lightcone$travelling = false; // LightCone - 傳送途中的玩家在背景看來仍在世界裡
++            lightcone.plugin.AsyncReads.travel(this, false); // LightCone - 傳送途中的玩家在背景看來仍在世界裡
+ 
+             // must be manually added to connections
+             this.level().getCurrentWorldData().addConnection(this);
+@@ -3552,8 +3552,10 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         }
+         // Folia end - region threading
+         lightcone.command.CommandTasks.sync(this); // LightCone - 指令剛查過旁觀對象，目前區域可能是對方的；不換回來會被當成事件把玩家傳走
++        lightcone.plugin.PluginTeleports.beforeCamera(newCamera); // LightCone - 排隊執行的外掛可以同步傳送
+         Entity oldCamera = this.getCamera();
+         this.camera = newCamera == null ? this : newCamera;
++        final Entity lightcone$chosen = this.camera; // LightCone - 處理函式把玩家傳走後就不可以再動他
+         if (oldCamera != this.camera) {
+             // Paper start - Add PlayerStartSpectatingEntityEvent and PlayerStopSpectatingEntity
+             if (this.camera == this) {
+@@ -3571,6 +3573,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+             }
+             // Paper end - Add PlayerStartSpectatingEntityEvent and PlayerStopSpectatingEntity
+             if (this.lightcone$leftRegion()) { // LightCone - 處理函式把玩家傳走後就不可以再動他
++                if (this.camera != lightcone$chosen) return; // 處理函式改成旁觀別的對象，才會移到那裡
+                 this.connection.send(new ClientboundSetCameraPacket(this));
+                 this.camera = this;
+                 return;
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 48a31a8b54075088752f8f46b26e2e3a9ffc8c97..af5fc1f04e95765f451961616f5f8e9b66e9a6e7 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -4912,7 +4912,7 @@ public abstract class Entity
+         }
+         if (pos != null) {
+             lightcone.region.ForeignMoves.takeOver(this); // LightCone - 別的區域不可以改實體的位置
+-            if (this instanceof net.minecraft.world.entity.decoration.BlockAttachedEntity) this.setPos(pos.x, pos.y, pos.z); else // LightCone - 展示框與畫另外記著附著的方塊，沒有一起更新的話，會回到原本世界的座標並連同物品消失
++            if (this instanceof net.minecraft.world.entity.decoration.BlockAttachedEntity || this instanceof net.minecraft.world.entity.monster.Shulker) this.setPos(pos.x, pos.y, pos.z); else // LightCone - 展示框與畫另外記著附著的方塊，沒有一起更新的話，會回到原本世界的座標並連同物品消失
+             this.setPosRaw(pos.x, pos.y, pos.z);
+         }
+         this.setOldPosAndRot();

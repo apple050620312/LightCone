@@ -29,6 +29,7 @@ import org.bukkit.craftbukkit.event.CraftEventFactory;
 import org.bukkit.entity.Player;
 import org.bukkit.event.entity.EntityTeleportEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
+import org.jspecify.annotations.Nullable;
 
 /** 排隊的外掛使用的同步傳送：呼叫結束時對象已經在目的地。事件與載入區塊的行為和單一主執行緒的伺服器相同。 */
 public final class PluginTeleports {
@@ -351,6 +352,13 @@ public final class PluginTeleports {
         return true;
     }
 
+    /** 換掉旁觀對象之前先停住對象所在的區域。取不到時在這裡就丟出例外，什麼都還沒改。 */
+    public static void beforeCamera(final @Nullable Entity camera) {
+        if (camera != null && PluginContext.inPluginCode() && LightConeConfig.get().plugins.paperTeleports()) {
+            PluginReads.beforeEntity(camera);
+        }
+    }
+
     /**
      * 排隊的外掛改變旁觀對象時，和單一主執行緒的伺服器一樣當場移到對象的位置。
      *
@@ -359,6 +367,9 @@ public final class PluginTeleports {
     public static boolean followCamera(final ServerPlayer player) {
         if (!PluginContext.inPluginCode() || !LightConeConfig.get().plugins.paperTeleports()) {
             return false;
+        }
+        if (!player.isAlive() || !player.valid) {
+            return false; // 例如在死亡事件裡，血量還是 0；下一個 tick 才傳送得了
         }
         final Entity camera = player.getCamera();
         PluginReads.beforeEntity(camera);
@@ -534,6 +545,9 @@ public final class PluginTeleports {
             if (entity.isRemoved() ? player == null || entity.getRemovalReason() != Entity.RemovalReason.CHANGED_DIMENSION
                 : player == null && !entity.hasNullCallback()) {
                 ForeignMoves.settle(entity);
+                if (player != null) {
+                    AsyncReads.travel(player, false);
+                }
                 continue; // 已經放好，或途中被外掛移除
             }
             try {
@@ -548,6 +562,7 @@ public final class PluginTeleports {
                 LOGGER.error("傳送失敗之後也不能重新加入世界：{}", entity, again);
             }
             if (player != null) {
+                AsyncReads.travel(player, false);
                 LOGGER.error("{} 傳送到 {} 時失敗，已中斷連線", player.getPlainTextName(), pos);
                 player.connection.connection.disconnect(net.minecraft.network.chat.Component.literal("Teleport failed, please reconnect"));
             }

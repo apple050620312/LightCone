@@ -1,14 +1,15 @@
 package lightcone.plugin;
 
 import ca.spottedleaf.moonrise.common.util.TickThread;
+import lightcone.config.LightConeConfig;
+import lightcone.region.IdleChunks;
 import io.papermc.paper.plugin.configuration.PluginMeta;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Map;
 import java.util.Set;
-import lightcone.config.LightConeConfig;
-import lightcone.region.IdleChunks;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -68,6 +69,9 @@ public final class AsyncReads {
      * 所以取得實體、以及判斷要不要拒絕操作時，仍然每次都走訪堆疊。
      */
     private static final ThreadLocal<int[]> TRUSTED = ThreadLocal.withInitial(() -> new int[1]);
+
+    /** 正在同一個世界裡傳送的玩家人數。通常是 0，讀取名單時不必逐一查看線上的玩家。 */
+    private static final AtomicInteger TRAVELLERS = new AtomicInteger();
 
     private AsyncReads() {}
 
@@ -168,9 +172,28 @@ public final class AsyncReads {
         return entity instanceof final ServerPlayer player && player.lightcone$travelling && !player.hasDisconnected() && isQueuedCaller();
     }
 
+    /** 有沒有人正在同一個世界裡傳送，而且目前是背景讀取。沒有的話照原本的方式讀取即可。 */
+    public static boolean anyTravelling() {
+        return TRAVELLERS.get() != 0 && mayApply();
+    }
+
+    /** 記錄玩家正在同一個世界裡傳送，或已經抵達。只由帶著他移動的執行緒呼叫。 */
+    public static void travel(final ServerPlayer player, final boolean travelling) {
+        if (player.lightcone$travelling == travelling) {
+            return;
+        }
+        if (travelling) {
+            TRAVELLERS.incrementAndGet(); // 人數不可以比旗標晚，讀到 0 的人會直接略過
+            player.lightcone$travelling = true;
+        } else {
+            player.lightcone$travelling = false;
+            TRAVELLERS.decrementAndGet();
+        }
+    }
+
     /** 在 {@code world} 裡傳送途中的玩家，見 {@link #isTravelling}。讀取世界的名單前後都要查，才不會漏掉正要離開或剛抵達的。 */
     public static List<ServerPlayer> travelling(final ServerLevel world) {
-        if (!mayApply()) {
+        if (!anyTravelling()) {
             return List.of();
         }
         List<ServerPlayer> ret = List.of();
