@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 15:43:44 +0800
+Subject: [PATCH] Locate structures in other worlds from plugin code
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+排隊的外掛在事件裡查詢別的世界的結構時，先換到那個世界，讀取還沒產生的區塊才不會丟出例外。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+index 67f4c066f55fbfc4bb8901553a171f69bab9fee4..4a67a930c5591d57f5e7412970b5356c9ebcf89b 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+@@ -1974,6 +1974,8 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+     }
+ 
+     private StructureSearchResult locateNearestStructure(Location origin, List<Structure> structures, int radius, boolean findUnexplored) {
++        final int x = origin.getBlockX() >> 4, z = origin.getBlockZ() >> 4; // LightCone - 排隊執行的外掛讀取還沒產生的區塊時，要先換到那個世界
++        if (lightcone.plugin.RegionAccess.mustVisit(this.world, x, z)) return lightcone.plugin.RegionAccess.visit(this.world, x, z, () -> this.locateNearestStructure(origin, structures, radius, findUnexplored)); // LightCone - 排隊執行的外掛讀取還沒產生的區塊時，要先換到那個世界
+         Pair<BlockPos, Holder<net.minecraft.world.level.levelgen.structure.Structure>> found = this.getHandle().getChunkSource().getGenerator().findNearestMapStructure(
+             this.getHandle(),
+             HolderSet.direct(CraftStructure::bukkitToMinecraftHolder, structures),

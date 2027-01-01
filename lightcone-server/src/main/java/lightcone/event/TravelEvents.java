@@ -7,6 +7,7 @@ import lightcone.config.LightConeConfig;
 import lightcone.plugin.PluginContext;
 import lightcone.plugin.PluginTiers;
 import io.papermc.paper.entity.TeleportFlag;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
@@ -208,14 +209,17 @@ public final class TravelEvents {
             return false;
         }
         final Location to = target.location();
+        final List<Diverted> diverted = new ArrayList<>(0);
         if (paper) {
             for (final Entity passenger : entity.getPassengers()) {
-                if (!firePassenger(entity, passenger, entity, to, cause, group)) {
+                if (!firePassenger(entity, passenger, entity, to, cause, group, diverted)) {
+                    sendDiverted(diverted, cause);
                     return false;
                 }
             }
         }
         if (!intact(entity)) {
+            sendDiverted(diverted, cause);
             return false;
         }
         final boolean changed = !to.equals(planned);
@@ -223,10 +227,35 @@ public final class TravelEvents {
         // 外掛指定的地方不一定已經載入，速度也不再沿用
         final long flags = Entity.TELEPORT_FLAG_NO_EVENT | teleportFlags & (Entity.TELEPORT_FLAG_PORTAL | Entity.TELEPORT_FLAG_NO_CANVAS_EVENT)
             | (changed ? teleportFlags & ~VELOCITY_MASK | Entity.TELEPORT_FLAG_LOAD_CHUNK : teleportFlags);
-        return entity.teleportAsync(
+        final boolean started = entity.teleportAsync(
             world, CraftLocation.toVec3(to), changed ? Float.valueOf(to.getYaw()) : yaw, changed ? Float.valueOf(to.getPitch()) : pitch,
             target.velocity(), cause, flags, canvas ? new CanvasEvents.Arrival(complete, entity, departure, to, cause) : complete
         );
+        sendDiverted(diverted, cause);
+        return started;
+    }
+
+    /** 載具最後沒有出發也要送走，他們的事件已經通過。 */
+    private static void sendDiverted(final List<Diverted> diverted, final PlayerTeleportEvent.TeleportCause cause) {
+        for (final Diverted passenger : diverted) {
+            if (!passenger.isWaiting() || !intact(passenger.entity())) {
+                continue;
+            }
+            final Location elsewhere = passenger.to();
+            passenger.entity().teleportAsync(
+                ((CraftWorld)elsewhere.getWorld()).getHandle(), CraftLocation.toVec3(elsewhere), elsewhere.getYaw(), elsewhere.getPitch(), Vec3.ZERO, cause,
+                Entity.TELEPORT_FLAG_LOAD_CHUNK | Entity.TELEPORT_FLAG_TELEPORT_PASSENGERS | Entity.TELEPORT_FLAG_NO_PAPER_EVENT, null
+            );
+        }
+    }
+
+    /** 事件讓乘客改去別的世界，載具出發之後再各自傳送。 */
+    public record Diverted(Entity entity, Location to) {
+
+        /** 後來的處理函式沒有讓他再坐上別的載具，也沒有移除他。 */
+        public boolean isWaiting() {
+            return this.entity.isAlive() && !this.entity.isRemoved() && !this.entity.isPassenger();
+        }
     }
 
     /** 只觸發 Paper 的事件，不傳送。@return 外掛決定的目的地；被取消，或處理函式把對象移走時是 {@code null} */
@@ -286,11 +315,14 @@ public final class TravelEvents {
     /**
      * 載具的傳送事件通過之後，通知每個跟著走的乘客。領地類的外掛靠這個攔下坐在載具上的玩家。
      *
+     * @param diverted 收集改去別的世界的乘客。他們已經下車，載具傳送之後由呼叫的人傳送
      * @return {@code false} 代表整組已經不在目前的區域，不可以再操作
      */
-    public static boolean firePassengers(final Entity vehicle, final Location to, final PlayerTeleportEvent.TeleportCause cause) {
+    public static boolean firePassengers(
+        final Entity vehicle, final Location to, final PlayerTeleportEvent.TeleportCause cause, final List<Diverted> diverted
+    ) {
         for (final Entity passenger : vehicle.getPassengers()) {
-            if (!firePassenger(vehicle, passenger, vehicle, to, cause, CanvasEvents.TELEPORT)) {
+            if (!firePassenger(vehicle, passenger, vehicle, to, cause, CanvasEvents.TELEPORT, diverted)) {
                 return false;
             }
         }
@@ -298,13 +330,13 @@ public final class TravelEvents {
     }
 
     /**
-     * 乘客最後會坐回載具上，所以事件改的座標沒有作用；換世界時被取消的乘客則留在原地。
+     * 乘客最後會坐回載具上，所以事件改的座標沒有作用；改成別的世界時坐不回去，要各自傳送。換世界時被取消的乘客留在原地。
      *
      * @return {@code false} 代表整組已經不在目前的區域，不可以再操作
      */
     private static boolean firePassenger(
         final Entity root, final Entity passenger, final Entity vehicle, final Location vehicleTo, final PlayerTeleportEvent.TeleportCause cause,
-        final int group
+        final int group, final List<Diverted> diverted
     ) {
         if (!intact(root)) {
             return false;
@@ -316,7 +348,8 @@ public final class TravelEvents {
         final Location to = vehicleTo.clone().add(offset.x, offset.y, offset.z);
         to.setYaw(vehicleTo.getYaw() + passenger.getYRot() - vehicle.getYRot());
         to.setPitch(vehicleTo.getPitch() + passenger.getXRot() - vehicle.getXRot());
-        if (fire(passenger, to, null, cause, passenger.portalProcess, group) == null) {
+        final Target target = fire(passenger, to, null, cause, passenger.portalProcess, group);
+        if (target == null) {
             if (!intact(root)) {
                 return false;
             }
@@ -325,8 +358,27 @@ public final class TravelEvents {
             }
             return true;
         }
+        if (target.location().getWorld() != vehicleTo.getWorld()) {
+            if (!intact(root)) {
+                return false;
+            }
+            if (passenger.getVehicle() == vehicle) {
+                if (passenger instanceof ServerPlayer) {
+                    passenger.removeVehicle(true); // stopRiding 會先把玩家移到載具旁邊，並多觸發一次傳送事件，處理函式可能在那裡又把他傳走
+                } else {
+                    passenger.stopRiding(true);
+                }
+                for (final Entity next : passenger.getPassengers()) {
+                    if (!firePassenger(passenger, next, passenger, target.location(), cause, group, diverted)) {
+                        break; // 他載著的已經不在這裡
+                    }
+                }
+                diverted.add(new Diverted(passenger, target.location()));
+            }
+            return intact(root);
+        }
         for (final Entity next : passenger.getPassengers()) {
-            if (!firePassenger(root, next, passenger, to, cause, group)) {
+            if (!firePassenger(root, next, passenger, to, cause, group, diverted)) {
                 return false;
             }
         }

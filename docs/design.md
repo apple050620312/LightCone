@@ -539,13 +539,14 @@ A teleport to another region has to wait until the destination is ready, and eve
 
 - After a plugin teleports a player to another region inside an event, the original action stops there, even if the event was not cancelled: no damage is taken, the block being broken stays, and the item being picked up stays on the ground.
 - When a plugin teleports a player to another region inside the dismount event and also cancels that event, the teleport wins: the player arrives at the destination and is no longer on the vehicle.
+- When a firework rocket is attached to an entity in another region, it is detached on the next tick, as on Folia. After that, `Firework.getAttachedTo()` returns `null` and the rocket no longer follows the entity.
 - When a plugin teleports a vehicle that carries a player to another world, the player moves together with it. Paper makes the player dismount first and mount again on arrival, which adds a teleport event with the cause `DISMOUNT` and the events for dismounting and mounting.
 - When a plugin teleports a player to another region inside the inventory open event, or inside the close event of the previous screen, the new screen does not open even if the event was not cancelled.
 - When a plugin listens to teleport events, entities that are not controlled by a player keep moving while waiting for the destination.
 - Teleporting a player to a world that has been unloaded returns `false`; Paper returns `true`.
 - While a player who entered a portal is still looking for the exit, the destination world can be unloaded, and the player stays in the original world. On Paper the whole server stops during that search, so this cannot happen there.
 - While a player is watching the end credits, the world they left cannot be unloaded; on Paper it can.
-- Vehicles and passengers go through portals together. When the teleport event of a passenger is fired, the passenger is still sitting on the vehicle.
+- Vehicles and passengers go through portals together. When the teleport event of a passenger is fired, the passenger is still sitting on the vehicle. If a plugin changes the destination in this event to another world, the passenger gets off and is teleported there separately. Changing it to another position in the world the vehicle is going to has no effect, and the passenger stays on the vehicle. The same applies when a plugin teleports the vehicle itself.
 - When entering the End, the `PortalCreateEvent` of the End platform is fired after the teleport event. If the teleport is cancelled, it is not fired and the platform is not rebuilt.
 - When a plugin requests a respawn inside the death event, the player only respawns after the death has been handled.
 - When `PlayerRespawnEvent` is fired, one charge has already been taken from the respawn anchor. It is given back if the anchor is not used in the end.
@@ -579,7 +580,7 @@ In principle, every change that differs from Folia has a switch, listed in [Conf
 | Raids skip places in other regions when they choose where to appear | Raiders appear in another region, and two regions change the same data at the same time |
 | Finding out which structure a position belongs to does not require owning the chunk where the structure starts | After a world is reopened from disk, the server may stop when players come near a structure |
 | An entity that no longer belongs to the current region is not deleted when an error occurs | Two regions change the same entity at once |
-| When an item frame or painting is teleported to another world, the block it is attached to is updated as well, as on Paper; shulkers are aligned to the block grid in the same way | The item frame and the item inside disappear |
+| When an item frame or painting is teleported to another world, the block it is attached to is updated as well, as on Paper | The item frame and the item inside disappear |
 | When a plugin calls `spawnAt` with another world on a player who is already in a world, is teleporting or has gone offline, or on an entity that is already in a world, nothing is changed and it returns `false` | The whole server stops |
 | Data already saved when a player leaves is not overwritten by later steps | Vehicles and the items in them are lost |
 | When container items are read late and their content is damaged in memory, the chunk is no longer saved | The items in the chest are overwritten with nothing |

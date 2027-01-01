@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 15:48:44 +0800
+Subject: [PATCH] Refuse spawnAt for players who are still logging in
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+改用 isRealPlayer 判斷：登入途中還不在玩家名單上的也拒絕，外掛自己建立的照樣可以生成。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+index c5fb692fb41aff7dfeb9e76a8e58804cc69afd30..c3f2197e8010064af58fb98ebfce991ac026130b 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+@@ -1441,8 +1441,7 @@ public abstract class CraftEntity implements org.bukkit.entity.Entity {
+         Preconditions.checkNotNull(reason, "reason cannot be null");
+         // LightCone start - 已經在世界裡的實體不可以只換掉世界：玩家的話，原本的區域會在下一個 tick 失敗，整台伺服器停止
+         if (this.entity.level() != ((CraftWorld) location.getWorld()).getHandle()
+-            && (this.entity.valid || this.entity instanceof net.minecraft.server.level.ServerPlayer player && player.connection != null
+-                && (player.hasDisconnected() || player.level().getServer().getPlayerList().getPlayer(player.getUUID()) == player))) { // 傳送途中的玩家也算；外掛自己建立、還沒加入的不算
++            && (this.entity.valid || this.entity instanceof net.minecraft.server.level.ServerPlayer player && player.isRealPlayer)) { // 登入與傳送途中的玩家也算；外掛自己建立、還沒加入的不算
+             lightcone.plugin.AsyncReads.denyAsync("entity add");
+             return false;
+         }

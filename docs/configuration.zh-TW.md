@@ -84,7 +84,7 @@
 | `folia-brand` | `true` | 外掛詢問伺服器是否和 Folia 相容時回答是，這類外掛才會使用支援多區域的寫法。關閉時不承認，和沿用 Folia 但改了名稱的伺服器相同。 |
 | `canvas-api` | `true` | 提供 [CanvasMC 的外掛 API](compatibility.zh-TW.md#canvasmc-的外掛-api)，標示 `canvas-supported: true` 的外掛也算標示支援區域執行緒。標示支援的外掛可以在啟動時與全域排程裡建立世界。排隊的外掛看不到這些類別。關閉時與 Folia 相同，標示不算數，所有外掛都找不到這些類別。 |
 | `block-state-snapshots` | `auto` | 外掛用 `getState()` 讀取箱子、告示牌、生怪磚這類方塊時，`true` 是給副本，和 Paper、Folia 相同，外掛改完要呼叫 `update()` 才會生效；`false` 是直接給世界裡的那一個，和 CanvasMC 的預設相同，改了立刻生效。`auto` 是照 CanvasMC 的 `config/canvas-server.yml`，沒有那個檔案時給副本。 |
-| `world-metadata` | `true` | 外掛可以在任何執行緒讀寫世界的 metadata。關閉時與 Folia 相同，只有全域區域可以，在玩家或方塊的事件裡使用會丟出例外。 |
+| `world-metadata` | `true` | 外掛可以在任何執行緒讀寫世界的 metadata。關閉時與 Folia 相同，只有全域區域可以，標示支援 Folia 的外掛在玩家或方塊的事件裡使用會丟出例外；排隊的外掛不受影響。 |
 | `default-permissions` | `auto` | 外掛宣告為所有人都有的權限，也登記給一般玩家。關閉時與 Folia 相同，執行中才加入的這類權限只登記給管理員，一般玩家收不到它的子權限。`auto` 平常是 `true`；從 CanvasMC 換過來時是 `false`，和原本相同。 |
 | `block-entity-count` | `true` | 外掛可以查詢世界裡會執行的方塊實體（熔爐、漏斗等）數量，結果是接近的數字。關閉時與 Folia 相同，查詢會丟出例外。 |
 | `owned-chunk-callbacks` | `true` | 外掛在別的執行緒用 `getChunkAtAsync` 要區塊時，接在後面的動作（`thenAccept`、`thenApply`、`whenComplete` 等）在擁有那個區塊的執行緒執行。關閉時與 Folia 相同：區塊剛好先載入完成時，動作會在外掛自己的執行緒執行，讀取方塊會失敗。 |
@@ -150,6 +150,7 @@
 | `paper-respawn` | `auto` | 玩家死亡後重生、看完終界片尾回到主世界時和 Paper 相同：外掛給的飛行能力會重設，滲漿、織網等死亡時的效果會發生，沒有打開畫面就不會觸發關閉畫面的事件。關閉時與 Folia 相同，保留飛行能力、沒有這些效果，並多一次關閉事件。`auto` 平常是 `true`；從 CanvasMC 換過來時是 `false`，和原本相同。 |
 | `loading-screen` | `auto` | `true` 是玩家傳送到遠處或別的世界時，一離開原地就顯示載入畫面，到達後才消失；傳到附近已經載入的地方不會顯示。`false` 和 Paper、Folia 相同，等目的地準備好才換過去，傳到同一個世界的遠處時沒有載入畫面。`auto` 是照 CanvasMC 的 `display-world-load-screen-for-cross-region-transfers`，沒有它的設定檔時是 `false`。 |
 | `keep-velocity` | `true` | 外掛用 `teleportAsync` 傳送玩家或實體，並指定保留速度時，抵達後照原本的速度繼續移動，和 Paper 相同。關閉時與 Folia 相同，不理會這個指定，抵達後一律停下來；彈射板、傳送門這類外掛會少了衝出去的效果。只影響 `teleportAsync`。 |
+| `align-shulkers` | `true` | 界伏蚌傳送到別的世界時對齊方塊的中央，和原版相同。關閉時與 Folia 相同，停在指定的座標。 |
 
 ## 世界
 

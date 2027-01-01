@@ -4,6 +4,8 @@ import ca.spottedleaf.moonrise.common.util.CoordinateUtils;
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import io.papermc.paper.entity.TeleportFlag;
 import io.papermc.paper.threadedregions.RegionizedServer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
@@ -396,6 +398,7 @@ public final class PluginTeleports {
             }
         }
         final Location target;
+        final List<TravelEvents.Diverted> diverted = new ArrayList<>(0);
         if (entity instanceof final ServerPlayer player) {
             if (player.isSleeping()) {
                 player.stopSleepInBed(true, false);
@@ -413,8 +416,18 @@ public final class PluginTeleports {
                 return false;
             }
             target = event.getTo();
-            if (LightConeConfig.get().plugins.paperTeleports() && !TravelEvents.firePassengers(entity, target, cause)) {
-                return false;
+            if (LightConeConfig.get().plugins.paperTeleports()) {
+                TickThread.ensureTickThread(entity, "Cannot teleport entity");
+                if (entity.isPassenger()) {
+                    entity.stopRiding(); // 自己先下車，再通知乘客
+                    if (entity.isPassenger()) {
+                        return false; // 下車被取消
+                    }
+                }
+                if (!TravelEvents.firePassengers(entity, target, cause, diverted)) {
+                    sendDiverted(diverted, cause);
+                    return false;
+                }
             }
         }
         TickThread.ensureTickThread(entity, "Cannot teleport entity");
@@ -436,7 +449,20 @@ public final class PluginTeleports {
         if (done) {
             arrived(handle, from, target, cause);
         }
+        sendDiverted(diverted, cause);
         return done;
+    }
+
+    /** 乘客的事件改去別的世界。載具最後沒有出發也要送走，他們的事件已經通過。 */
+    private static void sendDiverted(final List<TravelEvents.Diverted> diverted, final PlayerTeleportEvent.TeleportCause cause) {
+        for (final TravelEvents.Diverted passenger : diverted) {
+            RegionAccess.beforeEntity(passenger.entity());
+            if (passenger.isWaiting()) {
+                final Location elsewhere = passenger.to();
+                move(passenger.entity(), ((CraftWorld)elsewhere.getWorld()).getHandle(), new Vec3(elsewhere.getX(), elsewhere.getY(), elsewhere.getZ()),
+                    elsewhere.getYaw(), elsewhere.getPitch(), Vec3.ZERO, cause, 0L);
+            }
+        }
     }
 
     /**

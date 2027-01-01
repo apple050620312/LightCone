@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 15:48:44 +0800
+Subject: [PATCH] Make shulker alignment after changing worlds configurable
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+界伏蚌傳送到別的世界時對齊方塊，可以用 travel.align-shulkers 關閉。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index af5fc1f04e95765f451961616f5f8e9b66e9a6e7..1df84543c42ea0d1a06f2cd99cc2407c8421738f 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -4912,7 +4912,7 @@ public abstract class Entity
+         }
+         if (pos != null) {
+             lightcone.region.ForeignMoves.takeOver(this); // LightCone - 別的區域不可以改實體的位置
+-            if (this instanceof net.minecraft.world.entity.decoration.BlockAttachedEntity || this instanceof net.minecraft.world.entity.monster.Shulker) this.setPos(pos.x, pos.y, pos.z); else // LightCone - 展示框與畫另外記著附著的方塊，沒有一起更新的話，會回到原本世界的座標並連同物品消失
++            if (this instanceof net.minecraft.world.entity.decoration.BlockAttachedEntity || this instanceof net.minecraft.world.entity.monster.Shulker && lightcone.config.LightConeConfig.get().travel.alignShulkers()) this.setPos(pos.x, pos.y, pos.z); else // LightCone - 展示框與畫另外記著附著的方塊，沒有一起更新的話，會回到原本世界的座標並連同物品消失
+             this.setPosRaw(pos.x, pos.y, pos.z);
+         }
+         this.setOldPosAndRot();

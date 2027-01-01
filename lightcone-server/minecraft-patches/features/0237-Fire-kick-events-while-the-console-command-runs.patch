@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 15:43:44 +0800
+Subject: [PATCH] Fire kick events while the console command runs
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+排隊的外掛用主控台身分執行 kick、ban、ban-ip 時，先換到玩家所在的區域再中斷連線，PlayerKickEvent 才會在指令執行當中觸發。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/commands/BanIpCommands.java b/net/minecraft/server/commands/BanIpCommands.java
+index dee5e12db878c13392083a46496de88d0b5924c3..a861d8f6f3183babd5cbcebc6debba6a43730930 100644
+--- a/net/minecraft/server/commands/BanIpCommands.java
++++ b/net/minecraft/server/commands/BanIpCommands.java
+@@ -63,6 +63,7 @@ public class BanIpCommands {
+         }
+ 
+         for (ServerPlayer player : players) {
++            lightcone.plugin.RegionAccess.beforeEntity(player); // LightCone - 換到實體所在的區域
+             player.connection.disconnect(Component.translatable("multiplayer.disconnect.ip_banned"), org.bukkit.event.player.PlayerKickEvent.Cause.IP_BANNED); // Paper - kick event cause
+         }
+ 
+diff --git a/net/minecraft/server/commands/BanPlayerCommands.java b/net/minecraft/server/commands/BanPlayerCommands.java
+index c87bc86c57fde9d92e3927bdead5cdaf2e935744..32b72500bad4fff04f7d251d27e70f96f93f83ec 100644
+--- a/net/minecraft/server/commands/BanPlayerCommands.java
++++ b/net/minecraft/server/commands/BanPlayerCommands.java
+@@ -47,6 +47,7 @@ public class BanPlayerCommands {
+                 source.sendSuccess(() -> Component.translatable("commands.ban.success", Component.literal(player.name()), entry.getReasonMessage()), true);
+                 ServerPlayer online = source.getServer().getPlayerList().getPlayer(player.id());
+                 if (online != null) {
++                    lightcone.plugin.RegionAccess.beforeEntity(online); // LightCone - 換到實體所在的區域
+                     online.connection.disconnect(Component.translatable("multiplayer.disconnect.banned"), org.bukkit.event.player.PlayerKickEvent.Cause.BANNED); // Paper - kick event cause
+                 }
+             }
+diff --git a/net/minecraft/server/commands/KickCommand.java b/net/minecraft/server/commands/KickCommand.java
+index bf361ef4cbf2a55b8bba5a75111257fb2d6d471f..edfda471264e08e061419bdb8ffcd9963fff9ac5 100644
+--- a/net/minecraft/server/commands/KickCommand.java
++++ b/net/minecraft/server/commands/KickCommand.java
+@@ -43,6 +43,7 @@ public class KickCommand {
+ 
+         for (ServerPlayer player : players) {
+             if (!source.getServer().isSingleplayerOwner(player.nameAndId())) {
++                lightcone.plugin.RegionAccess.beforeEntity(player); // LightCone - 換到實體所在的區域
+                 player.connection.disconnect(reason, org.bukkit.event.player.PlayerKickEvent.Cause.KICKED); // Paper - kick event cause
+                 source.sendSuccess(() -> Component.translatable("commands.kick.success", player.getDisplayName(), reason), true);
+                 count++;

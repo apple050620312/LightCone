@@ -155,8 +155,9 @@ public final class LightConeConfig {
      * @param paperRespawn 死亡後重生時重設的狀態與觸發的事件和 Paper 相同
      * @param loadingScreen 傳送到遠處或別的世界時，一離開原地就顯示載入畫面
      * @param keepVelocity 外掛用 {@code teleportAsync} 傳送並要求保留速度時照做
+     * @param alignShulkers 界伏蚌傳送到別的世界時對齊方塊
      */
-    public record Travel(boolean keepScreens, boolean paperRespawn, boolean loadingScreen, boolean keepVelocity) {}
+    public record Travel(boolean keepScreens, boolean paperRespawn, boolean loadingScreen, boolean keepVelocity, boolean alignShulkers) {}
 
     /**
      * 大量生物時的重複計算。結果都和關閉時相同，{@code targetSearch} 的例外見設定說明。
@@ -439,7 +440,8 @@ public final class LightConeConfig {
             auto.read("travel.paper-respawn", "玩家死亡後重生、看完終界片尾回到主世界時和 Paper 相同：外掛給的飛行能力會重設，滲漿、織網等死亡時的效果會發生，沒有打開畫面就不會觸發關閉畫面的事件。關閉時與 Folia 相同，保留飛行能力、沒有這些效果，並多一次關閉事件。auto 平常是 true；從 CanvasMC 換過來時是 false，和原本相同。"),
             fromCanvas(yaml, "travel.loading-screen", "true 是玩家傳送到遠處或別的世界時，一離開原地就顯示載入畫面，到達後才消失。false 和 Paper、Folia 相同，等目的地準備好才換過去，傳到同一個世界的遠處時沒有載入畫面。傳到附近已經載入的地方時都不顯示。auto 是照 CanvasMC 的 display-world-load-screen-for-cross-region-transfers，沒有它的設定檔時是 false。",
                 canvas, "display-world-load-screen-for-cross-region-transfers", true, false).announce("傳送時先顯示載入畫面", announce),
-            bool(yaml, "travel.keep-velocity", true, "外掛用 teleportAsync 傳送玩家或實體，並指定保留速度時，抵達後照原本的速度繼續移動，和 Paper 相同。關閉時與 Folia 相同，不理會這個指定，抵達後一律停下來；彈射板、傳送門這類外掛會少了衝出去的效果。只影響 teleportAsync。")
+            bool(yaml, "travel.keep-velocity", true, "外掛用 teleportAsync 傳送玩家或實體，並指定保留速度時，抵達後照原本的速度繼續移動，和 Paper 相同。關閉時與 Folia 相同，不理會這個指定，抵達後一律停下來；彈射板、傳送門這類外掛會少了衝出去的效果。只影響 teleportAsync。"),
+            bool(yaml, "travel.align-shulkers", true, "界伏蚌傳送到別的世界時對齊方塊的中央，和原版相同。關閉時與 Folia 相同，停在指定的座標。")
         );
         this.entities = new Entities(
             bool(yaml, "entities.section-boxes", true, "查詢範圍內的實體時，先用連續存放的碰撞範圍排除碰不到的。結果與關閉時相同。"),
