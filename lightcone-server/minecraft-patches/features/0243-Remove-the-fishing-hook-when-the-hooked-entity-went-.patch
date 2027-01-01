@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:13:42 +0800
+Subject: [PATCH] Remove the fishing hook when the hooked entity went to
+ another region
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+勾到的玩家傳到遠處後，浮標想跟過去，卻不屬於同一個區域，每個 tick 都丟出例外並記錄。原版跟過去之後會因為離釣魚的人太遠而消失，
+所以直接移除。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/projectile/FishingHook.java b/net/minecraft/world/entity/projectile/FishingHook.java
+index 025cb5b12d2ebe373a475153110846d4a3939d0d..616759e114c6d693751f12a292fe5bfb8e61c9c4 100644
+--- a/net/minecraft/world/entity/projectile/FishingHook.java
++++ b/net/minecraft/world/entity/projectile/FishingHook.java
+@@ -209,6 +209,12 @@ public class FishingHook extends Projectile {
+             } else {
+                 if (this.currentState == FishingHook.FishHookState.HOOKED_IN_ENTITY) {
+                     if (this.hookedIn != null) {
++                        // LightCone start - 勾到的對象到了別的區域：原版會跟過去，再因為離釣魚的人太遠而消失
++                        if (!this.hookedIn.isRemoved() && this.hookedIn.level() == this.level() && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.hookedIn)) {
++                            this.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.DESPAWN);
++                            return;
++                        }
++                        // LightCone end - 勾到的對象到了別的區域
+                         if (!this.hookedIn.isRemoved() && this.hookedIn.canInteractWithLevel() && this.hookedIn.level().dimension() == this.level().dimension()
+                             )
+                          {
