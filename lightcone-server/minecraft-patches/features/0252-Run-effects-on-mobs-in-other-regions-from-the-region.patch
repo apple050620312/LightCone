@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 21:24:23 +0800
+Subject: [PATCH] Run effects on mobs in other regions from the region that
+ owns them
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+終界龍或嘎枝被傳到別的區域後，打爆水晶或嘎枝之心會直接改到牠：龍的階段在錯的區域切換，嘎枝則移除到一半失敗，留下清不掉的生物。
+現在排給牠所在的區域執行。龍追不到別的區域的玩家，所以只在玩家屬於同一個區域時才會追。
+
+惱鬼讀取主人的目標時，不再清掉別的區域的喚魔者的目標。兩條執行緒改同一份資料的修正，所以沒有開關。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/Mob.java b/net/minecraft/world/entity/Mob.java
+index c944a7afc222d7541eff31eeefee00691a6b676f..5b8e9afdb59216b5a487878ec7ce1491e8697678 100644
+--- a/net/minecraft/world/entity/Mob.java
++++ b/net/minecraft/world/entity/Mob.java
+@@ -274,7 +274,7 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
+     public @Nullable LivingEntity getTarget() {
+         // Folia start - region threading
+         if (this.target != null && (!lightcone.plugin.AsyncReads.canSee(this.target) || this.target.isRemoved())) { // LightCone - 排隊執行的外掛可以在自己的執行緒上讀寫
+-            this.target = null;
++            if (lightcone.plugin.AsyncReads.canSee(this)) this.target = null; // LightCone - 別的區域的生物只能讀，不可以清掉牠的目標
+             return null;
+         }
+         // Folia end - region threading
+diff --git a/net/minecraft/world/entity/boss/enderdragon/EnderDragon.java b/net/minecraft/world/entity/boss/enderdragon/EnderDragon.java
+index b362fb22fcb83acbaf12942b63fed30f8d89e53e..08f483e67db169b64fa24e1b74f3167002f35de1 100644
+--- a/net/minecraft/world/entity/boss/enderdragon/EnderDragon.java
++++ b/net/minecraft/world/entity/boss/enderdragon/EnderDragon.java
+@@ -951,7 +951,7 @@ public class EnderDragon extends Mob implements Enemy {
+     public void onCrystalDestroyed(final ServerLevel level, final EndCrystal crystal, final BlockPos pos, final DamageSource source) {
+         Player player;
+         if (source.getEntity() instanceof Player playerSource) {
+-            player = playerSource;
++            player = ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(playerSource) ? playerSource : null; // LightCone - 由龍所在的區域執行，追不到別的區域的玩家
+         } else {
+             player = level.getNearestPlayer(CRYSTAL_DESTROY_TARGETING, pos.getX(), pos.getY(), pos.getZ());
+         }
+diff --git a/net/minecraft/world/level/block/entity/CreakingHeartBlockEntity.java b/net/minecraft/world/level/block/entity/CreakingHeartBlockEntity.java
+index 9272f75f939eeccb0b163bd858446c371cfc52ff..a9c40fd2fd54e8056140512884f9b4d9f47233fd 100644
+--- a/net/minecraft/world/level/block/entity/CreakingHeartBlockEntity.java
++++ b/net/minecraft/world/level/block/entity/CreakingHeartBlockEntity.java
+@@ -318,18 +318,28 @@ public class CreakingHeartBlockEntity extends BlockEntity {
+         Optional<Creaking> creakingProtector = this.getCreakingProtector();
+         if (creakingProtector.isPresent()) {
+             Creaking creaking = creakingProtector.get();
+-            if (damageSource == null) {
+-                creaking.tearDown();
++            // LightCone start - 由嘎枝所在的區域移除
++            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(creaking)) {
++                lightcone$remove(creaking, damageSource);
+             } else {
+-                creaking.creakingDeathEffects(damageSource);
+-                creaking.setTearingDown();
+-                creaking.setHealth(0.0F);
++                creaking.getBukkitEntity().taskScheduler.schedule((Creaking there) -> lightcone$remove(there, damageSource), null, 1L);
+             }
+ 
+             this.clearCreakingInfo();
+         }
+     }
+ 
++    private static void lightcone$remove(final Creaking creaking, final @Nullable DamageSource damageSource) {
++        if (damageSource == null) {
++            creaking.tearDown();
++        } else {
++            creaking.creakingDeathEffects(damageSource);
++            creaking.setTearingDown();
++            creaking.setHealth(0.0F);
++        }
++    }
++    // LightCone end - 由嘎枝所在的區域移除
++
+     public boolean isProtector(final Creaking creaking) {
+         return this.getCreakingProtector().map(c -> c == creaking).orElse(false);
+     }
+diff --git a/net/minecraft/world/level/dimension/end/EnderDragonFight.java b/net/minecraft/world/level/dimension/end/EnderDragonFight.java
+index 281a5154d58e6d7af0e38f9ac7ed1c2a414c15e1..0e35c2c0a815e164f2af611946c00665a1e3e536 100644
+--- a/net/minecraft/world/level/dimension/end/EnderDragonFight.java
++++ b/net/minecraft/world/level/dimension/end/EnderDragonFight.java
+@@ -649,6 +649,15 @@ public class EnderDragonFight extends SavedData {
+         } else {
+             this.updateCrystalCount();
+             if (this.level.getEntity(this.dragonUUID) instanceof EnderDragon actuallyDragon) {
++                // LightCone start - 由龍所在的區域執行
++                if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(actuallyDragon)) {
++                    final net.minecraft.core.BlockPos crystalPos = crystal.blockPosition();
++                    actuallyDragon.getBukkitEntity().taskScheduler.schedule((EnderDragon dragon) -> {
++                        if (dragon.level() == this.level) dragon.onCrystalDestroyed(this.level, crystal, crystalPos, source);
++                    }, null, 1L);
++                    return;
++                }
++                // LightCone end - 由龍所在的區域執行
+                 actuallyDragon.onCrystalDestroyed(this.level, crystal, crystal.blockPosition(), source);
+             }
+         }

@@ -1,0 +1,379 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 21:24:22 +0800
+Subject: [PATCH] Complete advancements of distant players on their own tick
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+玩家離開之後，留在原地的生物才治療完成、生下小孩或撿起他丟的物品時，會從別的區域完成玩家的進度、發獎勵並累計統計。兩條執行緒同時
+改玩家的資料，獎勵與經驗可能遺失，玩家可能被踢下線，治療中的殭屍村民也可能消失。
+
+玩家不屬於目前區域時，把條件要看的生物複製成沒有加入世界的副本，整個判定交給玩家自己的 tick。在觸發的入口處理，所以狐狸、海龜、
+閃電、伏聆催化體、TNT 與外掛直接觸發的都一樣。對象是玩家時不能複製，只判定沒有指定對象的條件。雷擊只在有玩家可能通過閃電本身的
+條件時才複製周圍的生物。外掛建立的假玩家沒有自己的 tick，照原本的方式當場做。
+
+玩家在別的區域時，他的 TNT 炸死生物，擊殺種類原本會多算一次，也一併修正。複製終界龍時不通知外掛。兩條執行緒改同一份資料的修正，
+所以沒有開關。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/advancements/triggers/BredAnimalsTrigger.java b/net/minecraft/advancements/triggers/BredAnimalsTrigger.java
+index a9ea860c0ec362b46d89d8530f9a7982b99f6da5..67cb3632df1297db6d422b867145a2357e7082e6 100644
+--- a/net/minecraft/advancements/triggers/BredAnimalsTrigger.java
++++ b/net/minecraft/advancements/triggers/BredAnimalsTrigger.java
+@@ -21,6 +21,17 @@ public class BredAnimalsTrigger extends SimpleCriterionTrigger<BredAnimalsTrigge
+     }
+ 
+     public void trigger(final ServerPlayer player, final Animal parent, final Animal partner, final @Nullable AgeableMob child) {
++        // LightCone start - 玩家在別的區域時由他自己判定
++        if (lightcone.region.RemoteTriggers.isRemote(player)) {
++            final Animal parentCopy = lightcone.region.RemoteTriggers.copy(parent);
++            final Animal partnerCopy = lightcone.region.RemoteTriggers.copy(partner);
++            final AgeableMob childCopy = lightcone.region.RemoteTriggers.copy(child);
++            if (parentCopy != null && partnerCopy != null && (child == null || childCopy != null)) {
++                lightcone.region.RemoteTriggers.handOver(player, there -> this.trigger(there, parentCopy, partnerCopy, childCopy));
++            }
++            return;
++        }
++        // LightCone end - 玩家在別的區域時由他自己判定
+         LootContext parentContext = EntityPredicate.createContext(player, parent);
+         LootContext partnerContext = EntityPredicate.createContext(player, partner);
+         LootContext childContext = child != null ? EntityPredicate.createContext(player, child) : null;
+diff --git a/net/minecraft/advancements/triggers/ChanneledLightningTrigger.java b/net/minecraft/advancements/triggers/ChanneledLightningTrigger.java
+index 64119b26f1fb0b45d0f3cfb92093f902f97dea9b..84d02c217ec9131eb428813be1976604f8278645 100644
+--- a/net/minecraft/advancements/triggers/ChanneledLightningTrigger.java
++++ b/net/minecraft/advancements/triggers/ChanneledLightningTrigger.java
+@@ -22,6 +22,13 @@ public class ChanneledLightningTrigger extends SimpleCriterionTrigger<ChanneledL
+     }
+ 
+     public void trigger(final ServerPlayer player, final Collection<? extends Entity> victims) {
++        // LightCone start - 玩家在別的區域時由他自己判定
++        if (lightcone.region.RemoteTriggers.isRemote(player)) {
++            final List<Entity> victimCopies = lightcone.region.RemoteTriggers.copies(victims);
++            lightcone.region.RemoteTriggers.handOver(player, there -> this.trigger(there, victimCopies));
++            return;
++        }
++        // LightCone end - 玩家在別的區域時由他自己判定
+         List<LootContext> victimsContexts = victims.stream().map(v -> EntityPredicate.createContext(player, v)).collect(Collectors.toList());
+         this.trigger(player, t -> t.matches(victimsContexts));
+     }
+diff --git a/net/minecraft/advancements/triggers/CuredZombieVillagerTrigger.java b/net/minecraft/advancements/triggers/CuredZombieVillagerTrigger.java
+index 012707a94297915f32341a10bc8b130643958b4d..146d0312818dc5d9f576f0a783633754d3da3fc2 100644
+--- a/net/minecraft/advancements/triggers/CuredZombieVillagerTrigger.java
++++ b/net/minecraft/advancements/triggers/CuredZombieVillagerTrigger.java
+@@ -20,6 +20,16 @@ public class CuredZombieVillagerTrigger extends SimpleCriterionTrigger<CuredZomb
+     }
+ 
+     public void trigger(final ServerPlayer player, final Zombie zombie, final Villager villager) {
++        // LightCone start - 玩家在別的區域時由他自己判定
++        if (lightcone.region.RemoteTriggers.isRemote(player)) {
++            final Zombie zombieCopy = lightcone.region.RemoteTriggers.copy(zombie);
++            final Villager villagerCopy = lightcone.region.RemoteTriggers.copy(villager);
++            if (zombieCopy != null && villagerCopy != null) {
++                lightcone.region.RemoteTriggers.handOver(player, there -> this.trigger(there, zombieCopy, villagerCopy));
++            }
++            return;
++        }
++        // LightCone end - 玩家在別的區域時由他自己判定
+         LootContext zombieContext = EntityPredicate.createContext(player, zombie);
+         LootContext villagerContext = EntityPredicate.createContext(player, villager);
+         this.trigger(player, t -> t.matches(zombieContext, villagerContext));
+diff --git a/net/minecraft/advancements/triggers/KilledTrigger.java b/net/minecraft/advancements/triggers/KilledTrigger.java
+index 6467b1c25900b6c17556e355de01d92c1d2c4e70..879d5b3dfba9c1d1df79fcbe6b8ab1218870bddc 100644
+--- a/net/minecraft/advancements/triggers/KilledTrigger.java
++++ b/net/minecraft/advancements/triggers/KilledTrigger.java
+@@ -20,7 +20,19 @@ public class KilledTrigger extends SimpleCriterionTrigger<KilledTrigger.TriggerI
+         return KilledTrigger.TriggerInstance.CODEC;
+     }
+ 
+-    public void trigger(final ServerPlayer player, final Entity entity, final DamageSource killingBlow) {
++    public void trigger(final ServerPlayer player, final @org.jspecify.annotations.Nullable Entity entity, final DamageSource killingBlow) { // LightCone - 玩家在別的區域時由他自己判定
++        // LightCone start - 玩家在別的區域時由他自己判定
++        if (lightcone.region.RemoteTriggers.isRemote(player)) {
++            final Entity entityCopy = lightcone.region.RemoteTriggers.copy(entity);
++            final DamageSource sourceCopy = lightcone.region.RemoteTriggers.copy(killingBlow, player);
++            lightcone.region.RemoteTriggers.handOver(player, there -> this.trigger(there, entityCopy, sourceCopy));
++            return;
++        }
++        if (entity == null) { // 對象是玩家，不能複製
++            this.trigger(player, t -> t.entity().isEmpty() && t.matches(player, null, killingBlow));
++            return;
++        }
++        // LightCone end - 玩家在別的區域時由他自己判定
+         LootContext entityContext = EntityPredicate.createContext(player, entity);
+         this.trigger(player, t -> t.matches(player, entityContext, killingBlow));
+     }
+diff --git a/net/minecraft/advancements/triggers/LightningStrikeTrigger.java b/net/minecraft/advancements/triggers/LightningStrikeTrigger.java
+index c6f3df4106b7519c61716acff900d9e8d0854490..0a9f95b29799619348b45460d3cba712374861d3 100644
+--- a/net/minecraft/advancements/triggers/LightningStrikeTrigger.java
++++ b/net/minecraft/advancements/triggers/LightningStrikeTrigger.java
+@@ -22,11 +22,46 @@ public class LightningStrikeTrigger extends SimpleCriterionTrigger<LightningStri
+     }
+ 
+     public void trigger(final ServerPlayer player, final LightningBolt lightning, final List<Entity> entitiesAround) {
++        // LightCone start - 玩家在別的區域時由他自己判定
++        if (lightcone.region.RemoteTriggers.isRemote(player)) {
++            this.lightcone$triggerRemote(List.of(player), lightning, entitiesAround);
++            return;
++        }
++        // LightCone end - 玩家在別的區域時由他自己判定
+         List<LootContext> entitiesAroundContexts = entitiesAround.stream().map(v -> EntityPredicate.createContext(player, v)).collect(Collectors.toList());
+         LootContext lightningContext = EntityPredicate.createContext(player, lightning);
+         this.trigger(player, t -> t.matches(lightningContext, entitiesAroundContexts));
+     }
+ 
++    // LightCone start - 玩家在別的區域時由他自己判定
++    /** 周圍的生物可能很多，所以只在有人可能通過時複製一次，由各個玩家輪流判定。 */
++    public void lightcone$triggerRemote(final List<ServerPlayer> nearby, final LightningBolt lightning, final List<Entity> entitiesAround) {
++        // 先看閃電本身的條件，例如原版要求在 30 格內。只讀玩家的位置與世界，不讀他的進度
++        final List<TriggerInstance> used = new java.util.ArrayList<>();
++        for (final net.minecraft.advancements.AdvancementHolder advancement : ((net.minecraft.server.level.ServerLevel)lightning.level()).getServer().getAdvancements().getAllAdvancements()) {
++            for (final Criterion<?> criterion : advancement.value().criteria().values()) {
++                if (criterion.triggerInstance() instanceof final TriggerInstance instance) {
++                    used.add(instance);
++                }
++            }
++        }
++        final List<ServerPlayer> players = nearby.stream().filter(player -> {
++            final LootContext context = EntityPredicate.createContext(player, lightning);
++            return used.stream().anyMatch(instance -> instance.lightning().isEmpty() || instance.lightning().get().value().test(context));
++        }).toList();
++        if (players.isEmpty()) {
++            return;
++        }
++        final LightningBolt lightningCopy = lightcone.region.RemoteTriggers.copy(lightning);
++        if (lightningCopy == null) {
++            return;
++        }
++        lightningCopy.lightcone$copyStrike(lightning);
++        final List<Entity> aroundCopies = lightcone.region.RemoteTriggers.copies(entitiesAround);
++        lightcone.region.RemoteTriggers.handOverInTurn(players, there -> this.trigger(there, lightningCopy, aroundCopies));
++    }
++    // LightCone end - 玩家在別的區域時由他自己判定
++
+     public record TriggerInstance(
+         @Override Optional<Holder<LootItemCondition>> player, Optional<Holder<LootItemCondition>> lightning, Optional<Holder<LootItemCondition>> bystander
+     ) implements SimpleCriterionTrigger.SimpleInstance {
+diff --git a/net/minecraft/advancements/triggers/PickedUpItemTrigger.java b/net/minecraft/advancements/triggers/PickedUpItemTrigger.java
+index af91f6ce8ed7b9d14bf08e762879cd18282d57aa..ded065828dc198a22922a7e59f84c6693f1249a8 100644
+--- a/net/minecraft/advancements/triggers/PickedUpItemTrigger.java
++++ b/net/minecraft/advancements/triggers/PickedUpItemTrigger.java
+@@ -22,6 +22,16 @@ public class PickedUpItemTrigger extends SimpleCriterionTrigger<PickedUpItemTrig
+     }
+ 
+     public void trigger(final ServerPlayer player, final ItemStack itemStack, final @Nullable Entity entity) {
++        // LightCone start - 玩家在別的區域時由他自己判定
++        if (lightcone.region.RemoteTriggers.isRemote(player)) {
++            final ItemStack stackCopy = itemStack.copy();
++            final Entity entityCopy = lightcone.region.RemoteTriggers.copy(entity);
++            if (entity == null || entityCopy != null) {
++                lightcone.region.RemoteTriggers.handOver(player, there -> this.trigger(there, stackCopy, entityCopy));
++            }
++            return;
++        }
++        // LightCone end - 玩家在別的區域時由他自己判定
+         LootContext context = EntityPredicate.createContext(player, entity);
+         this.trigger(player, t -> t.matches(player, itemStack, context));
+     }
+diff --git a/net/minecraft/advancements/triggers/PlayerHurtEntityTrigger.java b/net/minecraft/advancements/triggers/PlayerHurtEntityTrigger.java
+index b7dc9d0c07061a462bacda7c20076910036210f3..42c12906828e5cd3b7c92a8ddf656ff11240b96b 100644
+--- a/net/minecraft/advancements/triggers/PlayerHurtEntityTrigger.java
++++ b/net/minecraft/advancements/triggers/PlayerHurtEntityTrigger.java
+@@ -23,6 +23,18 @@ public class PlayerHurtEntityTrigger extends SimpleCriterionTrigger<PlayerHurtEn
+     public void trigger(
+         final ServerPlayer player, final Entity victim, final DamageSource source, final float originalDamage, final float actualDamage, final boolean blocked
+     ) {
++        // LightCone start - 玩家在別的區域時由他自己判定
++        if (lightcone.region.RemoteTriggers.isRemote(player)) {
++            final Entity victimCopy = lightcone.region.RemoteTriggers.copy(victim);
++            final DamageSource sourceCopy = lightcone.region.RemoteTriggers.copy(source, player);
++            lightcone.region.RemoteTriggers.handOver(player, there -> this.trigger(there, victimCopy, sourceCopy, originalDamage, actualDamage, blocked));
++            return;
++        }
++        if (victim == null) { // 對象是玩家，不能複製
++            this.trigger(player, t -> t.entity().isEmpty() && t.matches(player, null, source, originalDamage, actualDamage, blocked));
++            return;
++        }
++        // LightCone end - 玩家在別的區域時由他自己判定
+         LootContext victimContext = EntityPredicate.createContext(player, victim);
+         this.trigger(player, t -> t.matches(player, victimContext, source, originalDamage, actualDamage, blocked));
+     }
+diff --git a/net/minecraft/advancements/triggers/SummonedEntityTrigger.java b/net/minecraft/advancements/triggers/SummonedEntityTrigger.java
+index 93e35517c269e7d3d9a071d8d0f0721ad6fcc241..5904e98c829c76d5dd76dec587ea0896daec302a 100644
+--- a/net/minecraft/advancements/triggers/SummonedEntityTrigger.java
++++ b/net/minecraft/advancements/triggers/SummonedEntityTrigger.java
+@@ -19,6 +19,15 @@ public class SummonedEntityTrigger extends SimpleCriterionTrigger<SummonedEntity
+     }
+ 
+     public void trigger(final ServerPlayer player, final Entity entity) {
++        // LightCone start - 玩家在別的區域時由他自己判定
++        if (lightcone.region.RemoteTriggers.isRemote(player)) {
++            final Entity copy = lightcone.region.RemoteTriggers.copy(entity);
++            if (copy != null) {
++                lightcone.region.RemoteTriggers.handOver(player, there -> this.trigger(there, copy));
++            }
++            return;
++        }
++        // LightCone end - 玩家在別的區域時由他自己判定
+         LootContext context = EntityPredicate.createContext(player, entity);
+         this.trigger(player, t -> t.matches(context));
+     }
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 2582efa587f767ee67ad92e2e6225f0cf9472238..cdd28add9eb94787f5b0dd559ae61ca44fa77f39 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -1605,8 +1605,8 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+     }
+ 
+     // LightCone start - 擊殺者在別的區域
+-    /** 和 {@link #awardKillScore} 相同，但死者不在這個區域。{@code direct} 代表最後一擊來自這位玩家；{@code copy} 是沒有加入世界的副本，可能是 null。 */
+-    public void lightcone$awardRemoteKill(final String victimName, final EntityType<?> victimType, final boolean direct, final @Nullable Entity copy, final DamageSource killingBlow) {
++    /** 和 {@link #awardKillScore} 相同，但死者不在這個區域。{@code direct} 代表最後一擊來自這位玩家、而且 {@link #killedEntity} 不會再計算。進度由 RemoteKills 另外觸發。 */
++    public void lightcone$awardRemoteKill(final String victimName, final EntityType<?> victimType, final boolean direct) {
+         final ScoreHolder victim = ScoreHolder.forNameOnly(victimName);
+         this.level().getCraftServer().getScoreboardManager().forAllObjectives(ObjectiveCriteria.KILL_COUNT_ALL, this, ScoreAccess::increment);
+         if (victimType == net.minecraft.world.entity.EntityTypes.PLAYER) {
+@@ -1620,9 +1620,6 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         }
+         this.handleTeamKill(this, victim, ObjectiveCriteria.TEAM_KILL);
+         this.handleTeamKill(victim, this, ObjectiveCriteria.KILLED_BY_TEAM);
+-        if (copy != null) {
+-            CriteriaTriggers.PLAYER_KILLED_ENTITY.trigger(this, copy, killingBlow);
+-        }
+     }
+     // LightCone end - 擊殺者在別的區域
+ 
+diff --git a/net/minecraft/world/entity/LightningBolt.java b/net/minecraft/world/entity/LightningBolt.java
+index 917ffa1e62684332dff054c7478e046f104d70a7..9fae540c14d27e45f2fbef7106dbe82c40555616 100644
+--- a/net/minecraft/world/entity/LightningBolt.java
++++ b/net/minecraft/world/entity/LightningBolt.java
+@@ -128,9 +128,12 @@ public class LightningBolt extends Entity {
+                             entityx -> entityx.isAlive() && !this.hitEntities.contains(entityx)
+                         );
+ 
++                    final List<ServerPlayer> lightcone$remote = new java.util.ArrayList<>(0); // LightCone - 玩家在別的區域時由他自己判定
+                     for (ServerPlayer player : ((ServerLevel)this.level()).getPlayers(playerx -> playerx.distanceTo(this) < 256.0F)) {
++                        if (lightcone.region.RemoteTriggers.isRemote(player)) { lightcone$remote.add(player); continue; } // LightCone - 玩家在別的區域時由他自己判定
+                         CriteriaTriggers.LIGHTNING_STRIKE.trigger(player, this, viewers);
+                     }
++                    if (!lightcone$remote.isEmpty()) CriteriaTriggers.LIGHTNING_STRIKE.lightcone$triggerRemote(lightcone$remote, this, viewers); // LightCone - 玩家在別的區域時由他自己判定
+                 }
+ 
+                 this.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause
+@@ -274,6 +277,14 @@ public class LightningBolt extends Entity {
+     protected void addAdditionalSaveData(final ValueOutput output) {
+     }
+ 
++    // LightCone start - 玩家在別的區域時由他自己判定
++    /** 進度會看、但存檔時不會保存的部分。 */
++    public void lightcone$copyStrike(final LightningBolt from) {
++        this.blocksSetOnFire = from.blocksSetOnFire;
++        this.hitEntities.addAll(lightcone.region.RemoteTriggers.copies(from.hitEntities));
++    }
++    // LightCone end - 玩家在別的區域時由他自己判定
++
+     public int getBlocksSetOnFire() {
+         return this.blocksSetOnFire;
+     }
+diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
+index 27007d9a14081edf865e1b7ca703b87d2dbb2362..952c34f2a88886a63e713193552cf96f9a35f632 100644
+--- a/net/minecraft/world/entity/LivingEntity.java
++++ b/net/minecraft/world/entity/LivingEntity.java
+@@ -2509,7 +2509,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+                 if (this instanceof ServerPlayer serverPlayer) {
+                     serverPlayer.awardStat(Stats.DAMAGE_RESISTED, Math.round(damageResisted * 10.0F));
+                 } else if (damageSource.getEntity() instanceof ServerPlayer) {
+-                    ((ServerPlayer)damageSource.getEntity()).awardStat(Stats.DAMAGE_DEALT_RESISTED, Math.round(damageResisted * 10.0F));
++                    lightcone.region.RemoteTriggers.run((ServerPlayer)damageSource.getEntity(), there -> there.awardStat(Stats.DAMAGE_DEALT_RESISTED, Math.round(damageResisted * 10.0F))); // LightCone - 玩家在別的區域時由他自己判定
+                 }
+             }
+         }
+@@ -2628,7 +2628,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+                     if (this instanceof ServerPlayer) {
+                         ((ServerPlayer)this).awardStat(Stats.DAMAGE_RESISTED, Math.round(damageResisted * 10.0F));
+                     } else if (source.getEntity() instanceof ServerPlayer) {
+-                        ((ServerPlayer)source.getEntity()).awardStat(Stats.DAMAGE_DEALT_RESISTED, Math.round(damageResisted * 10.0F));
++                        lightcone.region.RemoteTriggers.run((ServerPlayer)source.getEntity(), there -> there.awardStat(Stats.DAMAGE_DEALT_RESISTED, Math.round(damageResisted * 10.0F))); // LightCone - 玩家在別的區域時由他自己判定
+                     }
+                 }
+             }
+@@ -2667,7 +2667,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+             }
+             // CraftBukkit end
+             if (absorbedDamage > 0.0F && absorbedDamage < 3.4028235E37F && source.getEntity() instanceof ServerPlayer serverPlayer) {
+-                serverPlayer.awardStat(Stats.DAMAGE_DEALT_ABSORBED, Math.round(absorbedDamage * 10.0F));
++                lightcone.region.RemoteTriggers.run(serverPlayer, there -> there.awardStat(Stats.DAMAGE_DEALT_ABSORBED, Math.round(absorbedDamage * 10.0F))); // LightCone - 玩家在別的區域時由他自己判定
+             }
+ 
+             // CraftBukkit start
+diff --git a/net/minecraft/world/entity/animal/Animal.java b/net/minecraft/world/entity/animal/Animal.java
+index 0814912f7b9e6ab1f8037006a2224b57e1ef241b..be89dd6838e7d4a8d58ce2de2f4373e60c7c928b 100644
+--- a/net/minecraft/world/entity/animal/Animal.java
++++ b/net/minecraft/world/entity/animal/Animal.java
+@@ -258,7 +258,7 @@ public abstract class Animal extends AgeableMob {
+         if (player == null) player = partner.getLoveCause();
+         if (player != null) {
+             // Paper end - Call EntityBreedEvent
+-            player.awardStat(Stats.ANIMALS_BRED);
++            lightcone.region.RemoteTriggers.run(player, there -> there.awardStat(Stats.ANIMALS_BRED)); // LightCone - 玩家在別的區域時由他自己判定
+             CriteriaTriggers.BRED_ANIMALS.trigger(player, this, partner, offspring);
+         } // Paper - Call EntityBreedEvent
+         this.setAge(6000);
+diff --git a/net/minecraft/world/entity/animal/fox/Fox.java b/net/minecraft/world/entity/animal/fox/Fox.java
+index f82cd169935aa47552c0a346e1a222983bbd4dd2..720ec83ec07785395dae79308df58d3a70cbfd6d 100644
+--- a/net/minecraft/world/entity/animal/fox/Fox.java
++++ b/net/minecraft/world/entity/animal/fox/Fox.java
+@@ -916,7 +916,7 @@ public class Fox extends Animal {
+                 // CraftBukkit end - call EntityBreedEvent
+ 
+                 if (loveCause != null) {
+-                    loveCause.awardStat(Stats.ANIMALS_BRED);
++                    lightcone.region.RemoteTriggers.run(loveCause, there -> there.awardStat(Stats.ANIMALS_BRED)); // LightCone - 玩家在別的區域時由他自己判定
+                     CriteriaTriggers.BRED_ANIMALS.trigger(loveCause, this.animal, this.partner, offspring);
+                 }
+ 
+diff --git a/net/minecraft/world/entity/animal/turtle/Turtle.java b/net/minecraft/world/entity/animal/turtle/Turtle.java
+index ceacc8f0f0ff109f927ec1849ba784651f6edf6e..8b98d6de402a1c3136a6f4a3c75edf492e50255c 100644
+--- a/net/minecraft/world/entity/animal/turtle/Turtle.java
++++ b/net/minecraft/world/entity/animal/turtle/Turtle.java
+@@ -315,7 +315,7 @@ public class Turtle extends Animal {
+             // Paper end - Add EntityFertilizeEggEvent event
+ 
+             if (loveCause != null) {
+-                loveCause.awardStat(Stats.ANIMALS_BRED);
++                lightcone.region.RemoteTriggers.run(loveCause, there -> there.awardStat(Stats.ANIMALS_BRED)); // LightCone - 玩家在別的區域時由他自己判定
+                 CriteriaTriggers.BRED_ANIMALS.trigger(loveCause, this.animal, this.partner, null);
+             }
+ 
+diff --git a/net/minecraft/world/entity/boss/enderdragon/phases/EnderDragonPhaseManager.java b/net/minecraft/world/entity/boss/enderdragon/phases/EnderDragonPhaseManager.java
+index 21ff455aee8be31b5e905dced613978ea6ffa2cd..30bdf96476d7d14b524cbe010f2141eb4740acb8 100644
+--- a/net/minecraft/world/entity/boss/enderdragon/phases/EnderDragonPhaseManager.java
++++ b/net/minecraft/world/entity/boss/enderdragon/phases/EnderDragonPhaseManager.java
+@@ -29,7 +29,7 @@ public class EnderDragonPhaseManager {
+                 (this.currentPhase == null) ? null : org.bukkit.craftbukkit.entity.CraftEnderDragon.getBukkitPhase(this.currentPhase.getPhase()),
+                 org.bukkit.craftbukkit.entity.CraftEnderDragon.getBukkitPhase(target)
+             );
+-            if (!event.callEvent()) {
++            if (!lightcone.region.RemoteKills.isCopying() && !event.callEvent()) { // LightCone - 玩家在別的區域時由他自己判定
+                 return;
+             }
+             target = org.bukkit.craftbukkit.entity.CraftEnderDragon.getMinecraftPhase(event.getNewPhase());
+diff --git a/net/minecraft/world/entity/player/Player.java b/net/minecraft/world/entity/player/Player.java
+index 6fcbb52b036aead0d24969ea3863166f2ab34295..1f462eda3496065f441f331a70958aaacdcb8081 100644
+--- a/net/minecraft/world/entity/player/Player.java
++++ b/net/minecraft/world/entity/player/Player.java
+@@ -1706,6 +1706,13 @@ public abstract class Player extends Avatar implements ContainerUser {
+ 
+     @Override
+     public boolean killedEntity(final ServerLevel level, final LivingEntity entity, final DamageSource source) {
++        // LightCone start - 玩家在別的區域時由他自己判定
++        if (this instanceof net.minecraft.server.level.ServerPlayer player && lightcone.region.RemoteTriggers.isRemote(player)) {
++            final var type = entity.getType();
++            lightcone.region.RemoteTriggers.handOver(player, there -> there.awardStat(Stats.ENTITY_KILLED.get(type)));
++            return true;
++        }
++        // LightCone end - 玩家在別的區域時由他自己判定
+         this.awardStat(Stats.ENTITY_KILLED.get(entity.getType()));
+         return true;
+     }

@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 20:34:40 +0800
+Subject: [PATCH] Charge waits during the synchronous tick to every plugin that
+ ran
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+每個 tick 停住所有區域執行同步工作時，等待原本全部算在排第一個的外掛身上，/lightcone plugins 會指錯外掛。現在記在獨立的項目，並記下
+每個外掛執行多久。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/scheduler/CraftScheduler.java b/src/main/java/org/bukkit/craftbukkit/scheduler/CraftScheduler.java
+index 439b072857ffebb5cc893ce0bee6080e4d4b682c..784503b69bfb5f7115ba29b658f3897e8a8fb1e7 100644
+--- a/src/main/java/org/bukkit/craftbukkit/scheduler/CraftScheduler.java
++++ b/src/main/java/org/bukkit/craftbukkit/scheduler/CraftScheduler.java
+@@ -516,7 +516,7 @@ public class CraftScheduler implements BukkitScheduler {
+         // LightCone end - 同步工作太多的外掛只拖慢自己
+             if (!entered && ready.peek().getPeriod() >= CraftTask.NO_REPEATING) {
+                 entered = true;
+-                batch = lightcone.plugin.PluginCalls.enterTask(ready.peek().getOwner(), true);
++                batch = lightcone.plugin.TickStops.enter();
+                 this.parsePending(); // 等待期間可能有別的執行緒取消工作
+                 continue;
+             }
+@@ -533,6 +533,7 @@ public class CraftScheduler implements BukkitScheduler {
+                 this.currentTask = task;
+                 this.lightcone$backlogs.begin(); // LightCone - 同步工作太多的外掛只拖慢自己
+                 final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterTask(task.getOwner(), false); // LightCone - 恢復同步排程器
++                final long started = System.nanoTime(); // LightCone - 恢復同步排程器
+                 try {
+                     task.run();
+                 } catch (final Throwable throwable) {
+@@ -549,6 +550,7 @@ public class CraftScheduler implements BukkitScheduler {
+                         new com.destroystokyo.paper.event.server.ServerExceptionEvent(new com.destroystokyo.paper.exception.ServerSchedulerException(logMessage, throwable, task)));
+                     // Paper end
+                 } finally {
++                    if (batch != null) lightcone.plugin.TickStops.ran(task.getOwner().getName(), System.nanoTime() - started); // LightCone - 恢復同步排程器
+                     lightcone.plugin.PluginCalls.exit(queued); // LightCone - 恢復同步排程器
+                     this.currentTask = null;
+                 }

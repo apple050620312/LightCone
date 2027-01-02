@@ -14,6 +14,7 @@ import lightcone.metrics.Metrics;
 import lightcone.metrics.TickMeter;
 import lightcone.plugin.GateStats;
 import lightcone.plugin.PluginCalls;
+import lightcone.plugin.TickStops;
 import lightcone.world.LoadFailures;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
@@ -129,8 +130,15 @@ public final class LightConeCommand extends Command {
             text.append(Component.text("沒有排隊執行的外掛"));
             return;
         }
+        final Map<String, Long> shares = TickStops.shares(stats);
+        final GateStats.Snapshot stop = stats.remove(TickStops.OWNER);
+        if (stop != null) {
+            final long shared = shares.values().stream().mapToLong(Long::longValue).sum();
+            line(text, "停住所有區域執行同步工作", stop.reserves() + " 次，等大家停下來 " + millis(stop.reserveWaitNanos()) + "，讓別人等待 "
+                + millis(Math.max(0L, stop.blockedNanos() - shared)) + "；執行期間的等待依當時各自執行的時間估算，算給下面的外掛", NamedTextColor.WHITE);
+        }
         stats.forEach((plugin, stat) -> line(text, plugin,
-            "呼叫 " + stat.calls() + " 次，執行 " + millis(stat.runNanos()) + "，讓別人等待 " + millis(stat.blockedNanos())
+            "呼叫 " + stat.calls() + " 次，執行 " + millis(stat.runNanos()) + "，讓別人等待 " + millis(stat.blockedNanos() + shares.getOrDefault(plugin, 0L))
                 + "；中途獨占 " + stat.borrows() + " 次共等 " + millis(stat.borrowWaitNanos())
                 + "，預先獨占 " + stat.reserves() + " 次共等 " + millis(stat.reserveWaitNanos())
                 + "；先取得權杖 " + stat.holds() + "，跟著對象獨占 " + stat.followBorrows() + "，讓別人前進 " + stat.advances() + "，因鎖讓行 " + (stat.lockHandoffs() + stat.lockPasses()) + "，衝突 " + stat.conflicts(),

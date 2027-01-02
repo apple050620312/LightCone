@@ -128,6 +128,8 @@ public final class PluginGate<R> {
         long releasedAt;
         /** 最近執行的外掛，用來歸屬別人的等待時間。 */
         GateStats blame;
+        /** 正在執行 {@link TickStops} 時是它的統計：大家從頭等到尾，不能算在中途剛好輪到的外掛身上。 */
+        GateStats stop;
         /** 最外層外掛呼叫的原因，通常是事件，只供診斷。 */
         Object cause;
         /** 以下到 {@link #asked} 只在 {@link State#AWAITING} 與 {@link State#RETURNING} 使用。從什麼時候開始等，以及等多久之後才讓別人先走。 */
@@ -392,6 +394,7 @@ public final class PluginGate<R> {
         }
         Call leaked = me.call;
         me.call = null;
+        me.stop = null;
         mutex.lock();
         try {
             endUnit(me);
@@ -1194,6 +1197,9 @@ public final class PluginGate<R> {
         waited |= overtakenBeforeEnter(me);
         long now = threads.nanoTime();
         chargeRun(me, now);
+        if (me.call == null) {
+            me.stop = entry.plugin.equals(TickStops.OWNER) ? entry : null;
+        }
         me.call = new Call(entry, reserve, me.call, me.overtakes);
         me.blame = entry;
         entry.calls++;
@@ -1343,6 +1349,7 @@ public final class PluginGate<R> {
             me.blame = me.call.payer;
         } else {
             me.cause = null;
+            me.stop = null;
             // 權利留到工作單位結束時，這次呼叫結束不會改變任何人能不能往前走，不必搶 mutex；關閉伺服器時要記下有進展
             if (me.region == null || !me.used || closed) {
                 mutex.lock();
@@ -2391,7 +2398,7 @@ public final class PluginGate<R> {
     /** 目前是誰讓 {@code me} 等。 */
     private GateStats blamed(Slot<R> me) {
         if (token != null) {
-            return token == me ? null : token.blame;
+            return token == me ? null : token.stop != null ? token.stop : token.blame;
         }
         for (Slot<R> slot : active) {
             if (slot != me && slot.state == State.RESERVING) {
@@ -2457,6 +2464,12 @@ public final class PluginGate<R> {
         Map<String, GateStats.Snapshot> result = new TreeMap<>();
         stats.forEach((plugin, entry) -> result.put(plugin, entry.snapshot()));
         return result;
+    }
+
+    /** 沒有呼叫過時是 null。 */
+    GateStats.Snapshot stats(String plugin) {
+        GateStats entry = stats.get(plugin);
+        return entry == null ? null : entry.snapshot();
     }
 
     /** 目前狀態與相關執行緒的堆疊，給逾時診斷用。 */

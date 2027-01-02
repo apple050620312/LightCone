@@ -150,6 +150,11 @@ public final class PluginCalls {
         return PluginTiers.isActive() && TickThread.isTickThread() ? begin(plugin.getName(), exclusive) : null;
     }
 
+    /** 見 {@link TickStops#enter}。 */
+    static Scope beginTick() {
+        return PluginTiers.isActive() && TickThread.isTickThread() ? begin(TickStops.OWNER, true) : null;
+    }
+
     /** 外掛交給核心、稍後才在區域執行緒上執行的程式碼。必須在外掛呼叫 API 的當下包裝，之後就查不出是誰的。 */
     public static <T> Consumer<T> callback(final Consumer<T> callback) {
         final PluginMeta caller = PluginTiers.hasQueued() ? PluginTiers.caller() : null;
@@ -428,7 +433,9 @@ public final class PluginCalls {
         if (event != null) {
             event.others += elapsed;
         }
-        warnIfSlow(scope.plugin, elapsed - scope.others);
+        if (!scope.plugin.equals(TickStops.OWNER)) { // 不是外掛；太慢的外掛由它自己的呼叫提醒
+            warnIfSlow(scope.plugin, elapsed - scope.others);
+        }
     }
 
     /**
@@ -728,6 +735,10 @@ public final class PluginCalls {
 
     public static Map<String, GateStats.Snapshot> stats() {
         return GATE.stats();
+    }
+
+    static GateStats.Snapshot stats(final String plugin) {
+        return GATE.stats(plugin);
     }
 
     public static String dump() {

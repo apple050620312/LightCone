@@ -226,6 +226,37 @@ class PluginGateTest {
     }
 
     @Test
+    void waitsDuringTheTickStopAreNotChargedToThePluginThatHappensToRun() throws Exception {
+        gate.beginRegion("全域");
+        gate.enterExclusive(TickStops.OWNER);
+        gate.enter("排第一個的");
+        Task other = start("乙", () -> {
+            gate.enter("另一個");
+            gate.exit();
+        });
+        Thread.sleep(20);
+        gate.exit();
+        gate.exitExclusive();
+        gate.endRegion();
+        other.join();
+        assertTrue(gate.stats().get(TickStops.OWNER).blockedNanos() > 0);
+        assertEquals(0L, gate.stats().get("排第一個的").blockedNanos());
+        // 結束之後照舊算在持有的外掛身上
+        gate.beginRegion("全域");
+        gate.enter("事件");
+        Task later = start("丙", () -> {
+            gate.enter("另一個");
+            gate.exit();
+        });
+        untilState("丙", "QUEUED");
+        Thread.sleep(5);
+        gate.exit();
+        gate.endRegion();
+        later.join();
+        assertTrue(gate.stats().get("事件").blockedNanos() > 0);
+    }
+
+    @Test
     void mismatchedCallsAreReportedWithoutKeepingTheToken() {
         assertThrows(IllegalStateException.class, gate::exit);
         assertThrows(IllegalStateException.class, gate::endRegion);

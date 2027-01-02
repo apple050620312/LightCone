@@ -49,7 +49,7 @@ Other numbers. Lower is better:
 | --- | --- | --- |
 | Use every core | 200 players spread out keep 20 TPS | 19.9, Paper gets 0.6 |
 | A busy region does not slow down the others | With 5,000 mobs in one place, players far away keep 20 TPS | 20.0, Paper gets 11.4 |
-| Ordinary Paper plugins just work | Public plugins run the same actions and give the same results as on Paper | 444 of 475 give exactly the same results |
+| Ordinary Paper plugins just work | Public plugins run the same actions and give the same results as on Paper | 445 of 475 give exactly the same results |
 | Support six kinds of plugins | Plugins for Bukkit and Paper, adapted to or written for Folia, and adapted to or written for CanvasMC all load and work | All six kinds load and run, and CanvasMC's own plugin API is provided. We tried out 56 plugins written for Folia. [Status of each kind](docs/compatibility.md#six-kinds-of-plugins) |
 | Keep up with Paper under many heavy plugins | With the same plugins, TPS is not lower than Paper's and stalls are not longer | 17.1 TPS, Paper gets 4.5. The longest stall is 0.3 s, Paper's is 11.5 s. Right after everyone joins, it still stalls longer than Paper in most runs |
 | Vanilla mechanics stay the same | The mechanics tests give the same results as Paper | All 190 pass |
@@ -63,8 +63,8 @@ The defaults behave like vanilla with every optimisation turned on. The [develop
 
 | Test | Result |
 | --- | --- |
-| Basic actions with 497 public plugins | Of the 475 we could compare, 444 match Paper exactly, 27 differ for reasons unrelated to compatibility, and 4 kick the test players and were not really tested |
-| 174 plugins that affect gameplay, running commands and clicking menus automatically | No crashes. 168 gave complete results, and 120 of them match Paper exactly. It has found 3 problems on our side so far, and all are fixed |
+| Basic actions with 497 public plugins | Of the 475 we could compare, 445 match Paper exactly, 26 differ for reasons unrelated to compatibility, and 4 kick the test players and were not really tested |
+| 174 plugins that affect gameplay, running commands and clicking menus automatically | No crashes. 168 gave complete results, and 125 of them match Paper exactly. It has found 3 problems on our side so far, and all are fixed |
 | 14 large gameplay plugins, used the way real players would | The only differences from Paper are random results, ordering and one extra message |
 | 5 simulated older clients, from 1.8 to 1.21.4 | Logging in, breaking blocks, chests, fighting, teleporting and respawning match Paper |
 

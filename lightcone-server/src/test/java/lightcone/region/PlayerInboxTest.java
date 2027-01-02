@@ -32,6 +32,35 @@ class PlayerInboxTest {
     }
 
     @Test
+    void 做到一半離開區域時剩下的留給之後() {
+        final PlayerInbox inbox = new PlayerInbox();
+        final List<String> done = new ArrayList<>();
+        final AtomicInteger left = new AtomicInteger();
+        inbox.offer(player -> {
+            done.add("傳走");
+            left.set(1);
+            inbox.offer(ignored -> done.add("後來的"));
+        });
+        inbox.offer(player -> done.add("剩下的"));
+        inbox.drain(null, () -> left.get() == 1);
+        assertEquals(List.of("傳走"), done);
+        inbox.drain(null);
+        assertEquals(List.of("傳走", "剩下的", "後來的"), done);
+    }
+
+    @Test
+    void 只有登出時的收尾算是擁有玩家() {
+        final PlayerInbox inbox = new PlayerInbox();
+        final List<Boolean> closing = new ArrayList<>();
+        inbox.offer(player -> closing.add(inbox.isClosing()));
+        inbox.drain(null);
+        inbox.offer(player -> closing.add(inbox.isClosing()));
+        inbox.close(null);
+        closing.add(inbox.isClosing());
+        assertEquals(List.of(false, true, false), closing);
+    }
+
+    @Test
     void 登出時處理完剩下的並拒絕之後的() {
         final PlayerInbox inbox = new PlayerInbox();
         final List<String> done = new ArrayList<>();

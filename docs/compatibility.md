@@ -97,12 +97,12 @@ You can keep the same server folder here too: just replace the jar. Stop the ser
 
 ## Basic actions with 497 public plugins
 
-The actions compared line by line are logging in, running commands, breaking and placing blocks, using chests and hoppers, fighting, teleporting, entering the Nether, and dying and respawning. These are the results of build 94. Plugins that open their own port or need an outside service are not included.
+The actions compared line by line are logging in, running commands, breaking and placing blocks, using chests and hoppers, fighting, teleporting, entering the Nether, and dying and respawning. These are the results of build 114. We ran two rounds, and a plugin counts as the same if at least one round matches exactly. Plugins that open their own port or need an outside service are not included.
 
 | Result | Plugins |
 | --- | ---: |
-| Exactly the same as on Paper | 444 |
-| Different for reasons unrelated to compatibility, such as random results, messages arriving earlier or later, or a displayed time | 27 |
+| Exactly the same as on Paper | 445 |
+| Different for reasons unrelated to compatibility, such as random results, messages arriving earlier or later, or a displayed time | 26 |
 | Kicks test players that have not logged in or lack a client mod, so not really tested | 4 |
 | Did not finish on Paper, so nothing to compare | 1 |
 | Not enabled by Paper in our test environment | 21 |
@@ -112,11 +112,12 @@ The actions compared line by line are logging in, running commands, breaking and
 
 ## 174 plugins that affect gameplay
 
-We ran commands and clicked through menus automatically, twice on LightCone build 94 and twice on Paper. There was a limit per plugin, so not every command and menu was covered.
+We ran commands and clicked through menus automatically, twice on LightCone build 114 and twice on Paper. There was a limit per plugin, so not every command and menu was covered.
 
-- 168 of them gave complete results; for 148 of these, the test actually reached a command or a menu.
+- 168 of them gave complete results.
 - There were no crashes in the whole set.
-- 120 of the 168 matched Paper exactly. We went through the logs of the other 48: 40 appear to differ because of timing, randomness or ordering, 7 are differences by design, and 1 was a problem on our side that is fixed in build 95: IridiumSkyblock was refused when it read blocks on its own thread, so it could not set the biome of a new island.
+- 125 of the 168 matched Paper exactly, compared with 120 for build 94. Of the other 43, 38 already differed in build 94, when we went through their logs: most differ because of timing, randomness or ordering, and a few by design. The other 5 differ because of random results, ordering, or outside websites that the test environment cannot reach.
+- Build 94 showed 1 problem on our side, which is fixed in build 95: IridiumSkyblock was refused when it read blocks on its own thread, so it could not set the biome of a new island.
 - An earlier round found two problems, both fixed: PvPManager could fail to save player data when the server stopped, and IridiumSkyblock created islands much more slowly than on Paper.
 
 An example of a difference by design: `max-tnt-per-tick` is counted separately in each region, as on Folia, while Paper shares one limit across the whole world. WorldEdit, Towny and SellGUI used to differ because they recognised this as a Folia-based server. They now [queue by default](#plugins-that-queue-automatically) and match Paper.

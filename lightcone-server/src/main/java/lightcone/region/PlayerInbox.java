@@ -2,6 +2,7 @@ package lightcone.region;
 
 import com.mojang.logging.LogUtils;
 import java.util.ArrayDeque;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import lightcone.plugin.ActionHold;
 import lightcone.world.WorldUnloadedException;
@@ -22,6 +23,7 @@ public final class PlayerInbox {
     private ArrayDeque<Consumer<ServerPlayer>> queue = new ArrayDeque<>();
     private volatile boolean waiting;
     private boolean closed;
+    private volatile Thread closer;
 
     /** @return 玩家已經登出時回傳 false */
     public synchronized boolean offer(final Consumer<ServerPlayer> action) {
@@ -34,11 +36,15 @@ public final class PlayerInbox {
     }
 
     /**
-     * 由擁有玩家的執行緒呼叫。
+     * 由擁有玩家的執行緒呼叫。做到一半玩家被傳到別的區域時停下，剩下的留給他之後的 tick。
      *
      * @throws WorldUnloadedException 等待外掛時玩家被移走，原本的世界也卸載了。還沒做完的留給玩家之後的 tick
      */
     public void drain(final ServerPlayer player) {
+        this.drain(player, () -> player != null && player.lightcone$leftRegion());
+    }
+
+    void drain(final ServerPlayer player, final BooleanSupplier left) {
         if (!this.waiting) {
             return;
         }
@@ -51,6 +57,10 @@ public final class PlayerInbox {
         for (Consumer<ServerPlayer> action; (action = actions.peek()) != null; actions.remove()) {
             try {
                 ActionHold.beforeAction(ActionHold.ANY); // 做到一半才等的話，重做時先前加過的分數會多算一次
+                if (left.getAsBoolean()) {
+                    this.putBack(actions);
+                    return;
+                }
                 action.accept(player);
             } catch (final WorldUnloadedException ex) {
                 this.putBack(actions); // 動作開始之前的等待丟出的，這一個還沒有開始做
@@ -61,7 +71,16 @@ public final class PlayerInbox {
         }
     }
 
+    /** 目前的執行緒正在替這位玩家做登出前的收尾。他已經不屬於任何區域，但只有這條執行緒會動他。 */
+    public boolean isClosing() {
+        return this.closer == Thread.currentThread();
+    }
+
     private synchronized void putBack(final ArrayDeque<Consumer<ServerPlayer>> actions) {
+        if (this.closed) {
+            LOGGER.warn("玩家已經登出，{} 件其他區域交來的結果來不及處理", actions.size());
+            return;
+        }
         actions.addAll(this.queue);
         this.queue = actions;
         this.waiting = true;
@@ -69,6 +88,15 @@ public final class PlayerInbox {
 
     /** 登出、存檔之前呼叫。之後沒有機會再做，所以原本的世界卸載了也要做完。 */
     public void close(final ServerPlayer player) {
+        this.closer = Thread.currentThread();
+        try {
+            this.finish(player);
+        } finally {
+            this.closer = null;
+        }
+    }
+
+    private void finish(final ServerPlayer player) {
         for (int round = 1; ; ++round) {
             this.drainForClose(player);
             synchronized (this) {
@@ -87,7 +115,7 @@ public final class PlayerInbox {
 
     private void drainForClose(final ServerPlayer player) {
         try {
-            this.drain(player);
+            this.drain(player, () -> false);
         } catch (final WorldUnloadedException ex) {
             // 等待已經結束，下一輪接著做
         }
