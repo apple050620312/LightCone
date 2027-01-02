@@ -183,6 +183,7 @@ The cost is that other regions wait while these plugins work. When WorldEdit cha
 ## Settings
 
 - Normally you do not need to set anything. Plugins that do not declare support for region threads queue automatically, and plugins that do declare it run their own Folia code.
+- For more performance, run `/lightcone plugins` to see which queued plugin makes the others wait longest, then replace it with a similar plugin that supports Folia. Most plugins that support Folia do not queue and can run on several cores at once.
 - If a plugin declares support but behaves wrongly here, add its name to `plugins.queued` to make it queue as well.
 - With `plugins.allow-unsupported` turned off, only plugins that declare support are loaded, as on Folia.
 
