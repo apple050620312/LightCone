@@ -22,7 +22,7 @@ public final class RiderRegions {
 
     private RiderRegions() {}
 
-    /** 兩個實體都在世界裡，而且屬於不同區域時不可以乘坐。還沒加入世界的，等加入時由 {@link #canJoin} 檢查。 */
+    /** 兩個實體都在世界裡，而且屬於不同區域時不可以乘坐。還沒加入世界的，等加入時由 {@link #detach} 檢查。 */
     public static boolean canRide(final Entity passenger, final Entity vehicle) {
         return !isInWorld(passenger) || isTogether(vehicle, passenger.level(), passenger.moonrise$getSectionX(), passenger.moonrise$getSectionZ());
     }
@@ -35,46 +35,46 @@ public final class RiderRegions {
         return !vehicle.isRemoved() && isInWorld(passenger) && canRide(passenger, vehicle);
     }
 
-    /** 實體的載具或乘客已經在別的區域時，不可以加入世界。 */
-    public static boolean canJoin(final Entity entity, final Level level, final int chunkX, final int chunkZ) {
+    /**
+     * 加入世界之前呼叫。載具或乘客已經在別的區域時先解除乘坐，實體照常加入；拒絕加入的話，實體會連同裡面的物品一起消失。
+     *
+     * <p>自己這一邊馬上解除，另一邊由對方的區域在下一個 tick 解除。
+     */
+    public static void detach(final Entity entity, final Level level, final int chunkX, final int chunkZ) {
         final Entity vehicle = entity.getVehicle();
         if (vehicle != null && !isTogether(vehicle, level, chunkX, chunkZ)) {
-            return false;
+            entity.lightcone$forgetVehicle();
+            later(vehicle, () -> {
+                if (entity.getVehicle() != vehicle) { // 等待期間可能又坐上去了
+                    vehicle.lightcone$forgetPassenger(entity);
+                }
+            });
+            report(entity, vehicle);
         }
         for (final Entity passenger : entity.getPassengers()) {
-            if (!isTogether(passenger, level, chunkX, chunkZ)) {
-                return false;
+            if (isTogether(passenger, level, chunkX, chunkZ)) {
+                continue;
             }
-        }
-        return true;
-    }
-
-    /**
-     * 拒絕 {@code rejected} 加入世界之後呼叫，由已經在世界裡的另一方在自己的區域解除乘坐。
-     * 不解除的話，載具會一直被不在世界裡的乘客占住，乘客則會等著不在世界裡的載具而不再執行 tick。
-     */
-    public static void release(final Entity rejected) {
-        if (rejected.getVehicle() != null) {
-            unlinkLater(rejected.getVehicle(), rejected, rejected);
-        }
-        for (final Entity passenger : rejected.getPassengers()) {
-            unlinkLater(passenger, passenger, rejected);
-        }
-    }
-
-    private static void unlinkLater(final Entity inWorld, final Entity passenger, final Entity rejected) {
-        if (!isInWorld(inWorld)) {
-            return;
-        }
-        final Entity vehicle = passenger.getVehicle();
-        inWorld.getBukkitEntity().taskScheduler.schedule((final Entity ignored) -> {
-            synchronized (rejected) { // 其他乘客可能同時在別的區域解除
-                // 等待期間可能已經在正確的區域加入世界，或換了乘坐的對象
-                if (rejected.hasNullCallback() && passenger.getVehicle() == vehicle) {
-                    passenger.unlinkVehicle();
+            entity.lightcone$forgetPassenger(passenger);
+            later(passenger, () -> {
+                if (passenger.getVehicle() == entity && !entity.getPassengers().contains(passenger)) {
+                    passenger.lightcone$forgetVehicle();
                 }
-            }
-        }, null, 1L);
+            });
+            report(passenger, entity);
+        }
+    }
+
+    private static void later(final Entity owner, final Runnable unlink) {
+        owner.getBukkitEntity().taskScheduler.schedule((final Entity ignored) -> unlink.run(), null, 1L);
+    }
+
+    private static void report(final Entity passenger, final Entity vehicle) {
+        final long skipped = LOGS.acquire("join");
+        if (skipped >= 0L) {
+            LOGGER.warn("乘客與載具在不同的區域，加入世界時已解除乘坐。乘客：{}。載具：{}（同類訊息先前略過 {} 次）",
+                SplitFallback.describe(passenger), SplitFallback.describe(vehicle), skipped);
+        }
     }
 
     private static boolean isTogether(final Entity entity, final Level level, final int chunkX, final int chunkZ) {

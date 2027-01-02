@@ -36,6 +36,11 @@ public final class FarGoals {
         return chunkX == entity.moonrise$getSectionX() && chunkZ == entity.moonrise$getSectionZ() || TickThread.isTickThreadFor(entity.level(), chunkX, chunkZ);
     }
 
+    /** @return 讀取這個方塊不會丟出例外。別的區域的區塊只要已經載入就可以讀取，還沒載入時不能由這裡載入 */
+    public static boolean canLook(final Entity entity, final BlockPos pos) {
+        return isReadable(entity, pos) || entity.level().getChunkIfLoaded(pos.getX() >> 4, pos.getZ() >> 4) != null;
+    }
+
     /** 生物的 tick 碰到別的區域而沒有做完時呼叫。停下牠正在做的事，下一個 tick 重新決定，不可以在同一個地方一直失敗。 */
     public static void abandon(final Mob mob) {
         attempt(mob, () -> mob.getNavigation().stop());
