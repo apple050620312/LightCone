@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 19:25:37 +0800
+Subject: [PATCH] Update the raider list only from the region that owns the
+ raid
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+突襲由擁有村莊中心的區域處理，怪卻可能在別的區域死亡、載入或受傷，兩個區域會同時改同一份名單。名單多算一隻時，突襲顯示
+還有怪卻沒有下一波；走訪途中被改時，整台伺服器會停止；同一個 tick 裡數量變了，會跳過兩波之間的倒數。
+
+別的區域的變更改成依序排隊，由擁有的區域在每次處理之前套用，最多晚 1 個 tick。英雄名單與隊長可以同時存取。兩條執行緒改同一份
+資料的修正，所以沒有開關。
+
+箭或 TNT 打死突襲怪時，主人在別的區域也算村莊英雄，和 Paper 相同。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/raid/Raid.java b/net/minecraft/world/entity/raid/Raid.java
+index 162c7ef9ce765bc4c61f756338fb54c37b5a8b2e..7757a740d9f1bab72de8bee24a7aa69c31ac4516 100644
+--- a/net/minecraft/world/entity/raid/Raid.java
++++ b/net/minecraft/world/entity/raid/Raid.java
+@@ -112,9 +112,9 @@ public class Raid {
+     private static final int VALID_RAID_RADIUS = 96;
+     public static final int VALID_RAID_RADIUS_SQR = 9216;
+     public static final int RAID_REMOVAL_THRESHOLD_SQR = 12544;
+-    private final Map<Integer, Raider> groupToLeaderMap = Maps.newHashMap();
++    private final Map<Integer, Raider> groupToLeaderMap = new java.util.concurrent.ConcurrentHashMap<>(); // LightCone - 別的區域的突襲怪
+     private final Map<Integer, Set<Raider>> groupRaiderMap = Maps.newHashMap();
+-    public final Set<UUID> heroesOfTheVillage = Sets.newHashSet();
++    public final Set<UUID> heroesOfTheVillage = java.util.concurrent.ConcurrentHashMap.newKeySet(); // LightCone - 別的區域的突襲怪
+     public long ticksActive;
+     private BlockPos center;
+     private boolean started;
+@@ -140,6 +140,41 @@ public class Raid {
+     }
+     // Folia end - make raids thread-safe
+ 
++    // LightCone start - 別的區域的突襲怪
++    // 怪可能在別的區域死亡、載入或受傷。名單只由擁有中心的區域修改，其他區域把變更排在這裡，
++    // 由擁有的區域在下一次處理之前依序套用，所以同一個 tick 裡看到的名單不會變
++    private final java.util.Queue<Runnable> lightcone$changes = new java.util.concurrent.ConcurrentLinkedQueue<>();
++    private volatile boolean lightcone$staleBossbar;
++
++    /** 套用別的區域排進來的變更。@return 目前的執行緒擁有這場突襲，可以直接修改名單 */
++    public boolean lightcone$settle(final ServerLevel level) {
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, this.center)) {
++            return false;
++        }
++        for (Runnable change = this.lightcone$changes.poll(); change != null; change = this.lightcone$changes.poll()) {
++            change.run();
++        }
++        if (this.lightcone$staleBossbar) {
++            this.lightcone$staleBossbar = false;
++            this.updateBossbar();
++        }
++        return true;
++    }
++
++    private void lightcone$later(final ServerLevel level, final Runnable change) {
++        this.lightcone$changes.add(change);
++        this.setDirty(level);
++    }
++
++    public void lightcone$updateBossbar(final ServerLevel level) {
++        if (this.lightcone$settle(level)) {
++            this.updateBossbar();
++        } else {
++            this.lightcone$staleBossbar = true;
++        }
++    }
++    // LightCone end - 別的區域的突襲怪
++
+     public Raid(final BlockPos center, final Difficulty difficulty) {
+         this.active = true;
+         this.raidCooldownTicks = 300;
+@@ -295,6 +330,7 @@ public class Raid {
+ 
+     public void tick(final ServerLevel level) {
+         if (!this.isStopped()) {
++            this.lightcone$settle(level); // LightCone - 別的區域的突襲怪
+             if (this.status == Raid.RaidStatus.ONGOING) {
+                 boolean oldActive = this.active;
+                 this.active = level.hasChunkAt(this.center);
+@@ -666,6 +702,22 @@ public class Raid {
+     }
+ 
+     public void removeFromRaid(final ServerLevel level, final Raider raider, final boolean removeFromTotalHealth) {
++        // LightCone start - 別的區域的突襲怪
++        if (!this.lightcone$settle(level)) {
++            final int wave = raider.getWave();
++            final float health = removeFromTotalHealth ? raider.getHealth() : 0.0F;
++            raider.setCurrentRaid(null); // 怪屬於目前的區域，不可以留給突襲的區域改
++            this.lightcone$later(level, () -> {
++                final Set<Raider> members = this.groupRaiderMap.get(wave);
++                if (members != null && members.remove(raider)) {
++                    this.totalHealth -= health;
++                    this.updateBossbar();
++                    this.setDirty(level);
++                }
++            });
++            return;
++        }
++        // LightCone end - 別的區域的突襲怪
+         Set<Raider> raiders = this.groupRaiderMap.get(raider.getWave());
+         if (raiders != null) {
+             boolean couldRemove = raiders.remove(raider);
+@@ -757,6 +809,12 @@ public class Raid {
+     }
+ 
+     public boolean addWaveMob(final ServerLevel level, final int wave, final Raider raider, final boolean updateHealth) {
++        // LightCone start - 別的區域的突襲怪
++        if (!this.lightcone$settle(level)) {
++            this.lightcone$later(level, () -> this.addWaveMob(level, wave, raider, updateHealth));
++            return true;
++        }
++        // LightCone end - 別的區域的突襲怪
+         this.groupRaiderMap.computeIfAbsent(wave, v -> Sets.newHashSet());
+         Set<Raider> raiders = this.groupRaiderMap.get(wave);
+         Raider existingCopy = null;
+diff --git a/net/minecraft/world/entity/raid/Raider.java b/net/minecraft/world/entity/raid/Raider.java
+index 1eb8e133089203636d2eb9579f2d5df510253750..1e3c12c1b347b4bd45c00f1c234570c2f40c4d86 100644
+--- a/net/minecraft/world/entity/raid/Raider.java
++++ b/net/minecraft/world/entity/raid/Raider.java
+@@ -125,6 +125,13 @@ public abstract class Raider extends PatrollingMonster {
+ 
+                 if (killer != null && killer.is(EntityTypes.PLAYER)) {
+                     raidWhenKilled.addHeroOfTheVillage(killer);
++                // LightCone start - 擊殺者在別的區域
++                } else {
++                    final net.minecraft.server.level.ServerPlayer remote = lightcone.region.RemoteKills.responsible(source, this);
++                    if (remote != null) {
++                        raidWhenKilled.addHeroOfTheVillage(remote);
++                    }
++                // LightCone end - 擊殺者在別的區域
+                 }
+ 
+                 raidWhenKilled.removeFromRaid(serverLevel, this, false);
+@@ -258,7 +265,7 @@ public abstract class Raider extends PatrollingMonster {
+     @Override
+     public boolean hurtServer(final ServerLevel level, final DamageSource source, final float damage) {
+         if (this.hasActiveRaid()) {
+-            this.getCurrentRaid().updateBossbar();
++            this.getCurrentRaid().lightcone$updateBossbar(level); // LightCone - 別的區域的突襲怪
+         }
+ 
+         return super.hurtServer(level, source, damage);

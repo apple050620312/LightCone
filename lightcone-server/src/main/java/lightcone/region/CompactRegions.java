@@ -2,11 +2,13 @@ package lightcone.region;
 
 import ca.spottedleaf.moonrise.common.util.CoordinateUtils;
 import ca.spottedleaf.moonrise.common.util.TickThread;
+import ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel;
 import io.papermc.paper.configuration.GlobalConfiguration;
 import lightcone.config.LightConeConfig;
 import net.minecraft.server.level.ChunkLevel;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
 
 /**
  * 縮小區域：只有完整載入的區塊與工作參照才計入切區。
@@ -77,6 +79,16 @@ public final class CompactRegions {
     static int originalReach(final int viewDistance, final int sectionShift) {
         final int shift = Math.clamp(sectionShift, 0, 20); // 再大就超過世界的大小
         return viewDistance + 1 + 2 * ChunkLevel.RADIUS_AROUND_FULL_CHUNK + (2 * Math.max(1, 8 >> shift) + 1 << shift);
+    }
+
+    /**
+     * 實體的區塊已經降級、移出區域，但還在記憶體裡。沒有縮小時，這樣的實體停在原地，不算移除，到區塊真的卸載為止。
+     * 可以在任何執行緒呼叫。
+     */
+    public static boolean isOnlyPaused(final Entity entity) {
+        return enabled() && entity.getRemovalReason() == Entity.RemovalReason.UNLOADED_TO_CHUNK
+            && ((ChunkSystemServerLevel)entity.level()).moonrise$getChunkTaskScheduler().chunkHolderManager
+                .getChunkHolder(entity.chunkPosition().x(), entity.chunkPosition().z()) != null;
     }
 
     /** 玩家要移動到的位置是否不屬於目前的區域。 */

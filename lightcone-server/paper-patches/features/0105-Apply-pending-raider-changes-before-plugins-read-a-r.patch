@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 19:25:37 +0800
+Subject: [PATCH] Apply pending raider changes before plugins read a raid
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛讀取突襲時，先套用別的區域排進來的名單變更，剛打死的怪不會還在名單裡。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftRaid.java b/src/main/java/org/bukkit/craftbukkit/CraftRaid.java
+index 74372bf08652b9b5ffc6d6bc1c50095b716cfbe5..374f6bc83e431cbba21d6ba2b6682de5e32b9169 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftRaid.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftRaid.java
+@@ -24,6 +24,7 @@ public final class CraftRaid implements Raid {
+     // LightCone start - 排隊執行的外掛
+     private net.minecraft.world.entity.raid.Raid lightcone$owned() {
+         lightcone.plugin.PluginReads.beforeRaid(this.level, this.handle);
++        if (this.level instanceof final net.minecraft.server.level.ServerLevel world) this.handle.lightcone$settle(world); // 別的區域剛打死的怪要先從名單移除
+         return this.handle;
+     }
+     // LightCone end - 排隊執行的外掛

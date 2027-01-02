@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 17:32:25 +0800
+Subject: [PATCH] Keep paused raiders in the raid
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+突襲每秒檢查一次怪物，已經移除的就踢出名單，一波全部踢完就出下一波。縮小區域時，區塊一降級就先卸下實體，剛出生的怪因此被當成
+已經不在，玩家只是走遠一點，下一波就提早出現。
+
+沒有縮小時，這些怪只是停在原地，到區塊真的卸載才算移除。區塊還在記憶體裡就先留在名單，載回來時照原本的方式換成新的物件。出生
+超過 600 個 tick 的怪照原版處理。跟著 regions.compact 開關。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/raid/Raid.java b/net/minecraft/world/entity/raid/Raid.java
+index 790e09822a8c81e04f58a7e2b39d7724b752e1fc..162c7ef9ce765bc4c61f756338fb54c37b5a8b2e 100644
+--- a/net/minecraft/world/entity/raid/Raid.java
++++ b/net/minecraft/world/entity/raid/Raid.java
+@@ -526,7 +526,7 @@ public class Raid {
+ 
+             for (Raider raider : raiderSet) {
+                 BlockPos raiderPos = raider.blockPosition();
+-                if (raider.isRemoved() || raider.level().dimension() != level.dimension() || this.center.distSqr(raiderPos) >= 12544.0) {
++                if (raider.isRemoved() && !(raider.tickCount <= 600 && lightcone.region.CompactRegions.isOnlyPaused(raider)) || raider.level().dimension() != level.dimension() || this.center.distSqr(raiderPos) >= 12544.0) {
+                     toRemove.add(raider);
+                 } else if (raider.tickCount > 600) {
+                     if (level.getEntity(raider.getUUID()) == null) {
