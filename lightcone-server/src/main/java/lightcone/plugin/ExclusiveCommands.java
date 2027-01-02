@@ -221,6 +221,23 @@ public final class ExclusiveCommands {
         }
     }
 
+    /**
+     * 外掛呼叫的方法在原版會當場做完、需要獨占時使用：還沒停住其他區域就先停住。
+     *
+     * @return 和 {@link #isHeld} 相同；不在外掛的程式碼內，或正持有鎖而不能等待時是 {@code false}
+     */
+    public static boolean hold() {
+        if (!isEnabled() || !PluginContext.inPluginCode()) {
+            return false;
+        }
+        try {
+            RegionAccess.claimShared();
+        } catch (final CrossRegionConflictException ex) {
+            return false;
+        }
+        return isHeld();
+    }
+
     /** 每個指令執行之前，把目前區域換到來源的位置；那裡沒有區域時不換，免得為了計分板這類指令建立區域。 */
     public static void moveTo(final Object source) {
         if (!isHeld() || !(source instanceof final CommandSourceStack stack) || stack.getLevel() == null) {

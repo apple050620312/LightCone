@@ -242,8 +242,8 @@ public final class Functions {
     /** 重新載入資料包時，主執行緒負責的步驟。 */
     public static final class ReloadExecutor implements Executor {
 
-        /** 獨占期間呼叫時由呼叫者自己執行，重新載入完成後指令才結束；其他情況是 null，交給全域區域。 */
-        private final BlockingQueue<Runnable> own = ExclusiveCommands.isHeld() ? new LinkedBlockingQueue<>() : null;
+        /** 指令或外掛的程式碼呼叫時由呼叫者自己執行，重新載入完成後才回去；其他情況是 null，交給全域區域。 */
+        private final BlockingQueue<Runnable> own = ExclusiveCommands.hold() ? new LinkedBlockingQueue<>() : null;
 
         @Override
         public void execute(final Runnable run) {

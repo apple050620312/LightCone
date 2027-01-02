@@ -25,6 +25,7 @@ import net.minecraft.world.entity.Relative;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EndGatewayBlock;
 import net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity;
+import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.Location;
 import org.bukkit.craftbukkit.CraftWorld;
@@ -431,6 +432,14 @@ public final class TravelEvents {
     }
 
     // ───── 到達之後 ─────
+
+    /** 玩家離開主世界、進入地獄之前記下位置，回到主世界時計算「曲速泡泡」進度。走傳送門時原本就會記。重生不算。 */
+    public static void recordNetherEntry(final Entity entity, final ServerLevel from, final ServerLevel to, final long teleportFlags) {
+        if (entity instanceof final ServerPlayer player && from.getTypeKey() == LevelStem.OVERWORLD && to.getTypeKey() == LevelStem.NETHER
+            && (teleportFlags & ServerPlayer.TELEPORT_FLAGS_PLAYER_RESPAWN) == 0L && LightConeConfig.get().travel.recordNetherEntry()) {
+            player.enteredNetherPosition = player.position();
+        }
+    }
 
     /** 對象已經放進新的世界、乘客也坐好之後呼叫。 */
     public static void changedWorld(final List<Entity.EntityTreeNode> entities, final ServerLevel from, final long teleportFlags) {

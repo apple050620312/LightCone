@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 3 Jan 2027 01:08:53 +0800
+Subject: [PATCH] Recheck entities for EntityScheduler.execute as well
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+用 EntityScheduler.execute 排的工作走另一條路，等待外掛之後沒有再確認實體還在。現在和其他實體排程工作相同。等待期間外掛停用時，
+工作也不再執行。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java
+index 35475f94f70a6ff4ae6f129c08da5dbb782b00d5..963f8f6ea24d41deb3811af86e8e5ae6ec5ef16a 100644
+--- a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java
++++ b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java
+@@ -33,6 +33,13 @@ public final class FoliaEntityScheduler implements EntityScheduler {
+             final int claims = lightcone.plugin.NativeAccess.claims(); // LightCone - 外掛存取別的區域
+             final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enter(plugin); // LightCone - 排隊執行的外掛
+             try {
++                // LightCone start - 排隊等待期間，外掛可能停用，實體可能已經被移除
++                if (queued != null && !plugin.isEnabled()) return;
++                if (queued != null && now != retired && lightcone.plugin.PluginReads.isGone(nmsEntity.getBukkitEntity().getHandleRaw())) {
++                    if (retired != null) retired.run();
++                    return;
++                }
++                // LightCone end - 排隊等待期間，外掛可能停用，實體可能已經被移除
+                 now.run(); // LightCone
+             } catch (final Throwable throwable) {
+                 plugin.getLogger().log(Level.WARNING, "Entity task for " + plugin.getDescription().getFullName() + " generated an exception", throwable);
+@@ -174,7 +181,8 @@ public final class FoliaEntityScheduler implements EntityScheduler {
+             final int claims = lightcone.plugin.NativeAccess.claims(); // LightCone - 外掛存取別的區域
+             final lightcone.plugin.PluginCalls.Scope queued = gone && this.retired == null ? lightcone.plugin.PluginCalls.held() : lightcone.plugin.PluginCalls.enter(this.plugin); // LightCone - 排隊執行的外掛；不必通知時不等
+             // LightCone start - 等到可以執行之後才算開始，等待期間仍然可以取消
+-            if (STATE_IDLE != this.compareAndExchangeStateVolatile(STATE_IDLE, STATE_EXECUTING)) {
++            final boolean enabled = this.plugin.isEnabled();
++            if (STATE_IDLE != this.compareAndExchangeStateVolatile(STATE_IDLE, enabled ? STATE_EXECUTING : STATE_CANCELLED) || !enabled) {
+                 if (queued == null) lightcone.plugin.NativeAccess.comeBack(); else lightcone.plugin.PluginCalls.exit(queued);
+                 lightcone.plugin.NativeAccess.afterTask(this.plugin, run, claims);
+                 return;

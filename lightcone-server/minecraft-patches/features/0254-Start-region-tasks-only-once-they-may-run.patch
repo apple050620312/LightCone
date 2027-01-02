@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 3 Jan 2027 00:28:56 +0800
+Subject: [PATCH] Start region tasks only once they may run
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+排隊的外掛的區域排程工作，原本在等待之前就標成執行中。等待期間取消會回報來不及，工作照樣執行。現在輪到它之後才標成執行中，
+等待期間仍然可以取消，結果和 Paper 相同。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/scheduler/FoliaRegionScheduler.java b/io/papermc/paper/threadedregions/scheduler/FoliaRegionScheduler.java
+index b9fdb0adff36f02d9fac5621acbb7351134526f8..501212972539d87e805228a484200d045b2da0f5 100644
+--- a/io/papermc/paper/threadedregions/scheduler/FoliaRegionScheduler.java
++++ b/io/papermc/paper/threadedregions/scheduler/FoliaRegionScheduler.java
+@@ -363,14 +363,24 @@ public final class FoliaRegionScheduler implements RegionScheduler {
+             }
+ 
+             final boolean repeating = this.isRepeatingTask();
+-            if (STATE_IDLE != this.compareAndExchangeStateVolatile(STATE_IDLE, STATE_EXECUTING)) {
++            // LightCone start - 等到可以執行之後才算開始，等待期間仍然可以取消
++            final Consumer<ScheduledTask> run = this.run;
++            if (STATE_IDLE != this.getStateVolatile() || run == null) {
+                 // cancelled
+                 return;
+             }
++            // LightCone end - 等到可以執行之後才算開始，等待期間仍然可以取消
+ 
+-            lightcone.plugin.NativeAccess.beforeTask(this.plugin, this.run); // LightCone - 外掛存取別的區域
++            lightcone.plugin.NativeAccess.beforeTask(this.plugin, run); // LightCone - 外掛存取別的區域
+             final int claims = lightcone.plugin.NativeAccess.claims(); // LightCone - 外掛存取別的區域
+             final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enter(this.plugin); // LightCone - 排隊執行的外掛
++            // LightCone start - 等到可以執行之後才算開始，等待期間仍然可以取消
++            if (!this.plugin.isEnabled() || STATE_IDLE != this.compareAndExchangeStateVolatile(STATE_IDLE, STATE_EXECUTING)) {
++                lightcone.plugin.PluginCalls.exit(queued);
++                lightcone.plugin.NativeAccess.afterTask(this.plugin, run, claims);
++                return;
++            }
++            // LightCone end - 等到可以執行之後才算開始，等待期間仍然可以取消
+             try {
+                 this.run.accept(this);
+             } catch (final Throwable throwable) {

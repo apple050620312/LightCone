@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 3 Jan 2027 01:14:37 +0800
+Subject: [PATCH] Do not count a respawn as leaving the nether on foot
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+在地獄死掉後重生回主世界，原本被當成自己從地獄走回來，重生點離進入地獄的位置夠遠時會誤得「曲速泡泡」進度。現在和 Paper 相同，重生時
+只清掉記下的位置。由 travel.paper-respawn 控制。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index cdd28add9eb94787f5b0dd559ae61ca44fa77f39..7e2b42bcfd004bea79b55513b6ad464c436c6eb9 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -2292,7 +2292,10 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+             this.lastSentHealth = -1.0F;
+             this.lastSentFood = -1;
+ 
+-            this.triggerDimensionChangeTriggers(originWorld);
++            // LightCone start - 重生事件；重生不是自己走到另一個世界，只清掉進入地獄的位置
++            final boolean lightcone$respawned = (teleportFlags & TELEPORT_FLAGS_PLAYER_RESPAWN) != 0L && lightcone.config.LightConeConfig.get().travel.paperRespawn();
++            this.triggerDimensionChangeTriggers(lightcone$respawned ? destination : originWorld);
++            // LightCone end - 重生事件；重生不是自己走到另一個世界，只清掉進入地獄的位置
+ 
+             // finished
+ 

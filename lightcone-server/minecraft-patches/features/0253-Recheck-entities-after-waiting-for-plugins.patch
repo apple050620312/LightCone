@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 3 Jan 2027 00:28:56 +0800
+Subject: [PATCH] Recheck entities after waiting for plugins
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+先確認過對象還在，再為了通知外掛而等待，等待期間牠可能已經被別的外掛移除。原本等完不再確認，就會多出東西：掉落物被收走之後仍通知
+放太久要消失，投擲物被收走後仍然命中，動物被收走後仍下蛋、掉鱗甲或生出後代，試煉生怪磚被拆掉後仍吐出獎勵。
+
+現在先取得外掛權杖、確認對象還在，再開始動作，並持有到做完。兩條執行緒處理同一個對象的修正，所以沒有開關。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
+index 952c34f2a88886a63e713193552cf96f9a35f632..35300e927089e298b6e07619d2b51e0315895ac4 100644
+--- a/net/minecraft/world/entity/LivingEntity.java
++++ b/net/minecraft/world/entity/LivingEntity.java
+@@ -2149,6 +2149,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+     }
+ 
+     public boolean dropFromGiftLootTable(final ServerLevel level, final ResourceKey<LootTable> key, final BiConsumer<ServerLevel, ItemStack> consumer) {
++        if (lightcone.plugin.MobHold.lostBeforeGift(this)) return false; // LightCone - 掉出物品之前先取得外掛權杖
+         return this.dropFromLootTable(
+             level,
+             key,
+diff --git a/net/minecraft/world/entity/ai/behavior/AnimalMakeLove.java b/net/minecraft/world/entity/ai/behavior/AnimalMakeLove.java
+index 142d70f554fd2804aa6aeec39836d601799653c0..caf527dd8aaca2d5b459012a383a71b5bbbdf5e2 100644
+--- a/net/minecraft/world/entity/ai/behavior/AnimalMakeLove.java
++++ b/net/minecraft/world/entity/ai/behavior/AnimalMakeLove.java
+@@ -80,6 +80,7 @@ public class AnimalMakeLove extends Behavior<Animal> {
+         BehaviorUtils.lockGazeAndWalkToEachOther(body, partner, this.speedModifier, this.closeEnoughDistance);
+         if (body.closerThan(partner, BREED_RANGE)) {
+             if (timestamp >= this.spawnChildAtTime) {
++                if (lightcone.plugin.MobHold.lostBeforeBreeding(body, partner)) return; // LightCone - 繁殖之前先取得外掛權杖
+                 body.spawnChildFromBreeding(level, partner);
+                 body.getBrain().eraseMemory(MemoryModuleType.BREED_TARGET);
+                 partner.getBrain().eraseMemory(MemoryModuleType.BREED_TARGET);
+diff --git a/net/minecraft/world/entity/ai/goal/BreedGoal.java b/net/minecraft/world/entity/ai/goal/BreedGoal.java
+index a98d058d7ff97e72916df4c021d100ec04cb3d45..9e0ccc15e7e10ee5c239f3b9f50d776897a09039 100644
+--- a/net/minecraft/world/entity/ai/goal/BreedGoal.java
++++ b/net/minecraft/world/entity/ai/goal/BreedGoal.java
+@@ -55,6 +55,7 @@ public class BreedGoal extends Goal {
+         this.animal.getNavigation().moveTo(this.partner, this.speedModifier);
+         this.loveTime++;
+         if (this.loveTime >= this.adjustedTickDelay(60) && this.animal.distanceToSqr(this.partner) < 9.0) {
++            if (lightcone.plugin.MobHold.lostBeforeBreeding(this.animal, this.partner)) return; // LightCone - 繁殖之前先取得外掛權杖
+             this.breed();
+         }
+     }
+diff --git a/net/minecraft/world/entity/item/ItemEntity.java b/net/minecraft/world/entity/item/ItemEntity.java
+index 3595be2ee091990060f6dfa00a92f54751b2fab7..8fa769d674f3ae02c197b0fd1de445416650c3c3 100644
+--- a/net/minecraft/world/entity/item/ItemEntity.java
++++ b/net/minecraft/world/entity/item/ItemEntity.java
+@@ -131,6 +131,7 @@ public class ItemEntity extends Entity implements TraceableEntity {
+ 
+         if (!this.level().isClientSide() && this.age >= this.despawnRate) {// Paper - Alternative item-despawn-rate
+             // CraftBukkit start - fire ItemDespawnEvent
++            if (this.lightcone$keepsAfterWaiting()) return; // LightCone - 消失之前先取得外掛權杖
+             if (org.bukkit.craftbukkit.event.CraftEventFactory.callItemDespawnEvent(this).isCancelled()) {
+                 this.age = 0;
+                 return;
+@@ -245,6 +246,7 @@ public class ItemEntity extends Entity implements TraceableEntity {
+ 
+             if (!this.level().isClientSide() && this.age >= this.despawnRate) { // Spigot // Paper - Alternative item-despawn-rate
+                 // CraftBukkit start - fire ItemDespawnEvent
++                if (this.lightcone$keepsAfterWaiting()) return; // LightCone - 消失之前先取得外掛權杖
+                 if (org.bukkit.craftbukkit.event.CraftEventFactory.callItemDespawnEvent(this).isCancelled()) {
+                     this.age = 0;
+                     return;
+@@ -279,6 +281,17 @@ public class ItemEntity extends Entity implements TraceableEntity {
+         org.bukkit.event.entity.EntityRemoveEvent.getHandlerList(),
+         com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent.getHandlerList()
+     );
++    private static final lightcone.plugin.ActionHold.Events DESPAWN_EVENTS = lightcone.plugin.ActionHold.events(
++        org.bukkit.event.entity.ItemDespawnEvent.getHandlerList(),
++        org.bukkit.event.entity.EntityRemoveEvent.getHandlerList(),
++        com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent.getHandlerList()
++    );
++
++    /** 放太久要消失之前呼叫。等待期間可能已經被別的外掛收走，或重設了時間，這時不可以再通知消失。 */
++    private boolean lightcone$keepsAfterWaiting() {
++        return lightcone.plugin.ActionHold.beforeAction(DESPAWN_EVENTS) && (lightcone.plugin.MobHold.isLost(this) || this.age < this.despawnRate);
++    }
++
+     private static final lightcone.plugin.ActionHold.Events DAMAGE_EVENTS = lightcone.plugin.ActionHold.events(
+         org.bukkit.event.entity.EntityDamageEvent.getHandlerList(),
+         org.bukkit.event.entity.EntityDropItemEvent.getHandlerList(),
+diff --git a/net/minecraft/world/entity/projectile/Projectile.java b/net/minecraft/world/entity/projectile/Projectile.java
+index 9b74017564e7f272ae75028dc9ee9e734ceba5d0..b31c9f7dc6f9aae2e59ad0e586ee8079e4a712fe 100644
+--- a/net/minecraft/world/entity/projectile/Projectile.java
++++ b/net/minecraft/world/entity/projectile/Projectile.java
+@@ -364,7 +364,26 @@ public abstract class Projectile extends Entity implements TraceableEntity {
+     }
+ 
+     // CraftBukkit start - call projectile hit event
++    // LightCone start - 命中之前先取得外掛權杖
++    private static final lightcone.plugin.ActionHold.Events HIT_EVENTS = lightcone.plugin.ActionHold.events(
++        org.bukkit.event.entity.ProjectileHitEvent.getHandlerList(),
++        org.bukkit.event.entity.ExpBottleEvent.getHandlerList(),
++        org.bukkit.event.player.PlayerEggThrowEvent.getHandlerList(),
++        com.destroystokyo.paper.event.entity.ThrownEggHatchEvent.getHandlerList(),
++        org.bukkit.event.entity.PotionSplashEvent.getHandlerList(),
++        org.bukkit.event.entity.LingeringPotionSplashEvent.getHandlerList(),
++        org.bukkit.event.entity.EntityRemoveEvent.getHandlerList(),
++        com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent.getHandlerList()
++    );
++    // LightCone end - 命中之前先取得外掛權杖
++
+     public ProjectileDeflection preHitTargetOrDeflectSelf(HitResult hitResult) {
++        // LightCone start - 命中之前先取得外掛權杖；等待期間任何一方不在了就不算命中
++        if (hitResult.getType() != HitResult.Type.MISS && lightcone.plugin.ActionHold.beforeAction(HIT_EVENTS)
++            && (lightcone.plugin.MobHold.isLost(this) || hitResult instanceof EntityHitResult target && lightcone.plugin.MobHold.isLost(target.getEntity()))) {
++            return ProjectileDeflection.NONE;
++        }
++        // LightCone end - 命中之前先取得外掛權杖；等待期間任何一方不在了就不算命中
+         org.bukkit.event.entity.ProjectileHitEvent event = org.bukkit.craftbukkit.event.CraftEventFactory.callProjectileHitEvent(this, hitResult);
+         this.hitCancelled = event != null && event.isCancelled();
+         if (hitResult.getType() == HitResult.Type.BLOCK || !this.hitCancelled) {
+diff --git a/net/minecraft/world/level/block/entity/trialspawner/TrialSpawner.java b/net/minecraft/world/level/block/entity/trialspawner/TrialSpawner.java
+index 973763fad966447eedbf8a7113371ec5b97b2211..8fe06b525f484c74445aeaf0967a4b18247adca4 100644
+--- a/net/minecraft/world/level/block/entity/trialspawner/TrialSpawner.java
++++ b/net/minecraft/world/level/block/entity/trialspawner/TrialSpawner.java
+@@ -238,6 +238,12 @@ public final class TrialSpawner {
+     }
+ 
+     public void ejectReward(final ServerLevel level, final BlockPos pos, final ResourceKey<LootTable> ejectingLootTable) {
++        // LightCone start - 吐出獎勵之前先取得外掛權杖；等待期間方塊可能已經被拆掉
++        if (lightcone.plugin.ActionHold.beforeAction(lightcone.plugin.ActionHold.ANY)
++            && !(level.getBlockState(pos).getBlock() instanceof net.minecraft.world.level.block.TrialSpawnerBlock)) {
++            return;
++        }
++        // LightCone end - 吐出獎勵之前先取得外掛權杖；等待期間方塊可能已經被拆掉
+         LootTable lootTable = level.getServer().reloadableRegistries().getLootTable(ejectingLootTable);
+         LootParams params = new LootParams.Builder(level).create(LootContextParamSets.EMPTY);
+         ObjectArrayList<ItemStack> lootDrops = lootTable.getRandomItems(params);

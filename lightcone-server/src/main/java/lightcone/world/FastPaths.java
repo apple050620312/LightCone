@@ -19,6 +19,8 @@ public final class FastPaths {
 
     /** 外掛存在實體、區塊等物件上的資料，沒有的鍵不必查表。 */
     public static final boolean DATA_LOOKUP = LightConeConfig.get().performance.dataLookup();
+    /** 外掛列出整個世界的實體之前，先把要看的欄位各讀一次。 */
+    public static final boolean ENTITY_LISTS = LightConeConfig.get().performance.entityLists();
 
     private FastPaths() {}
 }

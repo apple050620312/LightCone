@@ -7,6 +7,7 @@ import lightcone.world.WorldUnloadedException;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.animal.Animal;
 import org.bukkit.event.entity.EntityDismountEvent;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.event.entity.EntityRemoveEvent;
@@ -85,6 +86,20 @@ public final class MobHold {
     public static boolean waitedBeforeRemoval(final LivingEntity entity) {
         // 移除時效果可能生出生物、放置方塊或爆炸，事件列不完
         return ActionHold.beforeAction(entity.getActiveEffects().isEmpty() ? REMOVAL_EVENTS : ActionHold.ANY);
+    }
+
+    /** 兩隻動物要生出後代之前呼叫。@return 等待期間有一隻不在了，或不再想繁殖，這次不可以生 */
+    public static boolean lostBeforeBreeding(final Animal animal, final Animal partner) {
+        // 後代、經驗、進度與統計都會通知外掛，事件列不完
+        final boolean animalInLove = animal.isInLove();
+        final boolean partnerInLove = partner.isInLove();
+        return ActionHold.beforeAction(ActionHold.ANY)
+            && (isLost(animal) || isLost(partner) || animalInLove && !animal.isInLove() || partnerInLove && !partner.isInLove());
+    }
+
+    /** 生物自己掉出物品之前呼叫，例如下蛋。@return 等待期間牠不在了，或換到別的區域，不可以再掉 */
+    public static boolean lostBeforeGift(final LivingEntity entity) {
+        return ActionHold.beforeAction(ActionHold.ANY) && isLost(entity);
     }
 
     /** 等待之後呼叫：牠不在了，或換到別的區域。 */

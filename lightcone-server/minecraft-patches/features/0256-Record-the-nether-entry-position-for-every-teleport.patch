@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 3 Jan 2027 01:08:53 +0800
+Subject: [PATCH] Record the nether entry position for every teleport
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+原版玩家不論用什麼方式從主世界進入地獄，都會記下進入的位置，回到主世界時用來計算「曲速泡泡」進度。Folia 只有走傳送門才記。現在
+指令與外掛的傳送也會記。由 travel.record-nether-entry 控制。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 40d866f9b5cab9a5313a04b043454798e2ff6be8..3b8adcb1995ec17603317eca1291c31671738521 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -5102,6 +5102,7 @@ public abstract class Entity
+         ServerLevel originWorld = (ServerLevel)this.level;
+ 
+         for (EntityTreeNode node : fullPassengerTree) {
++            lightcone.event.TravelEvents.recordNetherEntry(node.root, originWorld, destination, teleportFlags); // LightCone - 不經過傳送門進入地獄
+             node.root.preChangeDimension();
+         }
+ 

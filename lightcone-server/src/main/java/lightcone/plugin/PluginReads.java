@@ -111,7 +111,7 @@ public final class PluginReads {
     }
 
     /** 永久離開世界的實體不會再變，也不會回來，不必為它停住其他區域。玩家死亡後會用同一個物件重生，所以只算離線。 */
-    static boolean isGone(final Entity entity) {
+    public static boolean isGone(final Entity entity) {
         final Entity.RemovalReason reason = entity.getRemovalReason();
         return reason != null
             && (entity instanceof ServerPlayer ? reason == Entity.RemovalReason.UNLOADED_WITH_PLAYER : reason != Entity.RemovalReason.CHANGED_DIMENSION);

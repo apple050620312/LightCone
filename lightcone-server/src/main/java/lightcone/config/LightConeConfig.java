@@ -145,8 +145,10 @@ public final class LightConeConfig {
      * @param textConversion 外掛的文字和原版文字互相轉換時，常見的內容直接對應
      * @param harmlessBlocks 實體經過的方塊全部不會影響實體時，不逐格檢查
      * @param healthLookup 生物自己記住目前的生命值
+     * @param dataLookup 外掛存在實體、區塊等物件上的資料，沒有的鍵不必查表
+     * @param entityLists 外掛列出整個世界的實體之前，先把要看的欄位各讀一次
      */
-    public record Performance(boolean mobCounts, boolean biomeLookup, boolean blockEffects, boolean textConversion, boolean harmlessBlocks, boolean healthLookup, boolean dataLookup) {}
+    public record Performance(boolean mobCounts, boolean biomeLookup, boolean blockEffects, boolean textConversion, boolean harmlessBlocks, boolean healthLookup, boolean dataLookup, boolean entityLists) {}
 
     /**
      * 傳送。
@@ -158,8 +160,9 @@ public final class LightConeConfig {
      * @param alignShulkers 界伏蚌傳送到別的世界時對齊方塊
      * @param afterEvents 標示支援的外掛在事件裡傳走玩家以外的實體時，等這個動作做完再傳送
      * @param removeFarHooks 浮標勾到的對象傳送到同一個世界的其他區域時，浮標消失
+     * @param recordNetherEntry 不經過傳送門進入地獄時，也記下進入的位置
      */
-    public record Travel(boolean keepScreens, boolean paperRespawn, boolean loadingScreen, boolean keepVelocity, boolean alignShulkers, boolean afterEvents, boolean removeFarHooks) {}
+    public record Travel(boolean keepScreens, boolean paperRespawn, boolean loadingScreen, boolean keepVelocity, boolean alignShulkers, boolean afterEvents, boolean removeFarHooks, boolean recordNetherEntry) {}
 
     /**
      * 大量生物時的重複計算。結果都和關閉時相同，{@code targetSearch} 的例外見設定說明。
@@ -436,7 +439,8 @@ public final class LightConeConfig {
             bool(yaml, "performance.text-conversion", true, "外掛的文字（Adventure）和原版文字互相轉換時，純文字、顏色與粗體這類常見的內容直接對應，結果相同。關閉時與 Folia 相同，每次都先編碼成通用的格式再解讀一次。"),
             bool(yaml, "performance.harmless-blocks", true, "實體經過的方塊全部不會影響實體時，不再逐格檢查，結果和原版相同。火、壓力板、傳送門與液體這類方塊照常檢查。關閉時與 Folia 相同，每個實體每個 tick 都逐格檢查。"),
             bool(yaml, "performance.health-lookup", true, "生物自己記住目前的生命值，判斷牠是否活著時直接看，結果和原版相同。關閉時與 Folia 相同，每次都從同步給玩家的資料裡查。"),
-            bool(yaml, "performance.data-lookup", true, "外掛用 PersistentDataContainer 查實體、區塊或方塊上的資料時，沒有那個鍵就不必查整張表，結果和 Paper 相同。關閉時與 Folia 相同，每次都查。")
+            bool(yaml, "performance.data-lookup", true, "外掛用 PersistentDataContainer 查實體、區塊或方塊上的資料時，沒有那個鍵就不必查整張表，結果和 Paper 相同。關閉時與 Folia 相同，每次都查。"),
+            bool(yaml, "performance.entity-lists", true, "外掛列出整個世界的實體時，先把每個實體要看的資料讀過一遍，減少等記憶體的時間，結果相同。關閉時與 Folia 相同，逐個讀取。")
         );
         this.travel = new Travel(
             auto.read("travel.keep-open-screens", "玩家傳送到同一個世界的其他區域時，true 是開著的畫面、游標與合成格的物品都照原版保留；false 與 Folia 相同，傳送前一律關閉，不通知外掛與用戶端。auto 平常是 true；從 CanvasMC 換過來時照它的做法，傳送到還沒載入的遠處之前關閉，並通知外掛與用戶端。"),
@@ -446,7 +450,8 @@ public final class LightConeConfig {
             bool(yaml, "travel.keep-velocity", true, "外掛用 teleportAsync 傳送玩家或實體，並指定保留速度時，抵達後照原本的速度繼續移動，和 Paper 相同。關閉時與 Folia 相同，不理會這個指定，抵達後一律停下來；彈射板、傳送門這類外掛會少了衝出去的效果。只影響 teleportAsync。"),
             bool(yaml, "travel.align-shulkers", true, "界伏蚌傳送到別的世界時對齊方塊的中央，和原版相同。關閉時與 Folia 相同，停在指定的座標。"),
             bool(yaml, "travel.after-events", true, "標示支援區域執行緒的外掛在事件裡用 teleportAsync 把玩家以外的實體傳到別的區域或世界時，等這個動作做完，下一個 tick 再傳送，和 Paper 相同。關閉時與 Folia 相同，當場移走，物品可能複製或遺失：羊毛剪下來，傳走的羊卻還有毛。"),
-            bool(yaml, "travel.remove-far-hooks", true, "浮標勾到的玩家或實體傳送到同一個世界的其他區域時，浮標消失，和 Paper 相同。關閉時與 Folia 相同，浮標脫鉤掉下來。")
+            bool(yaml, "travel.remove-far-hooks", true, "浮標勾到的玩家或實體傳送到同一個世界的其他區域時，浮標消失，和 Paper 相同。關閉時與 Folia 相同，浮標脫鉤掉下來。"),
+            bool(yaml, "travel.record-nether-entry", true, "用指令、外掛等方式從主世界傳送到地獄時，也記下進入的位置，回到主世界時可以完成「曲速泡泡」進度，和 Paper 相同。關閉時與 Folia 相同，只有走傳送門才記。")
         );
         this.entities = new Entities(
             bool(yaml, "entities.section-boxes", true, "查詢範圍內的實體時，先用連續存放的碰撞範圍排除碰不到的。結果與關閉時相同。"),

@@ -67,6 +67,7 @@ class LightConeConfigTest {
             java.util.Map.entry("travel.align-shulkers", "travel.alignShulkers"),
             java.util.Map.entry("travel.after-events", "travel.afterEvents"),
             java.util.Map.entry("travel.remove-far-hooks", "travel.removeFarHooks"),
+            java.util.Map.entry("travel.record-nether-entry", "travel.recordNetherEntry"),
             java.util.Map.entry("travel.keep-velocity", "travel.keepVelocity"),
             java.util.Map.entry("crash-protection.finish-disconnects", "crashProtection.finishDisconnects"),
             java.util.Map.entry("crash-protection.redo-teleport-confirmations", "crashProtection.redoTeleportConfirmations"),

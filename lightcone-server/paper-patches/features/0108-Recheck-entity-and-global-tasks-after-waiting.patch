@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 3 Jan 2027 00:28:57 +0800
+Subject: [PATCH] Recheck entity and global tasks after waiting
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+排隊的外掛的實體排程工作，原本先確認實體還在才等待，等完不再確認，會在已經移除的實體上執行。現在等完再確認一次，不在了就改為通知
+外掛實體已移除。實體排程與全域排程的工作也改成輪到它之後才算開始，等待期間仍然可以取消。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java
+index 2df89fd2d8c4ef63543acb087a228fcde41fdce2..35475f94f70a6ff4ae6f129c08da5dbb782b00d5 100644
+--- a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java
++++ b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaEntityScheduler.java
+@@ -161,15 +161,26 @@ public final class FoliaEntityScheduler implements EntityScheduler {
+             }
+ 
+             final boolean repeating = this.isRepeatingTask();
+-            if (STATE_IDLE != this.compareAndExchangeStateVolatile(STATE_IDLE, STATE_EXECUTING)) {
++            // LightCone start - 等到可以執行之後才算開始，等待期間仍然可以取消
++            final Consumer<ScheduledTask> run = this.run;
++            if (STATE_IDLE != this.getStateVolatile() || run == null) {
+                 // cancelled
+                 return;
+             }
++            // LightCone end - 等到可以執行之後才算開始，等待期間仍然可以取消
+ 
+-            final boolean retired = entity.isRemoved() || lightcone.plugin.NativeAccess.beforeTask(this.plugin, this.run) && FoliaEntityScheduler.this.entity.getHandleRaw().isRemoved(); // LightCone - 等待期間可能已經移除；換世界時不算
++            final boolean gone = entity.isRemoved() || lightcone.plugin.NativeAccess.beforeTask(this.plugin, run) && FoliaEntityScheduler.this.entity.getHandleRaw().isRemoved(); // LightCone - 等待期間可能已經移除；換世界時不算
+ 
+             final int claims = lightcone.plugin.NativeAccess.claims(); // LightCone - 外掛存取別的區域
+-            final lightcone.plugin.PluginCalls.Scope queued = retired && this.retired == null ? lightcone.plugin.PluginCalls.held() : lightcone.plugin.PluginCalls.enter(this.plugin); // LightCone - 排隊執行的外掛；不必通知時不等
++            final lightcone.plugin.PluginCalls.Scope queued = gone && this.retired == null ? lightcone.plugin.PluginCalls.held() : lightcone.plugin.PluginCalls.enter(this.plugin); // LightCone - 排隊執行的外掛；不必通知時不等
++            // LightCone start - 等到可以執行之後才算開始，等待期間仍然可以取消
++            if (STATE_IDLE != this.compareAndExchangeStateVolatile(STATE_IDLE, STATE_EXECUTING)) {
++                if (queued == null) lightcone.plugin.NativeAccess.comeBack(); else lightcone.plugin.PluginCalls.exit(queued);
++                lightcone.plugin.NativeAccess.afterTask(this.plugin, run, claims);
++                return;
++            }
++            // LightCone end - 等到可以執行之後才算開始，等待期間仍然可以取消
++            final boolean retired = gone || queued != null && lightcone.plugin.PluginReads.isGone(FoliaEntityScheduler.this.entity.getHandleRaw()); // LightCone - 排隊等待期間可能已經移除
+             try {
+                 if (!retired) {
+                     this.run.accept(this);
+diff --git a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java
+index 5cfcb965d8a418871a97250fe186b339f1209f00..cd9423e2cabb6dc829f4f2bd3f5354edf3707330 100644
+--- a/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java
++++ b/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java
+@@ -170,14 +170,24 @@ public class FoliaGlobalRegionScheduler implements GlobalRegionScheduler {
+         @Override
+         public void run() {
+             final boolean repeating = this.isRepeatingTask();
+-            if (STATE_IDLE != this.compareAndExchangeStateVolatile(STATE_IDLE, STATE_EXECUTING)) {
++            // LightCone start - 等到可以執行之後才算開始，等待期間仍然可以取消
++            final Consumer<ScheduledTask> run = this.run;
++            if (STATE_IDLE != this.getStateVolatile() || run == null) {
+                 // cancelled
+                 return;
+             }
++            // LightCone end - 等到可以執行之後才算開始，等待期間仍然可以取消
+ 
+-            lightcone.plugin.NativeAccess.beforeTask(this.plugin, this.run); // LightCone - 外掛存取別的區域
++            lightcone.plugin.NativeAccess.beforeTask(this.plugin, run); // LightCone - 外掛存取別的區域
+             final int claims = lightcone.plugin.NativeAccess.claims(); // LightCone - 外掛存取別的區域
+             final lightcone.plugin.PluginCalls.Scope queued = lightcone.plugin.PluginCalls.enterExclusive(this.plugin); // LightCone - 排隊執行的外掛
++            // LightCone start - 等到可以執行之後才算開始，等待期間仍然可以取消
++            if (STATE_IDLE != this.compareAndExchangeStateVolatile(STATE_IDLE, STATE_EXECUTING)) {
++                lightcone.plugin.PluginCalls.exit(queued);
++                lightcone.plugin.NativeAccess.afterGlobalTask(this.plugin, run, claims);
++                return;
++            }
++            // LightCone end - 等到可以執行之後才算開始，等待期間仍然可以取消
+             try {
+                 this.run.accept(this);
+             } catch (final Throwable throwable) {

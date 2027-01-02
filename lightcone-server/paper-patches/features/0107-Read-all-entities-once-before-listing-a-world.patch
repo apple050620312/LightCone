@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 3 Jan 2027 00:28:56 +0800
+Subject: [PATCH] Read all entities once before listing a world
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+外掛列出整個世界的實體時，要看的資料大多在別的核心的快取裡，逐個判斷每一個都要等。先把每個實體要看的欄位各讀一次，處理器可以同時
+等很多個，之後的判斷照舊，結果不變。由 performance.entity-lists 控制。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+index a6e3c9ca321994be15406312bdd8a7c082860add..71663b0d0a0856ffd3ee5f956749c235af1ca3b6 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftWorld.java
+@@ -1043,6 +1043,13 @@ public class CraftWorld extends CraftRegionAccessor implements World {
+     @Override
+     public Iterable<net.minecraft.world.entity.Entity> getNMSEntities() {
+         lightcone.plugin.RegionAccess.claimShared(); // LightCone - 排隊執行的外掛讀取前先停住其他區域
++        // LightCone start - 列出整個世界的實體時少等記憶體
++        if (lightcone.world.FastPaths.ENTITY_LISTS && this.getHandle().getEntities() instanceof ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup lookup) {
++            final net.minecraft.world.entity.Entity[] entities = lookup.getAllCopy();
++            lightcone.world.EntityWarmup.touch(entities);
++            return java.util.Arrays.asList(entities);
++        }
++        // LightCone end - 列出整個世界的實體時少等記憶體
+         return this.getHandle().getEntities().getAll();
+     }
+ 

@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sun, 3 Jan 2027 01:08:53 +0800
+Subject: [PATCH] Keep the breeding partner while waiting for plugins
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+動物快要繁殖、正在等待外掛時，別的外掛可能移除牠的行為，伴侶會被清成空的，接著的錯誤會讓伺服器移除那隻動物。現在等完先確認伴侶
+還是同一隻，不是就不生。投擲物命中後會生出實體或爆炸時，相關的事件也先取得外掛權杖，不在命中之後才等待。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/ai/goal/BreedGoal.java b/net/minecraft/world/entity/ai/goal/BreedGoal.java
+index 9e0ccc15e7e10ee5c239f3b9f50d776897a09039..3e15650342525342dda94822fc4bdbbe83c68160 100644
+--- a/net/minecraft/world/entity/ai/goal/BreedGoal.java
++++ b/net/minecraft/world/entity/ai/goal/BreedGoal.java
+@@ -55,7 +55,10 @@ public class BreedGoal extends Goal {
+         this.animal.getNavigation().moveTo(this.partner, this.speedModifier);
+         this.loveTime++;
+         if (this.loveTime >= this.adjustedTickDelay(60) && this.animal.distanceToSqr(this.partner) < 9.0) {
+-            if (lightcone.plugin.MobHold.lostBeforeBreeding(this.animal, this.partner)) return; // LightCone - 繁殖之前先取得外掛權杖
++            // LightCone start - 繁殖之前先取得外掛權杖；等待期間外掛可能移除這個行為，伴侶會被清掉
++            final Animal partner = this.partner;
++            if (lightcone.plugin.MobHold.lostBeforeBreeding(this.animal, partner) || this.partner != partner) return;
++            // LightCone end - 繁殖之前先取得外掛權杖；等待期間外掛可能移除這個行為，伴侶會被清掉
+             this.breed();
+         }
+     }
+diff --git a/net/minecraft/world/entity/projectile/Projectile.java b/net/minecraft/world/entity/projectile/Projectile.java
+index b31c9f7dc6f9aae2e59ad0e586ee8079e4a712fe..be3248b30c7042fcebfa0c6ffcdab6100e2596b4 100644
+--- a/net/minecraft/world/entity/projectile/Projectile.java
++++ b/net/minecraft/world/entity/projectile/Projectile.java
+@@ -375,12 +375,31 @@ public abstract class Projectile extends Entity implements TraceableEntity {
+         org.bukkit.event.entity.EntityRemoveEvent.getHandlerList(),
+         com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent.getHandlerList()
+     );
++    // 命中後會生出實體或爆炸的投擲物，還會通知這些。箭與三叉戟不會，不必每次命中都等
++    private static final lightcone.plugin.ActionHold.Events SPAWNING_HIT_EVENTS = lightcone.plugin.ActionHold.events(
++        org.bukkit.event.entity.EntitySpawnEvent.getHandlerList(),
++        com.destroystokyo.paper.event.entity.EntityAddToWorldEvent.getHandlerList(),
++        org.bukkit.event.entity.ExplosionPrimeEvent.getHandlerList(),
++        org.bukkit.event.entity.EntityExplodeEvent.getHandlerList(),
++        org.bukkit.event.entity.FireworkExplodeEvent.getHandlerList()
++    );
++
++    /** @return 等待過，而且這次命中不可以再算 */
++    private boolean lightcone$lostBeforeHit(final HitResult hit) {
++        if (hit.getType() == HitResult.Type.MISS) {
++            return false;
++        }
++        boolean waited = lightcone.plugin.ActionHold.beforeAction(HIT_EVENTS);
++        if (!(this instanceof AbstractArrow)) {
++            waited |= lightcone.plugin.ActionHold.beforeAction(SPAWNING_HIT_EVENTS);
++        }
++        return waited && (lightcone.plugin.MobHold.isLost(this) || hit instanceof EntityHitResult target && lightcone.plugin.MobHold.isLost(target.getEntity()));
++    }
+     // LightCone end - 命中之前先取得外掛權杖
+ 
+     public ProjectileDeflection preHitTargetOrDeflectSelf(HitResult hitResult) {
+         // LightCone start - 命中之前先取得外掛權杖；等待期間任何一方不在了就不算命中
+-        if (hitResult.getType() != HitResult.Type.MISS && lightcone.plugin.ActionHold.beforeAction(HIT_EVENTS)
+-            && (lightcone.plugin.MobHold.isLost(this) || hitResult instanceof EntityHitResult target && lightcone.plugin.MobHold.isLost(target.getEntity()))) {
++        if (this.lightcone$lostBeforeHit(hitResult)) {
+             return ProjectileDeflection.NONE;
+         }
+         // LightCone end - 命中之前先取得外掛權杖；等待期間任何一方不在了就不算命中
