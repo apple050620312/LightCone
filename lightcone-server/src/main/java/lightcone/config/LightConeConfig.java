@@ -157,8 +157,9 @@ public final class LightConeConfig {
      * @param keepVelocity 外掛用 {@code teleportAsync} 傳送並要求保留速度時照做
      * @param alignShulkers 界伏蚌傳送到別的世界時對齊方塊
      * @param afterEvents 標示支援的外掛在事件裡傳走玩家以外的實體時，等這個動作做完再傳送
+     * @param removeFarHooks 浮標勾到的對象傳送到同一個世界的其他區域時，浮標消失
      */
-    public record Travel(boolean keepScreens, boolean paperRespawn, boolean loadingScreen, boolean keepVelocity, boolean alignShulkers, boolean afterEvents) {}
+    public record Travel(boolean keepScreens, boolean paperRespawn, boolean loadingScreen, boolean keepVelocity, boolean alignShulkers, boolean afterEvents, boolean removeFarHooks) {}
 
     /**
      * 大量生物時的重複計算。結果都和關閉時相同，{@code targetSearch} 的例外見設定說明。
@@ -443,7 +444,8 @@ public final class LightConeConfig {
                 canvas, "display-world-load-screen-for-cross-region-transfers", true, false).announce("傳送時先顯示載入畫面", announce),
             bool(yaml, "travel.keep-velocity", true, "外掛用 teleportAsync 傳送玩家或實體，並指定保留速度時，抵達後照原本的速度繼續移動，和 Paper 相同。關閉時與 Folia 相同，不理會這個指定，抵達後一律停下來；彈射板、傳送門這類外掛會少了衝出去的效果。只影響 teleportAsync。"),
             bool(yaml, "travel.align-shulkers", true, "界伏蚌傳送到別的世界時對齊方塊的中央，和原版相同。關閉時與 Folia 相同，停在指定的座標。"),
-            bool(yaml, "travel.after-events", true, "標示支援區域執行緒的外掛在事件裡用 teleportAsync 把玩家以外的實體傳到別的區域或世界時，等這個動作做完，下一個 tick 再傳送，和 Paper 相同。關閉時與 Folia 相同，當場移走，物品可能複製或遺失：羊毛剪下來，傳走的羊卻還有毛。")
+            bool(yaml, "travel.after-events", true, "標示支援區域執行緒的外掛在事件裡用 teleportAsync 把玩家以外的實體傳到別的區域或世界時，等這個動作做完，下一個 tick 再傳送，和 Paper 相同。關閉時與 Folia 相同，當場移走，物品可能複製或遺失：羊毛剪下來，傳走的羊卻還有毛。"),
+            bool(yaml, "travel.remove-far-hooks", true, "浮標勾到的玩家或實體傳送到同一個世界的其他區域時，浮標消失，和 Paper 相同。關閉時與 Folia 相同，浮標脫鉤掉下來。")
         );
         this.entities = new Entities(
             bool(yaml, "entities.section-boxes", true, "查詢範圍內的實體時，先用連續存放的碰撞範圍排除碰不到的。結果與關閉時相同。"),

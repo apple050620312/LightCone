@@ -59,17 +59,18 @@ class LightConeConfigTest {
     @Test
     void eachSwitchIsOnByDefaultAndOnlyChangesItself() throws Exception {
         final java.util.Map<String, Boolean> defaults = flags(this.dir.resolve("defaults.yml"));
-        final java.util.Map<String, String> switches = java.util.Map.of(
-            "commands.extra-commands", "commands.extraCommands",
-            "plugins.scoreboard-api", "plugins.scoreboardApi",
-            "plugins.server-wide-tps", "plugins.serverWideTps",
-            "scoreboards.team-effects", "scoreboards.teamEffects",
-            "travel.align-shulkers", "travel.alignShulkers",
-            "travel.after-events", "travel.afterEvents",
-            "travel.keep-velocity", "travel.keepVelocity",
-            "crash-protection.finish-disconnects", "crashProtection.finishDisconnects",
-            "crash-protection.redo-teleport-confirmations", "crashProtection.redoTeleportConfirmations",
-            "saving.protect-chunk-data", "saving.protectChunkData"
+        final java.util.Map<String, String> switches = java.util.Map.ofEntries(
+            java.util.Map.entry("commands.extra-commands", "commands.extraCommands"),
+            java.util.Map.entry("plugins.scoreboard-api", "plugins.scoreboardApi"),
+            java.util.Map.entry("plugins.server-wide-tps", "plugins.serverWideTps"),
+            java.util.Map.entry("scoreboards.team-effects", "scoreboards.teamEffects"),
+            java.util.Map.entry("travel.align-shulkers", "travel.alignShulkers"),
+            java.util.Map.entry("travel.after-events", "travel.afterEvents"),
+            java.util.Map.entry("travel.remove-far-hooks", "travel.removeFarHooks"),
+            java.util.Map.entry("travel.keep-velocity", "travel.keepVelocity"),
+            java.util.Map.entry("crash-protection.finish-disconnects", "crashProtection.finishDisconnects"),
+            java.util.Map.entry("crash-protection.redo-teleport-confirmations", "crashProtection.redoTeleportConfirmations"),
+            java.util.Map.entry("saving.protect-chunk-data", "saving.protectChunkData")
         );
         try {
             for (final var entry : switches.entrySet()) {

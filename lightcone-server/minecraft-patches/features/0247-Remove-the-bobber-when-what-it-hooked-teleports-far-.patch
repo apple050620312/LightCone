@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 12:31:14 +0800
+Subject: [PATCH] Remove the bobber when what it hooked teleports far away
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+傳走的生物與載具會換成新的物件，玩家還在途中時也算已經移除，所以改用現在的物件判斷牠是不是還在同一個世界。由
+travel.remove-far-hooks 控制，預設開啟；關閉就和 Folia 相同，浮標脫鉤掉下來。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/projectile/FishingHook.java b/net/minecraft/world/entity/projectile/FishingHook.java
+index 616759e114c6d693751f12a292fe5bfb8e61c9c4..de525faa18ffc3a95f119018c940a09915912570 100644
+--- a/net/minecraft/world/entity/projectile/FishingHook.java
++++ b/net/minecraft/world/entity/projectile/FishingHook.java
+@@ -210,12 +210,16 @@ public class FishingHook extends Projectile {
+                 if (this.currentState == FishingHook.FishHookState.HOOKED_IN_ENTITY) {
+                     if (this.hookedIn != null) {
+                         // LightCone start - 勾到的對象到了別的區域：原版會跟過去，再因為離釣魚的人太遠而消失
+-                        if (!this.hookedIn.isRemoved() && this.hookedIn.level() == this.level() && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.hookedIn)) {
++                        // 傳走的生物會換成新的物件；玩家還在途中時，所在的世界已經是目的地
++                        final boolean lightcone$far = this.hookedIn.lightcone$hasDeparted()
++                            ? this.hookedIn.getBukkitEntity().getHandleRaw().level() == this.level()
++                            : !this.hookedIn.isRemoved() && this.hookedIn.level() == this.level() && !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.hookedIn);
++                        if (lightcone$far && lightcone.config.LightConeConfig.get().travel.removeFarHooks()) {
+                             this.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.DESPAWN);
+                             return;
+                         }
+                         // LightCone end - 勾到的對象到了別的區域
+-                        if (!this.hookedIn.isRemoved() && this.hookedIn.canInteractWithLevel() && this.hookedIn.level().dimension() == this.level().dimension()
++                        if (!lightcone$far && !this.hookedIn.isRemoved() && this.hookedIn.canInteractWithLevel() && this.hookedIn.level().dimension() == this.level().dimension()
+                             )
+                          {
+                             this.setPos(this.hookedIn.getX(), this.hookedIn.getY(0.8), this.hookedIn.getZ());

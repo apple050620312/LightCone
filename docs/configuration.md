@@ -152,6 +152,7 @@ Under `travel` in the file.
 | `keep-velocity` | `true` | When a plugin uses `teleportAsync` and asks to keep the velocity, the player or entity keeps moving at the same speed after arriving, as in Paper. When off, the request is ignored and everything stops on arrival, as in Folia, so launch pads and portals from plugins lose their push. Only `teleportAsync` is affected. |
 | `align-shulkers` | `true` | Shulkers are aligned to the center of the block when teleported to another world, as in vanilla. When off, they stay at the given coordinates, as in Folia. |
 | `after-events` | `true` | When a plugin that supports region threading uses `teleportAsync` in an event to send an entity other than a player to another region or world, the current action finishes first and the teleport happens in the next tick, as on Paper. Tasks still waiting on that entity's scheduler run after it arrives. When off, the entity leaves at once, as in Folia, and items can be duplicated or lost: the wool drops, but the teleported sheep still has its wool. |
+| `remove-far-hooks` | `true` | When a player or entity caught by a fishing bobber teleports to another region of the same world, the bobber disappears, as on Paper. When off, the bobber lets go and falls, as in Folia. |
 
 ## Worlds
 
