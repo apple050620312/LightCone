@@ -151,6 +151,7 @@ Under `travel` in the file.
 | `loading-screen` | `auto` | With `true`, a player who teleports far away or to another world sees the loading screen as soon as they leave, until they arrive. Teleports to a nearby place that is already loaded do not show it. With `false`, as on Paper and Folia, they only switch once the destination is ready, and there is no loading screen when they stay in the same world. `auto` follows CanvasMC's `display-world-load-screen-for-cross-region-transfers` and is `false` without its configuration file. |
 | `keep-velocity` | `true` | When a plugin uses `teleportAsync` and asks to keep the velocity, the player or entity keeps moving at the same speed after arriving, as in Paper. When off, the request is ignored and everything stops on arrival, as in Folia, so launch pads and portals from plugins lose their push. Only `teleportAsync` is affected. |
 | `align-shulkers` | `true` | Shulkers are aligned to the center of the block when teleported to another world, as in vanilla. When off, they stay at the given coordinates, as in Folia. |
+| `after-events` | `true` | When a plugin that supports region threading uses `teleportAsync` in an event to send an entity other than a player to another region or world, the current action finishes first and the teleport happens in the next tick, as on Paper. Tasks still waiting on that entity's scheduler run after it arrives. When off, the entity leaves at once, as in Folia, and items can be duplicated or lost: the wool drops, but the teleported sheep still has its wool. |
 
 ## Worlds
 

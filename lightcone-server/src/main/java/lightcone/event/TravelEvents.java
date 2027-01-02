@@ -4,6 +4,7 @@ import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.destroystokyo.paper.event.entity.EntityTeleportEndGatewayEvent;
 import com.destroystokyo.paper.event.player.PlayerTeleportEndGatewayEvent;
 import lightcone.config.LightConeConfig;
+import lightcone.plugin.NestedEvents;
 import lightcone.plugin.PluginContext;
 import lightcone.plugin.PluginTiers;
 import io.papermc.paper.entity.TeleportFlag;
@@ -64,6 +65,22 @@ public final class TravelEvents {
             }
         }
         return false;
+    }
+
+    /**
+     * 標示支援的外掛在事件裡傳走實體時，要不要等這個動作做完。當場移走的話，核心接著處理的是留下來的舊物件：東西已經給了玩家，
+     * 傳走的那一個卻沒有改變；或者東西扣掉了，卻沒有作用。單一主執行緒的伺服器一定在動作做完之後才傳送。
+     *
+     * <p>留在同一個區域時物件不會換掉，照常當場傳送。玩家也一直是同一個物件，由各個事件自己檢查。
+     */
+    public static boolean waitsForAction(final Entity entity, final Location to) {
+        if (entity instanceof ServerPlayer || !NestedEvents.isInside() || !LightConeConfig.get().travel.afterEvents()) {
+            return false;
+        }
+        final ServerLevel world = ((CraftWorld)to.getWorld()).getHandle();
+        return world != entity.level()
+            || !TickThread.isTickThreadFor(world, to.getBlockX() >> 4, to.getBlockZ() >> 4)
+            || !world.areChunksLoadedForMove(entity.getBoundingBoxAt(to.getX(), to.getY(), to.getZ()));
     }
 
     /** 這次傳送要不要先觸發事件。同步傳送在更早的地方就觸發過了。 */

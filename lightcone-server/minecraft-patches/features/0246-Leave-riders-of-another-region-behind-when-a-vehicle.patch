@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 09:01:50 +0800
+Subject: [PATCH] Leave riders of another region behind when a vehicle
+ teleports
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+載具或乘客加入世界時，如果對方在別的區域，會先解除乘坐，對方的乘客名單到下一個 tick 才更新。這段期間載具傳走時，先把在別的區域的
+乘客從名單拿掉；存檔時略過已經解除乘坐的乘客，由牠自己的區塊存檔。正在觸發下載具事件的乘客還在同一個區域，不受影響。
+
+這是預防用的，沒有實際遇過。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index cb66943984ab033a0dcab65bd1c141474cc918ef..40d866f9b5cab9a5313a04b043454798e2ff6be8 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -2950,6 +2950,7 @@ public abstract class Entity
+                 ValueOutput.ValueOutputList passengersList = output.childrenList("Passengers");
+ 
+                 for (Entity passenger : this.getPassengers()) {
++                    if (passenger.getVehicle() != this) continue; // LightCone - 互相乘坐的實體一定在同一個區域 - 已經解除乘坐，由牠自己的區塊存檔
+                     ValueOutput passengerOutput = passengersList.addChild();
+                     if (!passenger.saveAsPassenger(passengerOutput, includeAll, includeNonSaveable, forceSerialization)) { // CraftBukkit - pass on includeAll // Paper - Raw entity serialization API
+                         passengersList.discardLast();
+@@ -4748,6 +4749,17 @@ public abstract class Entity
+         lightcone.region.ForeignMoves.reportRestored(this, expected, found, ridden);
+     }
+ 
++    /** 乘客加入世界時已經解除乘坐，名單要到下一個 tick 才更新，見 {@link lightcone.region.RiderRegions#detach}。牠們在別的區域，不可以一起傳走或存檔。 */
++    private void lightcone$dropStrays() {
++        for (final Entity passenger : this.passengers) {
++            if (passenger.getVehicle() == this) {
++                passenger.lightcone$dropStrays();
++            } else if (!lightcone.region.RiderRegions.canRide(passenger, this)) { // 同一個區域的是正在觸發下載具事件，取消之後還要接回來
++                this.lightcone$forgetPassenger(passenger);
++            }
++        }
++    }
++
+     /** 玩家已經傳走，載具卻還列著他；跟著載具同步的話會動到別的區域的玩家。 */
+     private void lightcone$forgetLeftPlayers() {
+         for (final Entity passenger : this.passengers) {
+@@ -4964,6 +4976,7 @@ public abstract class Entity
+                                        org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause, long teleportFlags,
+                                        java.util.function.Consumer<Entity> teleportComplete) {
+         ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this, "Cannot teleport entity async");
++        this.lightcone$dropStrays(); // LightCone - 互相乘坐的實體一定在同一個區域
+ 
+         if (!ServerLevel.isInSpawnableBounds(new BlockPos(ca.spottedleaf.moonrise.common.util.CoordinateUtils.getBlockX(pos), ca.spottedleaf.moonrise.common.util.CoordinateUtils.getBlockY(pos), ca.spottedleaf.moonrise.common.util.CoordinateUtils.getBlockZ(pos)))) {
+             return false;
+@@ -5452,6 +5465,7 @@ public abstract class Entity
+             || !this.canPortalAsync(destination, takePassengers)) {
+             return false;
+         }
++        this.lightcone$dropStrays(); // LightCone - 互相乘坐的實體一定在同一個區域
+         // LightCone start - 從 CanvasMC 換過來時，離開區域之前先關閉畫面
+         if (!lightcone.plugin.SharedInventories.closeForTravel(this, destination, null) || !this.canPortalAsync(destination, takePassengers)) {
+             return false;

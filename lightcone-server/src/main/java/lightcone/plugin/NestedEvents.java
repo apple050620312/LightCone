@@ -48,6 +48,11 @@ public final class NestedEvents {
         }
     }
 
+    /** @return 這條區域執行緒正在通知外掛，核心觸發事件的那個動作還沒做完 */
+    public static boolean isInside() {
+        return Thread.currentThread() instanceof TickThread thread && thread.lightcone$plugins.events != 0;
+    }
+
     /** 沒有通知外掛時，當成是外掛丟出這個例外。 */
     public static StackOverflowError failure() {
         final int nested = Thread.currentThread() instanceof TickThread thread ? thread.lightcone$plugins.events : 0;

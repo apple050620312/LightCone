@@ -65,6 +65,7 @@ class LightConeConfigTest {
             "plugins.server-wide-tps", "plugins.serverWideTps",
             "scoreboards.team-effects", "scoreboards.teamEffects",
             "travel.align-shulkers", "travel.alignShulkers",
+            "travel.after-events", "travel.afterEvents",
             "travel.keep-velocity", "travel.keepVelocity",
             "crash-protection.finish-disconnects", "crashProtection.finishDisconnects",
             "crash-protection.redo-teleport-confirmations", "crashProtection.redoTeleportConfirmations",

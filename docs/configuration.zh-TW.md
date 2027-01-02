@@ -151,6 +151,7 @@
 | `loading-screen` | `auto` | `true` 是玩家傳送到遠處或別的世界時，一離開原地就顯示載入畫面，到達後才消失；傳到附近已經載入的地方不會顯示。`false` 和 Paper、Folia 相同，等目的地準備好才換過去，傳到同一個世界的遠處時沒有載入畫面。`auto` 是照 CanvasMC 的 `display-world-load-screen-for-cross-region-transfers`，沒有它的設定檔時是 `false`。 |
 | `keep-velocity` | `true` | 外掛用 `teleportAsync` 傳送玩家或實體，並指定保留速度時，抵達後照原本的速度繼續移動，和 Paper 相同。關閉時與 Folia 相同，不理會這個指定，抵達後一律停下來；彈射板、傳送門這類外掛會少了衝出去的效果。只影響 `teleportAsync`。 |
 | `align-shulkers` | `true` | 界伏蚌傳送到別的世界時對齊方塊的中央，和原版相同。關閉時與 Folia 相同，停在指定的座標。 |
+| `after-events` | `true` | 標示支援區域執行緒的外掛在事件裡用 `teleportAsync` 把玩家以外的實體傳到別的區域或世界時，等這個動作做完，下一個 tick 再傳送，和 Paper 相同。排在牠身上、還沒做完的工作等抵達再執行。關閉時與 Folia 相同，當場移走，物品可能複製或遺失：羊毛剪下來，傳走的羊卻還有毛。 |
 
 ## 世界
 

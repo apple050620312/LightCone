@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 08:07:32 +0800
+Subject: [PATCH] Teleport entities only after the event that moves them is
+ done
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+標示支援的外掛在事件裡用 teleportAsync 把玩家以外的實體傳到別的區域或世界時，等這個動作做完再傳送，和 Paper 相同。當場移走的話，
+核心接著處理的是留下來的舊物件，物品會複製或遺失。由 travel.after-events 控制。
+
+- 呼叫時不是乘客、等待期間才坐上別的載具的，先下來再傳送。
+- 實體被排在自己身上的工作傳走之後，同一個 tick 剩下的工作等牠抵達再執行。
+
+CraftMinecartHopper 每次讀取現在的實體，不留著舊的物品欄。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java b/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java
+index adebdf2ac70d3aff6a3eb2151421c8b172103d16..299caa5cc25a2730e979aebeb2952678d6cc4df5 100644
+--- a/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java
++++ b/src/main/java/io/papermc/paper/threadedregions/EntityScheduler.java
+@@ -298,7 +298,8 @@ public final class EntityScheduler {
+         if (this.lightcone$running) return; // LightCone - 前一個工作還沒做完，留到它做完或下一個 tick
+         // Note: It is allowed for the tasks executed to retire the entity in a given task.
+         for (int i = 0, len = this.currentlyExecuting.size(); i < len; ++i) {
+-            if (!TickThread.isTickThreadFor(thisEntity)) {
++            if (!TickThread.isTickThreadFor(thisEntity)
++                || (thisEntity != this.entity.getHandleRaw() && lightcone.config.LightConeConfig.get().travel.afterEvents())) { // LightCone - 事件處理完再傳走實體 - 前一個工作把牠傳走了，剩下的等抵達再做
+                 // tp has been queued sync by one of the tasks
+                 // in this case, we need to delay the tasks for next tick
+                 break;
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+index c3f2197e8010064af58fb98ebfce991ac026130b..711828416b83e605408219341950d4c210879690 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftEntity.java
+@@ -1329,11 +1329,12 @@ public abstract class CraftEntity implements org.bukkit.entity.Entity {
+             return ret;
+         }
+         // LightCone end - 排隊執行的外掛
+-        if (org.bukkit.Bukkit.isOwnedByCurrentRegion(this)) {
++        if (org.bukkit.Bukkit.isOwnedByCurrentRegion(this) && !lightcone.event.TravelEvents.waitsForAction(this.getHandleRaw(), locationClone)) { // LightCone - 事件處理完再傳走實體
+             strict[0] = Entity.TELEPORT_FLAG_STRICT; // LightCone - Canvas 的外掛 API
+             run.accept(this.getHandle());
+             return ret;
+         }
++        if (org.bukkit.Bukkit.isOwnedByCurrentRegion(this) && !this.getHandleRaw().isPassenger()) strict[0] = Entity.TELEPORT_FLAG_DISMOUNT; // LightCone - 事件處理完再傳走實體 - 之後才坐上去的，傳送時先下來
+         boolean scheduled = this.taskScheduler.schedule(
+             // success
+             run,
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartHopper.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartHopper.java
+index 8e1969d6f002713076d30ae55145865ca649ca0c..2278cb747a620ad06480afecba5a7ea2fbc8e0e8 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartHopper.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftMinecartHopper.java
+@@ -8,11 +8,8 @@ import org.bukkit.inventory.Inventory;
+ 
+ public class CraftMinecartHopper extends CraftMinecartContainer implements HopperMinecart, com.destroystokyo.paper.loottable.PaperLootableEntityInventory { // Paper
+ 
+-    private final CraftInventory inventory;
+-
+     public CraftMinecartHopper(CraftServer server, MinecartHopper entity) {
+         super(server, entity);
+-        this.inventory = new CraftInventory(entity);
+     }
+ 
+     @Override
+@@ -23,7 +20,7 @@ public class CraftMinecartHopper extends CraftMinecartContainer implements Hoppe
+ 
+     @Override
+     public Inventory getInventory() {
+-        return this.inventory;
++        return new CraftInventory((net.minecraft.world.entity.vehicle.minecart.MinecartHopper) this.getHandleRaw()); // LightCone - 換世界或區域之後實體是新的物件，不可以留著舊的物品欄
+     }
+ 
+     @Override
