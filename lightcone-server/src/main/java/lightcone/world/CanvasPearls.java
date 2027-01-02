@@ -169,6 +169,11 @@ public final class CanvasPearls extends SavedData {
         return player instanceof final ServerPlayer serverPlayer ? serverPlayer.lightcone$pearlList : Login.NONE;
     }
 
+    /** 是否有 CanvasMC 存的珍珠要處理。 */
+    public static boolean isActive() {
+        return active != null;
+    }
+
     /**
      * 寫入玩家存檔之前呼叫。
      *

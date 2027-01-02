@@ -22,6 +22,8 @@ public final class RegionSave {
     private final LongOpenHashSet remaining;
     private final boolean flush;
     private final CompletableFuture<Void> result = new CompletableFuture<>();
+    private int chunkX;
+    private int chunkZ;
 
     private RegionSave(final ServerLevel level, final LongArrayList sections, final boolean flush) {
         this.level = level;
@@ -47,15 +49,37 @@ public final class RegionSave {
                 iterator.remove();
                 continue;
             }
-            final BooleanSupplier open = this.level.lightcone$state.unlessUnloaded(() -> this.result.complete(null));
-            RegionizedServer.getInstance().taskQueue.queueTickTaskQueue(this.level, chunkX, chunkZ, () -> {
-                if (open.getAsBoolean()) {
-                    this.save(section);
-                }
-            });
+            this.chunkX = chunkX;
+            this.chunkZ = chunkZ;
+            this.queue(() -> this.save(section));
             return;
         }
-        this.result.complete(null);
+        this.finish();
+    }
+
+    /** 玩家的檔案在背景寫入，全部換好才算完成。不在這裡等，寫完之後交回最後存檔的區域，不佔用寫檔的執行緒。 */
+    private void finish() {
+        final CompletableFuture<Void> written = PlayerWrites.written();
+        if (written.isDone()) {
+            this.result.complete(null);
+            return;
+        }
+        written.whenComplete((_, _) -> {
+            if (this.level.lightcone$state.isClosed() || this.level.regioniser.getRegionAtSynchronised(this.chunkX, this.chunkZ) == null) {
+                this.result.complete(null);
+            } else {
+                this.queue(() -> this.result.complete(null));
+            }
+        });
+    }
+
+    private void queue(final Runnable work) {
+        final BooleanSupplier open = this.level.lightcone$state.unlessUnloaded(() -> this.result.complete(null));
+        RegionizedServer.getInstance().taskQueue.queueTickTaskQueue(this.level, this.chunkX, this.chunkZ, () -> {
+            if (open.getAsBoolean()) {
+                work.run();
+            }
+        });
     }
 
     private void save(final long section) {

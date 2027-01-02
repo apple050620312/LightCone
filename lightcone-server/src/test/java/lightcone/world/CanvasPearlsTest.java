@@ -471,6 +471,7 @@ class CanvasPearlsTest {
         unsafe().putObject(files, unsafe().objectFieldOffset(PlayerDataStorage.class.getDeclaredField("playerDir")), this.playerFile().getParent().toFile());
         player.content = content;
         assertTrue(files.lightcone$save(player));
+        PlayerWrites.await(this.playerFile()); // 沒有 CanvasMC 的檔案時在背景寫入
     }
 
     private Path playerFile() {

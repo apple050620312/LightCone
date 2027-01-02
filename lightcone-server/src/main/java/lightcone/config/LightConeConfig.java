@@ -232,9 +232,10 @@ public final class LightConeConfig {
      * @param loadWithoutLock 讀取共用資料時不持有快取的鎖
      * @param fastShutdown 關閉伺服器時用全部的核心壓縮區塊，並同時等待全部的檔案寫入硬碟
      * @param playersFirst 關閉伺服器時先存玩家再存區塊
+     * @param backgroundPlayerData 玩家離線或自動存檔時在背景寫入玩家的檔案，見 {@link lightcone.world.PlayerWrites}
      */
     public record Saving(boolean autosaveSharedData, boolean protectSharedData, boolean protectPlayerData, boolean protectChunkData, boolean loadWithoutLock,
-                         boolean fastShutdown, boolean playersFirst, boolean saveAllByRegion) {}
+                         boolean fastShutdown, boolean playersFirst, boolean saveAllByRegion, boolean backgroundPlayerData) {}
 
     /**
      * 執行區域的執行緒。
@@ -492,7 +493,8 @@ public final class LightConeConfig {
             bool(yaml, "saving.load-without-lock", true, "第一次讀取共用資料時，外掛可以同時讀取別的資料。關閉時與 Folia 相同，這種外掛會遇到 Recursive update 例外，或讓伺服器卡住。"),
             bool(yaml, "saving.fast-shutdown", true, "停止伺服器時，等所有區域都停住，就用全部的核心壓縮區塊，並同時等待全部的檔案寫入硬碟。存檔內容不受影響。停用這項設定時與 Folia 相同，依 paper-global.yml 的執行緒數壓縮，檔案一次等一個，玩家很分散時會停很久。"),
             bool(yaml, "saving.players-first-on-shutdown", true, "停止伺服器時先存玩家再存區塊，和 Paper 相同。區塊還沒存完就被面板強制結束時，玩家的背包與位置已經存好。停用這項設定時與 Folia 相同，玩家最後才存。"),
-            bool(yaml, "saving.save-all-by-region", true, "/save-all 由各區域在自己的 tick 存檔，其他區域照常執行，全部存完才回報。關閉時所有區域都停下來，由一條執行緒依序存完，載入的區塊越多停越久。外掛代為執行時一律停下來，當場存完。Folia 沒有這個指令。")
+            bool(yaml, "saving.save-all-by-region", true, "/save-all 由各區域在自己的 tick 存檔，其他區域照常執行，全部存完才回報。關閉時所有區域都停下來，由一條執行緒依序存完，載入的區塊越多停越久。外掛代為執行時一律停下來，當場存完。Folia 沒有這個指令。"),
+            bool(yaml, "saving.background-player-data", true, "玩家離線或自動存檔時，玩家資料、統計與進度在背景寫入硬碟，區域不必等。登入前會先等同一位玩家的檔案寫完；外掛要求存檔、/save-all 與關閉伺服器都會等到寫完。關閉時與 Folia 相同，由區域執行緒寫入，硬碟忙的時候整個區域會停住。")
         );
         this.threads = new Threads(
             bool(yaml, "threads.use-more-cores", true, "paper-global.yml 的 threaded-regions.threads 是自動（-1）時，用四分之三的核心執行區域。關閉時照 Folia 的方式計算，16 個邏輯核心只開 2 條。"),

@@ -136,6 +136,7 @@ public final class FullSave {
         for (final ServerPlayer player : missed) {
             LOGGER.warn("沒有等到 {} 進入任何區域，這次沒有儲存他的資料", player.getScoreboardName());
         }
+        PlayerWrites.awaitAll(); // 回報完成之前，玩家的檔案要已經換好
         final boolean[] result = new boolean[1];
         if (!SyncCalls.call(() -> result[0] = saveShared(server, silent, force))) {
             return false;

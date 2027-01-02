@@ -70,7 +70,8 @@ class LightConeConfigTest {
             java.util.Map.entry("travel.keep-velocity", "travel.keepVelocity"),
             java.util.Map.entry("crash-protection.finish-disconnects", "crashProtection.finishDisconnects"),
             java.util.Map.entry("crash-protection.redo-teleport-confirmations", "crashProtection.redoTeleportConfirmations"),
-            java.util.Map.entry("saving.protect-chunk-data", "saving.protectChunkData")
+            java.util.Map.entry("saving.protect-chunk-data", "saving.protectChunkData"),
+            java.util.Map.entry("saving.background-player-data", "saving.backgroundPlayerData")
         );
         try {
             for (final var entry : switches.entrySet()) {

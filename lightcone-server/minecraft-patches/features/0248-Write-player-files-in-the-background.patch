@@ -1,0 +1,314 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: apple050620312 <apple050620312@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 12:57:51 +0800
+Subject: [PATCH] Write player files in the background
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+原版寫玩家資料時，每次都等內容真的寫進硬碟。玩家離線或自動存檔時，處理他的區域會停在那裡；硬碟忙的時候，需要所有區域停下來的指令
+也跟著等，整台伺服器一起停住。
+
+區域執行緒改成只準備內容，轉成獨立的位元組或 JSON，壓縮與寫檔交給背景執行緒。同一個檔案依順序寫入，讀取之前先等它寫完。登入時在
+驗證與設定階段每個 tick 看一次，不佔住執行緒。/save-all、緊急存檔與關閉伺服器都等到寫完；
+PlayerSaveEvent 觸發之前也先等寫完。由 saving.background-player-data 控制。
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/io/papermc/paper/threadedregions/RegionShutdownThread.java b/io/papermc/paper/threadedregions/RegionShutdownThread.java
+index 659f05063a7078ce98a7b82f91c54ad0e03d81f4..b7a01beeb73214e01d38c15eca80d27f71e9bf9b 100644
+--- a/io/papermc/paper/threadedregions/RegionShutdownThread.java
++++ b/io/papermc/paper/threadedregions/RegionShutdownThread.java
+@@ -219,6 +219,7 @@ public final class RegionShutdownThread extends ca.spottedleaf.moonrise.common.u
+     private void savePlayers() {
+         LOGGER.info("Saving all player data...");
+         attemptOriginal("save player data", () -> MinecraftServer.getServer().getPlayerList().saveAll()); // 其中一步失敗，後面的資料仍要存檔，程序也要結束
++        attempt("finish writing player data", lightcone.world.PlayerWrites::awaitAll); // 在背景寫入玩家的檔案
+         LOGGER.info("Saved all player data");
+     }
+     // LightCone end - 關閉伺服器時加快存檔
+diff --git a/net/minecraft/nbt/NbtIo.java b/net/minecraft/nbt/NbtIo.java
+index a4c411730c605920e79af2b9b9b6482de542caef..982de25f2a0c6af574f4cbefb0e7857a5ce33201 100644
+--- a/net/minecraft/nbt/NbtIo.java
++++ b/net/minecraft/nbt/NbtIo.java
+@@ -85,6 +85,22 @@ public class NbtIo {
+         }
+     }
+ 
++    // LightCone start - 在背景寫入玩家的檔案
++    /** 和 {@link #writeCompressed(CompoundTag, OutputStream)} 壓縮之前的內容相同。 */
++    public static it.unimi.dsi.fastutil.io.FastByteArrayOutputStream lightcone$toBytes(final CompoundTag tag) throws IOException {
++        final it.unimi.dsi.fastutil.io.FastByteArrayOutputStream content = new it.unimi.dsi.fastutil.io.FastByteArrayOutputStream(16384);
++        writeTag(tag, content, "", true);
++        return content;
++    }
++
++    /** 和 {@link #writeCompressed(CompoundTag, Path)} 一樣等內容寫進硬碟。 */
++    public static void lightcone$writeCompressed(final byte[] content, final int length, final Path file) throws IOException {
++        try (OutputStream out = new GZIPOutputStream(new BufferedOutputStream(Files.newOutputStream(file, SYNC_OUTPUT_OPTIONS)))) {
++            out.write(content, 0, length);
++        }
++    }
++    // LightCone end - 在背景寫入玩家的檔案
++
+     public static void writeCompressed(final CompoundTag tag, final OutputStream out) throws IOException {
+         // Paper start - Optimize NBT reading/writing
+         try (GZIPOutputStream stream = new GZIPOutputStream(out)) {
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 04a457ee9b93d375a0f55dfe8882b2528f731019..7a6f9ce9e02cce81e525ebf1649e4bff43308174 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -500,6 +500,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+         LOGGER.warn("Performing emergency save...");
+         LOGGER.info("Saving all players...");
+         this.getPlayerList().saveAll();
++        lightcone.world.PlayerWrites.awaitAll(); // LightCone - 在背景寫入玩家的檔案
+         LOGGER.info("Saved all players");
+         LOGGER.info("Saving all worlds...");
+         for (final ServerLevel world : this.getAllLevels()) {
+@@ -1025,6 +1026,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+         try {
+             this.isSaving = true;
+             this.getPlayerList().saveAll(); // Paper - Incremental chunk and player saving; diff on change
++            lightcone.world.PlayerWrites.awaitAll(); // LightCone - 在背景寫入玩家的檔案；備份工具看到指令完成就會複製檔案
+             boolean result = this.saveAllChunks(silent, flush, force);
+             this.warnOnLowDiskSpace();
+             return result;
+@@ -1154,6 +1156,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+     }
+     public void stopPart2() {
+         // Folia end - region threading
++        lightcone.world.PlayerWrites.awaitAll(); // LightCone - 在背景寫入玩家的檔案；外掛停用之後才交出來的內容
+         try { // LightCone - 其中一步失敗，後面的資料仍要存檔，程序也要結束
+         this.savedDataStorage.close();
+         this.resources.close();
+diff --git a/net/minecraft/server/PlayerAdvancements.java b/net/minecraft/server/PlayerAdvancements.java
+index 99af395a0a885638cd1c4c0d1e6ee0eab4380441..cd545dfddde064e6127d77d2b8de3b09e066992e 100644
+--- a/net/minecraft/server/PlayerAdvancements.java
++++ b/net/minecraft/server/PlayerAdvancements.java
+@@ -147,6 +147,7 @@ public class PlayerAdvancements {
+     }
+ 
+     private void load(final ServerAdvancementManager manager) {
++        lightcone.world.PlayerWrites.await(this.playerSavePath); // LightCone - 在背景寫入玩家的檔案
+         if (Files.isRegularFile(this.playerSavePath)) {
+             try (Reader reader = Files.newBufferedReader(this.playerSavePath, StandardCharsets.UTF_8)) {
+                 JsonElement json = StrictJsonParser.parse(reader);
+@@ -175,6 +176,12 @@ public class PlayerAdvancements {
+         // LightCone end - 讀不出來的玩家資料不可以蓋掉
+         JsonElement json = this.codec.encodeStart(JsonOps.INSTANCE, this.asData()).getOrThrow();
+ 
++        // LightCone start - 在背景寫入玩家的檔案
++        lightcone.world.PlayerWrites.submit(this.playerSavePath, () -> this.lightcone$write(json));
++    }
++
++    private void lightcone$write(final JsonElement json) {
++        // LightCone end - 在背景寫入玩家的檔案
+         try {
+             FileUtil.createDirectoriesSafe(this.playerSavePath.getParent());
+ 
+diff --git a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+index 0dc998aa7750450435304d84a68e04ce6bdd58ce..c0fbc0f0315b1f7f07e16f135daf6b5e80f2147f 100644
+--- a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+@@ -282,6 +282,11 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+                 if (task.tick()) {
+                     this.finishCurrentTask(task.type());
+                 }
++            // LightCone start - 在背景寫入玩家的檔案；等上次的存檔寫完才讀取時，讀不出來也要說明原因
++            } catch (final lightcone.world.UnreadablePlayerDataException e) {
++                LOGGER.error("Refusing login", e);
++                this.disconnect(e.disconnection());
++            // LightCone end - 在背景寫入玩家的檔案
+             } catch (Exception e) {
+                 LOGGER.error("Failed to tick configuration task {}", task.type(), e);
+                 this.disconnect(DISCONNECT_REASON_CONFIGURATION_ERROR);
+diff --git a/net/minecraft/server/network/ServerLoginPacketListenerImpl.java b/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
+index 1f498cadd5fad6e6c5c6f15a96da0d6a71f04091..78ff65e16199071c0cb593469e315f3b63bd0677 100644
+--- a/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
+@@ -94,7 +94,8 @@ public class ServerLoginPacketListenerImpl implements ServerLoginPacketListener,
+             // Folia start - region threading - rewrite login process
+             String name = this.authenticatedProfile.name();
+             java.util.UUID uniqueId = this.authenticatedProfile.id();
+-            if (this.server.getPlayerList().pushPendingJoin(name, uniqueId, this.connection)) {
++            if (!this.server.getPlayerList().lightcone$isWriting(uniqueId) && // LightCone - 在背景寫入玩家的檔案；有 PlayerLoginEvent 的監聽者時，這裡就會讀取統計與進度
++                this.server.getPlayerList().pushPendingJoin(name, uniqueId, this.connection)) {
+             // Folia end - region threading - rewrite login process
+             this.verifyLoginAndFinishConnectionSetup(Objects.requireNonNull(this.authenticatedProfile));
+             } else { --this.tick; } // Folia - region threading - rewrite login process // Folia - max concurrent logins
+diff --git a/net/minecraft/server/network/config/PrepareSpawnTask.java b/net/minecraft/server/network/config/PrepareSpawnTask.java
+index c9fbf28706d519a7fd444dd0b0a00acf13b2071b..2f21682b5d6e5fc778c63b7a88c35c83b9279684 100644
+--- a/net/minecraft/server/network/config/PrepareSpawnTask.java
++++ b/net/minecraft/server/network/config/PrepareSpawnTask.java
+@@ -50,8 +50,17 @@ public class PrepareSpawnTask implements ConfigurationTask {
+         this.loadListener = LevelLoadListener.noop(); // Paper - per level load listener - this is already a no-op on dedicated server, but we moved it to Level
+     }
+ 
++    private @Nullable Consumer<Packet<?>> lightcone$waiting; // LightCone - 在背景寫入玩家的檔案
++
+     @Override
+     public void start(final Consumer<Packet<?>> connection) {
++        // LightCone start - 在背景寫入玩家的檔案；上次離線的存檔還沒寫完時下一個 tick 再看，不佔住執行緒
++        if (this.server.getPlayerList().lightcone$isWriting(this.nameAndId.id())) {
++            this.lightcone$waiting = connection;
++            return;
++        }
++        this.lightcone$waiting = null;
++        // LightCone end - 在背景寫入玩家的檔案
+         try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(LOGGER)) {
+             Optional<ValueInput> loadedData = this.server
+                 .getPlayerList()
+@@ -146,6 +155,7 @@ public class PrepareSpawnTask implements ConfigurationTask {
+ 
+     @Override
+     public boolean tick() {
++        if (this.lightcone$waiting != null) this.start(this.lightcone$waiting); // LightCone - 在背景寫入玩家的檔案
+         this.lightcone$leaveClosedWorld(); // LightCone - 執行中建立與卸載世界
+         return switch (this.state) {
+             case null -> false;
+@@ -211,6 +221,7 @@ public class PrepareSpawnTask implements ConfigurationTask {
+             preparing.cancel();
+         }
+ 
++        this.lightcone$waiting = null; // LightCone - 在背景寫入玩家的檔案
+         this.state = null;
+     }
+ 
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index 73f27bdc34948b6a68d20f84660b5b27c0305d7f..b095682d819df6277c2679d90c833d84f0267e98 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -543,7 +543,23 @@ public abstract class PlayerList {
+         this.lightcone$save(player);
+     }
+ 
+-    /** 回傳玩家資料是否已經寫進檔案。 */
++    // LightCone start - 在背景寫入玩家的檔案
++    /** 這位玩家的資料、統計或進度是否還有內容沒寫完。 */
++    public boolean lightcone$isWriting(final UUID id) {
++        return lightcone.world.PlayerWrites.isWriting(this.playerIo.getPlayerDir().toPath().resolve(id + ".dat"))
++            || lightcone.world.PlayerWrites.isWriting(this.server.getWorldPath(LevelResource.PLAYER_STATS_DIR).resolve(id + ".json"))
++            || lightcone.world.PlayerWrites.isWriting(this.server.getWorldPath(LevelResource.PLAYER_ADVANCEMENTS_DIR).resolve(id + ".json"));
++    }
++
++    /** 等這位玩家的資料、統計與進度都寫完。 */
++    private void lightcone$awaitWrites(final UUID id) {
++        lightcone.world.PlayerWrites.await(this.playerIo.getPlayerDir().toPath().resolve(id + ".dat"));
++        lightcone.world.PlayerWrites.await(this.server.getWorldPath(LevelResource.PLAYER_STATS_DIR).resolve(id + ".json"));
++        lightcone.world.PlayerWrites.await(this.server.getWorldPath(LevelResource.PLAYER_ADVANCEMENTS_DIR).resolve(id + ".json"));
++    }
++    // LightCone end - 在背景寫入玩家的檔案
++
++    /** 回傳玩家資料是否已經寫進檔案；在背景寫入時是已經交出去。 */
+     private boolean lightcone$save(final ServerPlayer player) {
+         if (player.lightcone$savedOnLeave) return true;
+         // LightCone end - 離線時已經存好的資料不可以再被蓋掉
+@@ -559,7 +575,7 @@ public abstract class PlayerList {
+         if (advancements != null) {
+             lightcone$attempt(player, "save the advancements", advancements::save); // LightCone - 其中一步失敗，仍要存好其他資料並把玩家移出世界
+         }
+-        if (lightcone.event.CanvasEvents.wantsSaves()) lightcone$attempt(player, "report the save", () -> lightcone.event.CanvasEvents.saved(player, false)); // LightCone - Canvas 的外掛 API
++        if (lightcone.event.CanvasEvents.wantsSaves()) lightcone$attempt(player, "report the save", () -> { this.lightcone$awaitWrites(player.getUUID()); lightcone.event.CanvasEvents.saved(player, false); }); // LightCone - Canvas 的外掛 API
+         return saved; // LightCone - 離線時已經存好的資料不可以再被蓋掉
+     }
+ 
+@@ -683,7 +699,7 @@ public abstract class PlayerList {
+         lightcone$attempt(player, "reset the scoreboard", () -> this.cserver.getScoreboardManager().removePlayer(player.getBukkitEntity())); // LightCone - 其中一步失敗，仍要存好其他資料並把玩家移出世界
+         // CraftBukkit end
+         if (lightcone.memory.MemoryConfig.TRACK_OFFLINE_PLAYERS) lightcone.memory.OfflinePlayers.WATCH.track(player, player.getScoreboardName()); // LightCone - 找出離線後沒有被回收的玩家
+-        if (lightcone.event.CanvasEvents.wantsSaves()) lightcone$attempt(player, "report the final save", () -> lightcone.event.CanvasEvents.saved(player, true)); // LightCone - Canvas 的外掛 API
++        if (lightcone.event.CanvasEvents.wantsSaves()) lightcone$attempt(player, "report the final save", () -> { this.lightcone$awaitWrites(player.getUUID()); lightcone.event.CanvasEvents.saved(player, true); }); // LightCone - Canvas 的外掛 API
+         return playerQuitEvent.quitMessage(); // Paper - Adventure
+     }
+ 
+diff --git a/net/minecraft/stats/ServerStatsCounter.java b/net/minecraft/stats/ServerStatsCounter.java
+index 18f7cac1146916252ee903adbd2ee2e9c5d2d99b..567b70bf0aa277fc26278b52ffac917310652153 100644
+--- a/net/minecraft/stats/ServerStatsCounter.java
++++ b/net/minecraft/stats/ServerStatsCounter.java
+@@ -66,6 +66,7 @@ public class ServerStatsCounter extends StatsCounter {
+ 
+     public ServerStatsCounter(final MinecraftServer server, final Path file) {
+         this.file = file;
++        lightcone.world.PlayerWrites.await(file); // LightCone - 在背景寫入玩家的檔案
+         if (Files.isRegularFile(file)) {
+             try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                 JsonElement element = StrictJsonParser.parse(reader);
+@@ -99,12 +100,19 @@ public class ServerStatsCounter extends StatsCounter {
+             this.lightcone$unreadable = false;
+         }
+         // LightCone end - 讀不出來的玩家資料不可以蓋掉
++        // LightCone start - 在背景寫入玩家的檔案
++        final JsonElement lightcone$content = this.toJson();
++        lightcone.world.PlayerWrites.submit(this.file, () -> this.lightcone$write(lightcone$content));
++    }
++
++    private void lightcone$write(final JsonElement lightcone$content) {
++        // LightCone end - 在背景寫入玩家的檔案
+         try {
+             FileUtil.createDirectoriesSafe(this.file.getParent());
+ 
+             lightcone.world.SafeFiles.writePlayer(this.file, lightcone$target -> { // LightCone - 讀不出來的玩家資料不可以蓋掉
+             try (Writer writer = Files.newBufferedWriter(lightcone$target, StandardCharsets.UTF_8)) { // LightCone - 讀不出來的玩家資料不可以蓋掉
+-                GSON.toJson(this.toJson(), GSON.newJsonWriter(writer));
++                GSON.toJson(lightcone$content, GSON.newJsonWriter(writer)); // LightCone - 在背景寫入玩家的檔案
+             }
+             }); // LightCone - 讀不出來的玩家資料不可以蓋掉
+         } catch (IOException | JsonIOException e) {
+diff --git a/net/minecraft/world/level/storage/PlayerDataStorage.java b/net/minecraft/world/level/storage/PlayerDataStorage.java
+index 972042cf171f080a2718b6292441e249e7631d83..4e4d67c594a5347c0bf0de238c1d0724b1654059 100644
+--- a/net/minecraft/world/level/storage/PlayerDataStorage.java
++++ b/net/minecraft/world/level/storage/PlayerDataStorage.java
+@@ -43,6 +43,16 @@ public class PlayerDataStorage {
+             TagValueOutput output = TagValueOutput.createWithContext(reporter, player.registryAccess());
+             player.saveWithoutId(output);
+             Path playerDirPath = this.playerDir.toPath();
++            // LightCone start - 在背景寫入玩家的檔案；CanvasMC 存的珍珠要等玩家的檔案換好才能改，照原本的方式當場寫入
++            if (lightcone.world.PlayerWrites.BACKGROUND && !lightcone.world.CanvasPearls.isActive()) {
++                final it.unimi.dsi.fastutil.io.FastByteArrayOutputStream lightcone$content = NbtIo.lightcone$toBytes(output.buildResult()); // 內容可能和玩家共用物件，交出去之前先轉成位元組
++                final String lightcone$id = player.getStringUUID();
++                final String lightcone$name = player.getPlainTextName();
++                lightcone.world.PlayerWrites.submit(playerDirPath.resolve(lightcone$id + ".dat"), () -> this.lightcone$write(lightcone$id, lightcone$name, lightcone$content));
++                return true;
++            }
++            lightcone.world.PlayerWrites.await(playerDirPath.resolve(player.getStringUUID() + ".dat"));
++            // LightCone end - 在背景寫入玩家的檔案
+             Path tmpFile = Files.createTempFile(playerDirPath, player.getStringUUID() + "-", ".dat");
+             CompoundTag dataToStore = output.buildResult();
+             lightcone.world.CanvasPearls.saving(player, dataToStore, () -> this.lightcone$stored(player.getStringUUID())); // LightCone - 讀取 CanvasMC 存的終界珍珠
+@@ -58,6 +68,19 @@ public class PlayerDataStorage {
+         }
+     }
+ 
++    // LightCone start - 在背景寫入玩家的檔案
++    private void lightcone$write(final String id, final String name, final it.unimi.dsi.fastutil.io.FastByteArrayOutputStream content) {
++        final Path directory = this.playerDir.toPath();
++        try {
++            final Path temporary = Files.createTempFile(directory, id + "-", ".dat");
++            NbtIo.lightcone$writeCompressed(content.array, content.length, temporary);
++            Util.safeReplaceOrMoveFile(directory.resolve(id + ".dat"), temporary, directory.resolve(id + ".dat_old"), false);
++        } catch (final Exception ex) {
++            LOGGER.warn("Failed to save player data for {}", name, ex);
++        }
++    }
++    // LightCone end - 在背景寫入玩家的檔案
++
+     // LightCone start - 讀取 CanvasMC 存的終界珍珠
+     /** 只讀取，不改名也不備份。主檔讀不出來時和 {@link #load(NameAndId)} 一樣改用上一次的存檔。 */
+     private Optional<CompoundTag> lightcone$stored(final String id) {
+@@ -90,6 +113,7 @@ public class PlayerDataStorage {
+     }
+ 
+     private Optional<CompoundTag> load(final NameAndId nameAndId, final String suffix) {
++        lightcone.world.PlayerWrites.await(this.playerDir.toPath().resolve(nameAndId.id() + ".dat")); // LightCone - 在背景寫入玩家的檔案
+         File realFile = new File(this.playerDir, nameAndId.id() + suffix);
+         // Spigot start
+         boolean usingWrongFile = false;
+@@ -121,6 +145,7 @@ public class PlayerDataStorage {
+     // LightCone start - 讀不出來的玩家資料不可以蓋掉
+     /** 登入時使用。有內容卻讀不出來時丟出例外，當成新玩家的話，離線存檔會蓋掉原本的資料。 */
+     public Optional<CompoundTag> lightcone$loadForLogin(final NameAndId nameAndId) throws lightcone.world.UnreadablePlayerDataException {
++        lightcone.world.PlayerWrites.await(this.playerDir.toPath().resolve(nameAndId.id() + ".dat")); // LightCone - 在背景寫入玩家的檔案
+         if (!lightcone.world.SafeFiles.PROTECT_PLAYERS) {
+             return this.load(nameAndId);
+         }
